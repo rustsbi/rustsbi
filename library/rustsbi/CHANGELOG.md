@@ -9,6 +9,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add `Pmu::event_get_info` trait method per the RISC-V SBI v3.0 PMU extension §11.1.14 (`sbi_pmu_event_get_info`, FID #8)
 - Add `Extension` and `VendorSBI` with explicit EID registration, optional handlers,
   enum-based vendor selection, and automatic BASE probing.
 - Add `#[rustsbi(vendor)]` to keep vendor-specific routing separate from standard

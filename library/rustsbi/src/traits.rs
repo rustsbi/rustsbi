@@ -264,6 +264,9 @@ pub fn _rustsbi_pmu<T: crate::Pmu>(pmu: &T, param: [usize; 6], function: usize) 
                 spec::pmu::SNAPSHOT_SET_SHMEM => {
                     pmu.snapshot_set_shmem(SharedPtr::new(param0, param1), param2)
                 }
+                spec::pmu::EVENT_GET_INFO => {
+                    pmu.event_get_info(SharedPtr::new(param0, param1), param2, param3)
+                }
                 _ => SbiRet::not_supported(),
             }
         }
@@ -289,6 +292,9 @@ pub fn _rustsbi_pmu<T: crate::Pmu>(pmu: &T, param: [usize; 6], function: usize) 
                 spec::pmu::COUNTER_FW_READ_HI => pmu.counter_fw_read_hi(param0),
                 spec::pmu::SNAPSHOT_SET_SHMEM => {
                     pmu.snapshot_set_shmem(SharedPtr::new(param0, param1), param2)
+                }
+                spec::pmu::EVENT_GET_INFO => {
+                    pmu.event_get_info(SharedPtr::new(param0, param1), param2, param3)
                 }
                 _ => SbiRet::not_supported(),
             }
