@@ -3,7 +3,7 @@ use rustsbi::RustSBI;
 use sbi_spec::{
     binary::{HartMask, Physical, SbiRet, SharedPtr},
     nacl::shmem_size::NATIVE,
-    pmu::shmem_size::SIZE,
+    pmu::{EventInfo, shmem_size::SIZE},
 };
 
 #[derive(RustSBI)]
@@ -185,28 +185,31 @@ fn generated_extensions() {
     assert_eq!(sbi.handle_ecall(0x504D55, 5, [0; 6]), SbiRet::success(23));
     assert_eq!(sbi.handle_ecall(0x504D55, 6, [0; 6]), SbiRet::success(24));
     assert_eq!(sbi.handle_ecall(0x504D55, 7, [0; 6]), SbiRet::success(25));
-    // TODO eid and fid of snapshot_set_shmem
-    assert_eq!(sbi.handle_ecall(0x53525354, 0, [0; 6]), SbiRet::success(26));
-    assert_eq!(sbi.handle_ecall(0x52464E43, 0, [0; 6]), SbiRet::success(27));
-    assert_eq!(sbi.handle_ecall(0x52464E43, 1, [0; 6]), SbiRet::success(28));
-    assert_eq!(sbi.handle_ecall(0x52464E43, 2, [0; 6]), SbiRet::success(29));
-    assert_eq!(sbi.handle_ecall(0x52464E43, 3, [0; 6]), SbiRet::success(30));
-    assert_eq!(sbi.handle_ecall(0x52464E43, 4, [0; 6]), SbiRet::success(31));
-    assert_eq!(sbi.handle_ecall(0x52464E43, 5, [0; 6]), SbiRet::success(32));
-    assert_eq!(sbi.handle_ecall(0x52464E43, 6, [0; 6]), SbiRet::success(33));
-    assert_eq!(sbi.handle_ecall(0x535441, 0, [0; 6]), SbiRet::success(34));
-    for (fid, value) in (0..=9).zip(40..=49) {
+    assert_eq!(
+        sbi.handle_ecall(0x504D55, 8, [0x1000, 1, 3, 4, 0, 0]),
+        SbiRet::success(26)
+    );
+    assert_eq!(sbi.handle_ecall(0x53525354, 0, [0; 6]), SbiRet::success(27));
+    assert_eq!(sbi.handle_ecall(0x52464E43, 0, [0; 6]), SbiRet::success(28));
+    assert_eq!(sbi.handle_ecall(0x52464E43, 1, [0; 6]), SbiRet::success(29));
+    assert_eq!(sbi.handle_ecall(0x52464E43, 2, [0; 6]), SbiRet::success(30));
+    assert_eq!(sbi.handle_ecall(0x52464E43, 3, [0; 6]), SbiRet::success(31));
+    assert_eq!(sbi.handle_ecall(0x52464E43, 4, [0; 6]), SbiRet::success(32));
+    assert_eq!(sbi.handle_ecall(0x52464E43, 5, [0; 6]), SbiRet::success(33));
+    assert_eq!(sbi.handle_ecall(0x52464E43, 6, [0; 6]), SbiRet::success(34));
+    assert_eq!(sbi.handle_ecall(0x535441, 0, [0; 6]), SbiRet::success(35));
+    for (fid, value) in (0..=9).zip(36..=45) {
         assert_eq!(
             sbi.handle_ecall(0x535345, fid, [0; 6]),
             SbiRet::success(value)
         );
     }
-    assert_eq!(sbi.handle_ecall(0x53555350, 0, [0; 6]), SbiRet::success(35));
+    assert_eq!(sbi.handle_ecall(0x53555350, 0, [0; 6]), SbiRet::success(46));
     assert!(sbi.handle_ecall(0x54494D45, 0, [0; 6]).is_ok());
-    assert_eq!(sbi.timer.0.take(), 36);
-    assert_eq!(sbi.handle_ecall(0x10, 4, [0; 6]), SbiRet::success(37));
-    assert_eq!(sbi.handle_ecall(0x10, 5, [0; 6]), SbiRet::success(38));
-    assert_eq!(sbi.handle_ecall(0x10, 6, [0; 6]), SbiRet::success(39));
+    assert_eq!(sbi.timer.0.take(), 47);
+    assert_eq!(sbi.handle_ecall(0x10, 4, [0; 6]), SbiRet::success(48));
+    assert_eq!(sbi.handle_ecall(0x10, 5, [0; 6]), SbiRet::success(49));
+    assert_eq!(sbi.handle_ecall(0x10, 6, [0; 6]), SbiRet::success(50));
 }
 
 struct DummyConsole;
@@ -330,14 +333,17 @@ impl rustsbi::Pmu for DummyPmu {
     fn snapshot_set_shmem(&self, _: SharedPtr<[u8; SIZE]>, _: usize) -> SbiRet {
         SbiRet::success(25)
     }
-    // TODO fn snapshot_set_shmem
+
+    fn event_get_info(&self, _: SharedPtr<&mut [EventInfo]>, _: usize, _: usize) -> SbiRet {
+        SbiRet::success(26)
+    }
 }
 
 struct DummyReset;
 
 impl rustsbi::Reset for DummyReset {
     fn system_reset(&self, _: u32, _: u32) -> SbiRet {
-        SbiRet::success(26)
+        SbiRet::success(27)
     }
 }
 
@@ -345,31 +351,31 @@ struct DummyFence;
 
 impl rustsbi::Fence for DummyFence {
     fn remote_fence_i(&self, _: HartMask) -> SbiRet {
-        SbiRet::success(27)
-    }
-
-    fn remote_sfence_vma(&self, _: HartMask, _: usize, _: usize) -> SbiRet {
         SbiRet::success(28)
     }
 
-    fn remote_sfence_vma_asid(&self, _: HartMask, _: usize, _: usize, _: usize) -> SbiRet {
+    fn remote_sfence_vma(&self, _: HartMask, _: usize, _: usize) -> SbiRet {
         SbiRet::success(29)
     }
 
-    fn remote_hfence_gvma_vmid(&self, _: HartMask, _: usize, _: usize, _: usize) -> SbiRet {
+    fn remote_sfence_vma_asid(&self, _: HartMask, _: usize, _: usize, _: usize) -> SbiRet {
         SbiRet::success(30)
     }
 
-    fn remote_hfence_gvma(&self, _: HartMask, _: usize, _: usize) -> SbiRet {
+    fn remote_hfence_gvma_vmid(&self, _: HartMask, _: usize, _: usize, _: usize) -> SbiRet {
         SbiRet::success(31)
     }
 
-    fn remote_hfence_vvma_asid(&self, _: HartMask, _: usize, _: usize, _: usize) -> SbiRet {
+    fn remote_hfence_gvma(&self, _: HartMask, _: usize, _: usize) -> SbiRet {
         SbiRet::success(32)
     }
 
-    fn remote_hfence_vvma(&self, _: HartMask, _: usize, _: usize) -> SbiRet {
+    fn remote_hfence_vvma_asid(&self, _: HartMask, _: usize, _: usize, _: usize) -> SbiRet {
         SbiRet::success(33)
+    }
+
+    fn remote_hfence_vvma(&self, _: HartMask, _: usize, _: usize) -> SbiRet {
+        SbiRet::success(34)
     }
 }
 
@@ -377,7 +383,7 @@ struct DummySta;
 
 impl rustsbi::Sta for DummySta {
     fn set_shmem(&self, _: SharedPtr<[u8; 64]>, _: usize) -> SbiRet {
-        SbiRet::success(34)
+        SbiRet::success(35)
     }
 }
 
@@ -385,43 +391,43 @@ struct DummySse;
 
 impl rustsbi::Sse for DummySse {
     fn read_attrs(&self, _: u32, _: u32, _: u32, _: SharedPtr<u8>) -> SbiRet {
-        SbiRet::success(40)
+        SbiRet::success(36)
     }
 
     fn write_attrs(&self, _: u32, _: u32, _: u32, _: SharedPtr<u8>) -> SbiRet {
-        SbiRet::success(41)
+        SbiRet::success(37)
     }
 
     fn register(&self, _: u32, _: usize, _: usize) -> SbiRet {
-        SbiRet::success(42)
+        SbiRet::success(38)
     }
 
     fn unregister(&self, _: u32) -> SbiRet {
-        SbiRet::success(43)
+        SbiRet::success(39)
     }
 
     fn enable(&self, _: u32) -> SbiRet {
-        SbiRet::success(44)
+        SbiRet::success(40)
     }
 
     fn disable(&self, _: u32) -> SbiRet {
-        SbiRet::success(45)
+        SbiRet::success(41)
     }
 
     fn complete(&self) -> SbiRet {
-        SbiRet::success(46)
+        SbiRet::success(42)
     }
 
     fn inject(&self, _: u32, _: usize) -> SbiRet {
-        SbiRet::success(47)
+        SbiRet::success(43)
     }
 
     fn hart_unmask(&self) -> SbiRet {
-        SbiRet::success(48)
+        SbiRet::success(44)
     }
 
     fn hart_mask(&self) -> SbiRet {
-        SbiRet::success(49)
+        SbiRet::success(45)
     }
 }
 
@@ -429,7 +435,7 @@ struct DummySusp;
 
 impl rustsbi::Susp for DummySusp {
     fn system_suspend(&self, _: u32, _: usize, _: usize) -> SbiRet {
-        SbiRet::success(35)
+        SbiRet::success(46)
     }
 }
 
@@ -437,7 +443,7 @@ struct DummyTimer(RefCell<u64>);
 
 impl rustsbi::Timer for DummyTimer {
     fn set_timer(&self, _: u64) {
-        self.0.replace(36);
+        self.0.replace(47);
     }
 }
 
@@ -445,14 +451,14 @@ struct DummyEnvInfo;
 
 impl rustsbi::EnvInfo for DummyEnvInfo {
     fn mvendorid(&self) -> usize {
-        37
+        48
     }
 
     fn marchid(&self) -> usize {
-        38
+        49
     }
 
     fn mimpid(&self) -> usize {
-        39
+        50
     }
 }

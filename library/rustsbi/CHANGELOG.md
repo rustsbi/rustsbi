@@ -17,6 +17,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Add the SBI Debug Triggers extension trait and dispatch support.
 - Add the SBI Firmware Features extension trait and dispatch support.
 - Add the SBI Supervisor Software Events extension trait, dispatch, and forwarding support.
+- Add `Pmu::event_get_info` with dispatch and forwarding support.
 
 ### Modified
 
