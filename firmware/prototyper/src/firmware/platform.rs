@@ -8,6 +8,7 @@ use runtime::{
             v821::{AllwinnerV821Soc, NoncacheableAlias},
             v861::{AllwinnerV861Soc, C907CacheState},
         },
+        sophgo::sg2042::SophgoSg2042Soc,
         spacemit::k1::SpacemitK1Soc,
     },
 };
@@ -100,6 +101,9 @@ pub(crate) unsafe fn init_platform(description: PlatformDescription) -> Result<u
     }
     if let Some(soc) = description.inspect(|view| view.soc::<AllwinnerV861Soc>())? {
         return platform::init(description, &mut BootHart::new(soc));
+    }
+    if let Some(mut soc) = description.inspect(|view| view.soc::<SophgoSg2042Soc>())? {
+        return platform::init(description, &mut soc);
     }
     platform::init(description, &mut platform::Generic)
 }

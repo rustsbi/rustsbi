@@ -1,7 +1,10 @@
 //! Timer, IPI, and interrupt-controller resources from the device tree.
 
 use alloc::vec::Vec;
-use runtime::{Error, FdtNode, PlatformView, Result, memory::RegRange};
+use runtime::{
+    Error, FdtNode, PlatformView, Result,
+    memory::{PhysAddrRange, RegRange},
+};
 
 use super::{aclint, clint, imsic, mswi, mtimer, plicsw, plmt, select_once, thead_plic};
 use crate::devicetree::NodeSelection;
@@ -37,6 +40,31 @@ pub(crate) struct Selection {
     pub(crate) timer: TimerSelection,
     pub(crate) ipi: IpiSelection,
     pub(crate) irqchip: IrqchipSelection,
+}
+
+impl Selection {
+    /// Returns the physical address windows of any discovered ACLINT MSWI and MTIMER nodes.
+    pub(crate) fn aclint_mmio_windows(
+        &self,
+    ) -> Result<(Option<PhysAddrRange>, Vec<PhysAddrRange>)> {
+        let mswi = self
+            .ipi
+            .aclint
+            .as_ref()
+            .map(|mswi| PhysAddrRange::new(mswi.registers.start(), mswi.registers.end()))
+            .transpose()?;
+        let mut mtimers = Vec::with_capacity(self.timer.aclint.len());
+        for desc in &self.timer.aclint {
+            mtimers.push(PhysAddrRange::new(
+                desc.compare.start(),
+                desc.compare.end(),
+            )?);
+            if let Some(time) = desc.time {
+                mtimers.push(PhysAddrRange::new(time.start(), time.end())?);
+            }
+        }
+        Ok((mswi, mtimers))
+    }
 }
 
 /// Parses enabled nodes in device-tree order before initializing any device.

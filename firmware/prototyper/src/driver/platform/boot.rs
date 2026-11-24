@@ -67,6 +67,7 @@ pub(crate) fn init(
             ram.start() <= firmware_image_range.start() && firmware_image_range.end() <= ram.end()
         })
         .ok_or(Error::InvalidArgs)?;
+    let mmio_deny_regions = board.pmp_deny_regions(&interrupts)?;
     let interrupt_drivers::Selection {
         timer,
         mut ipi,
@@ -95,7 +96,12 @@ pub(crate) fn init(
         platform_description.prepare_next_stage(firmware_reservation, &hidden_node_paths)?;
     let supervisor_memory = SUPERVISOR_MEMORY.call_once(|| supervisor_memory);
 
-    firmware::init_pmp(firmware_ram_range, noncacheable_alias_offset, irq_mmio);
+    firmware::init_pmp(
+        firmware_ram_range,
+        noncacheable_alias_offset,
+        irq_mmio,
+        &mmio_deny_regions,
+    )?;
     sbi::init(
         supervisor_memory,
         vendor,

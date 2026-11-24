@@ -9,17 +9,23 @@ mod boot;
 mod harts;
 mod interrupts;
 mod report;
+mod sophgo_sg2042;
 pub(crate) mod spacemit_k1;
 
 pub(crate) mod qemu_aplic;
 
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use runtime::{
-    PlatformView, Result, memory::MemoryRegistry, soc::sophgo::sg2042::SophgoSg2042Soc,
+    PlatformView, Result, memory::MemoryRegistry, pmp::PmpNapotRegion,
+    soc::sophgo::sg2042::SophgoSg2042Soc,
 };
 
-use crate::sbi::{pmu::SbiPmu, vendor::VendorDevices};
+use crate::{
+    driver::device::interrupts as interrupt_drivers,
+    sbi::{pmu::SbiPmu, vendor::VendorDevices},
+};
 
 pub(crate) use boot::init;
 pub use boot::wait_until_ready;
@@ -44,6 +50,14 @@ pub(crate) fn needs_trap_tlb_flush() -> bool {
 
 /// Board-specific startup operations performed on the boot hart.
 pub(crate) trait Board {
+    /// Returns any platform-specific M-mode-only PMP deny regions.
+    fn pmp_deny_regions(
+        &self,
+        _interrupts: &interrupt_drivers::Selection,
+    ) -> Result<Vec<PmpNapotRegion>> {
+        Ok(Vec::new())
+    }
+
     /// Prepares hardware before console and interrupt devices are bound.
     ///
     /// Returns the offset to a second mapping of firmware memory if PMP must protect it.
