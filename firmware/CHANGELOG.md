@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Pin and validate Sophgo SG2042 ACLINT MSWI (`0x7094000000`, `16 KiB`) and coalesced MTIMER (`0x70ac000000`, `1 MiB`) MMIO deny regions from lower-privilege access using M-mode-only NAPOT PMP entries.
 - Place `.text.trap` immediately after `.text.entry` in Prototyper and enable Runtime's T-Head C9xx TLB-flush trap workaround on Sophgo SG2042 harts.
 - Add T-Head C9xx TLB-flush trap entry wrappers in Runtime (`boot::enable_trap_tlb_flush`) placed in `.text.trap`.
 - Recognize the Sophgo SG2042 SoC capability on RV64 from an enabled `sophgo,sg2042` device-tree root.

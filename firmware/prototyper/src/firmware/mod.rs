@@ -14,7 +14,7 @@ use runtime::{
     DeviceTreeHandoff, Error, PlatformDescription, Result,
     boot::locate_firmware_image,
     memory::{PhysAddr, PhysAddrRange, RegRange},
-    pmp::{self, PmpEntry, PmpPermission, PmpRange},
+    pmp::{self, PmpEntry, PmpNapotRegion, PmpPermission, PmpRange},
 };
 use spin::Once;
 
@@ -64,53 +64,77 @@ pub(crate) fn init_pmp(
     firmware_ram: PhysAddrRange,
     noncacheable_alias_offset: Option<u64>,
     irq_mmio: Option<IrqMmio>,
-) {
-    PMP.call_once(|| {
-        use PmpPermission::{None as Deny, R, Rwx};
-        use PmpRange::{Napot, Off, Tor};
+    mmio_deny_regions: &[PmpNapotRegion],
+) -> Result<()> {
+    use PmpPermission::{None as Deny, R, Rwx};
+    use PmpRange::{Napot, Off, Tor};
 
-        let firmware = locate_firmware_image()
-            .expect("firmware bounds are available after topology initialization");
-        let firmware_start = firmware.start().as_usize();
-        let firmware_end = firmware.end().as_usize();
-        let rodata_start = (&raw const sbi_rodata_start).addr();
+    let firmware = locate_firmware_image()
+        .expect("firmware bounds are available after topology initialization");
+    let firmware_start = firmware.start().as_usize();
+    let firmware_end = firmware.end().as_usize();
+    let rodata_start = (&raw const sbi_rodata_start).addr();
 
-        assert_eq!((firmware_start | rodata_start | firmware_end) & 3, 0);
-        let mut entries = alloc::vec![
-            (Off, Deny, firmware_start >> 2),
-            (Tor, R, rodata_start >> 2),
-            (Tor, Deny, firmware_end >> 2),
-        ];
-        if let Some(mmio) = irq_mmio {
-            const QEMU_VIRT_CLINT_SIZE: usize = 0x1_0000;
-            entries.extend([
-                (Off, Deny, mmio.clint_start >> 2),
-                (Tor, Deny, (mmio.clint_start + QEMU_VIRT_CLINT_SIZE) >> 2),
-                (Off, Deny, mmio.aplic.start().as_usize() >> 2),
-                (Tor, Deny, mmio.aplic.end().as_usize() >> 2),
-                (Off, Deny, mmio.imsic_start >> 2),
-                (Tor, Deny, mmio.imsic_end >> 2),
-            ]);
+    assert_eq!((firmware_start | rodata_start | firmware_end) & 3, 0);
+    let mut entries = alloc::vec![
+        (Off, Deny, firmware_start >> 2),
+        (Tor, R, rodata_start >> 2),
+        (Tor, Deny, firmware_end >> 2),
+    ];
+    if let Some(mmio) = irq_mmio {
+        const QEMU_VIRT_CLINT_SIZE: usize = 0x1_0000;
+        entries.extend([
+            (Off, Deny, mmio.clint_start >> 2),
+            (Tor, Deny, (mmio.clint_start + QEMU_VIRT_CLINT_SIZE) >> 2),
+            (Off, Deny, mmio.aplic.start().as_usize() >> 2),
+            (Tor, Deny, mmio.aplic.end().as_usize() >> 2),
+            (Off, Deny, mmio.imsic_start >> 2),
+            (Tor, Deny, mmio.imsic_end >> 2),
+        ]);
+    }
+
+    let alias_range = if let Some(alias) = noncacheable_alias_offset {
+        assert!(alias.is_power_of_two() && alias >= firmware_ram.end().as_usize() as u64);
+        let start = (firmware_start as u64)
+            .checked_add(alias)
+            .expect("BUG: V821 firmware alias start overflowed");
+        let end = (firmware_end as u64)
+            .checked_add(alias)
+            .expect("BUG: V821 firmware alias end overflowed");
+        assert!(end >> 2 <= usize::MAX as u64);
+        entries.push((Off, Deny, (start >> 2) as usize));
+        entries.push((Tor, Deny, (end >> 2) as usize));
+        Some((start, end))
+    } else {
+        None
+    };
+
+    for &region in mmio_deny_regions {
+        let deny_start = region.base();
+        let deny_end = deny_start
+            .checked_add(region.size())
+            .ok_or(Error::InvalidArgs)?;
+        if deny_start < firmware_end as u64 && deny_end > firmware_start as u64 {
+            return Err(Error::InvalidArgs);
         }
-
-        if let Some(alias) = noncacheable_alias_offset {
-            assert!(alias.is_power_of_two() && alias >= firmware_ram.end().as_usize() as u64);
-            let start = (firmware_start as u64)
-                .checked_add(alias)
-                .expect("BUG: V821 firmware alias start overflowed");
-            let end = (firmware_end as u64)
-                .checked_add(alias)
-                .expect("BUG: V821 firmware alias end overflowed");
-            assert!(end >> 2 <= usize::MAX as u64);
-            entries.push((Off, Deny, (start >> 2) as usize));
-            entries.push((Tor, Deny, (end >> 2) as usize));
-            entries.push((Napot, Rwx, usize::MAX));
-        } else {
-            entries.push((Off, Deny, 0));
-            entries.push((Tor, Rwx, usize::MAX >> 2));
+        if let Some((alias_start, alias_end)) = alias_range
+            && deny_start < alias_end
+            && deny_end > alias_start
+        {
+            return Err(Error::InvalidArgs);
         }
-        entries
-    });
+        entries.push((Napot, Deny, region.encoded_address()));
+    }
+
+    if noncacheable_alias_offset.is_some() || !mmio_deny_regions.is_empty() {
+        entries.push((Napot, Rwx, usize::MAX));
+    } else {
+        entries.push((Off, Deny, 0));
+        entries.push((Tor, Rwx, usize::MAX >> 2));
+    }
+
+    PMP.call_once(|| entries);
+    Ok(())
 }
 
 /// Boot information decoded from the previous-stage register envelope (`a1`/`a2`).
@@ -269,11 +293,41 @@ pub(crate) unsafe fn set_pmp() {
             // Verify both bounds before relying on a protected TOR range.
             assert_eq!(pmp::read_addr(index - 1), Some(layout[slot - 1].2));
             assert_eq!(pmp::read_entry(index), Some((entry, address)));
+        } else if range == PmpRange::Napot && permission == PmpPermission::None {
+            let (actual_entry, actual_addr) =
+                pmp::read_entry(index).expect("written PMP entry must be readable");
+            assert_eq!(actual_entry, entry);
+            assert!(
+                napot_readback_matches(address, actual_addr),
+                "PMP[{index}] NAPOT readback mismatch: written {address:#x}, read {actual_addr:#x}"
+            );
         }
     }
     // SAFETY: Startup still owns the hart with recovery active, interrupts masked,
     // MPRV clear and no lower-mode trap context to preserve.
     unsafe { runtime::fence::synchronize_translations() };
+}
+
+fn napot_readback_matches(written: usize, read_back: usize) -> bool {
+    if read_back == written {
+        return true;
+    }
+    // Implementations with PMP granularity G >= 2 (e.g. T-Head C920, 4 KiB)
+    // may hardwire unimplemented low `pmpaddr[G-2:0]` bits to zero on readback
+    // even in NAPOT mode. Verify that no extra bits are set, all bits above the
+    // NAPOT trailing-ones mask match verbatim, and any cleared bits form a
+    // contiguous low-bit mask within that NAPOT mask.
+    let trailing_ones = written.trailing_ones();
+    let napot_mask = if trailing_ones >= usize::BITS {
+        usize::MAX
+    } else {
+        (1usize << trailing_ones) - 1
+    };
+    let cleared = written & !read_back;
+    let extra = read_back & !written;
+    extra == 0
+        && (cleared & !napot_mask) == 0
+        && cleared.checked_add(1).is_some_and(usize::is_power_of_two)
 }
 
 fn permission_str(permission: PmpPermission) -> &'static str {
