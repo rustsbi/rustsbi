@@ -5,6 +5,7 @@ use fdt::node::FdtNode;
 use crate::Result;
 
 pub mod allwinner;
+pub mod sophgo;
 pub mod spacemit;
 
 /// A SoC capability recognized from the Platform Description root node.
