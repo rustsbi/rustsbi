@@ -25,8 +25,15 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
                 { crate::cfg::STACK_SIZE_PER_HART },
             > = runtime::boot::BootStack::uninit();
 
-            static BOOT_LOCK: ::core::sync::atomic::AtomicU32 = ::core::sync::atomic::AtomicU32::new(0);
-            static BOOT_READY: ::core::sync::atomic::AtomicU32 = ::core::sync::atomic::AtomicU32::new(0);
+            // Keep contested startup signals on dedicated 64-byte cache lines so
+            // spinning harts cannot invalidate LR/SC reservations on neighboring
+            // `.bss` atomics such as `BOOT_HART` on high-core-count SMP systems.
+            #[expect(dead_code, reason = "field accessed via sym in start.S")]
+            #[repr(C, align(64))]
+            struct BootSignal(::core::sync::atomic::AtomicU32);
+
+            static BOOT_LOCK: BootSignal = BootSignal(::core::sync::atomic::AtomicU32::new(0));
+            static BOOT_READY: BootSignal = BootSignal(::core::sync::atomic::AtomicU32::new(0));
             static BOOT_INFO: spin::Mutex<Option<crate::firmware::BootInfo>> = spin::Mutex::new(None);
             static BOOT_HART: spin::Once<usize> = spin::Once::new();
 
