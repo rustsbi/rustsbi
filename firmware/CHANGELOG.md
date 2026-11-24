@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Support T-Head C9xx PMU overflow interrupt control in Prototyper and enable default PMU support on Sophgo SG2042.
 - Add typed T-Head C9xx PMU CSRs `mcounterwen` (`0x7c9`), `mcounterinten` (`0x7ca`), and `mcounterof` (`0x7cb`) to `riscv-csr-spec`.
 - Pin and validate Sophgo SG2042 ACLINT MSWI (`0x7094000000`, `16 KiB`) and coalesced MTIMER (`0x70ac000000`, `1 MiB`) MMIO deny regions from lower-privilege access using M-mode-only NAPOT PMP entries.
 - Place `.text.trap` immediately after `.text.entry` in Prototyper and enable Runtime's T-Head C9xx TLB-flush trap workaround on Sophgo SG2042 harts.
