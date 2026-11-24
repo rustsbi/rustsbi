@@ -7,9 +7,15 @@
 //! Shared sources:
 //!
 //! - [OpenSBI T-Head `c9xx_encoding.h`](https://github.com/YuzukiHD/opensbi/blob/c1ea219a901ff309e88e99c4b4e66ef9a55548de/platform/generic/include/thead/c9xx_encoding.h):
-//!   numbers for `Mxstatus`, `Mhcr`, `Mccr2`, `Mhint`, `Mcor`, and `Msmpr`.
+//!   numbers for `Mxstatus`, `Mhcr`, `Mccr2`, `Mhint`, `Mcor`, `Msmpr`, `Mcounterwen`,
+//!   `Mcounterinten`, and `Mcounterof`.
 //! - [OpenSBI `sun20i-d1` reset restore](https://github.com/riscv-software-src/opensbi/blob/3593a5facc4c6938b90429a6973ba9ee21fc5899/platform/generic/allwinner/sun20i-d1.c):
 //!   reset-entry use of `Mxstatus`, `Mccr2`, `Mhint`, `Mcor`, and `Msmpr`.
+//! - [OpenSBI T-Head C9xx PMU](https://github.com/riscv-software-src/opensbi/blob/35511bc6ee1c9c17b6a89b44c52e2044bb51b979/platform/generic/thead/thead_c9xx_pmu.c):
+//!   `Mcounterwen`, `Mcounterinten`, and `Mcounterof` counter overflow control sequence.
+
+use crate::WriteOp;
+use crate::standard::isa::privileged::machine::HardwareCounter;
 
 define_csr! {
     /// Extended execution and translation status.
@@ -56,7 +62,44 @@ define_csr! {
 
     /// Snoop control.
     Msmpr { 0x7f3 };
+
+    /// Machine counter write-enable (`mcounterwen`).
+    ///
+    /// # Access requirements
+    ///
+    /// Own the selected counter's PMU configuration on the current T-Head C9xx hart.
+    Mcounterwen { 0x7c9, r: usize, w: usize };
+
+    /// Machine counter overflow interrupt enable (`mcounterinten`).
+    ///
+    /// # Access requirements
+    ///
+    /// Own the selected counter's PMU interrupt state on the current T-Head C9xx hart.
+    Mcounterinten { 0x7ca, r: usize, w: usize };
+
+    /// Machine counter overflow status (`mcounterof`).
+    ///
+    /// # Access requirements
+    ///
+    /// Own the selected counter's overflow state on the current T-Head C9xx hart.
+    Mcounterof { 0x7cb, r: usize, w: usize };
 }
+
+__csr_write_spec!(Mcounterwen, crate::Set<HardwareCounter>, value =>
+    WriteOp::Set(value.0.inhibit_mask())
+);
+
+__csr_write_spec!(Mcounterinten, crate::Set<HardwareCounter>, value =>
+    WriteOp::Set(value.0.inhibit_mask())
+);
+
+__csr_write_spec!(Mcounterinten, crate::Clear<HardwareCounter>, value =>
+    WriteOp::Clear(value.0.inhibit_mask())
+);
+
+__csr_write_spec!(Mcounterof, crate::Clear<HardwareCounter>, value =>
+    WriteOp::Clear(value.0.inhibit_mask())
+);
 
 impl Mcor {
     /// Command word that invalidates caches and branch-prediction state on reset entry.
