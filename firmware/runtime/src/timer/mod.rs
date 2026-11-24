@@ -1,5 +1,6 @@
 //! Supervisor timer comparison registers, platform machine timers, and time reads.
 
+mod routing;
 mod sstc;
 mod tick;
 
@@ -8,6 +9,7 @@ use csr::{
     standard::isa::privileged::machine::{Mie, Mip},
 };
 
+pub use routing::{TimerGroupPlan, plan_timer_group};
 use crate::{
     Error, Result,
     hart::{HartId, PerHart},

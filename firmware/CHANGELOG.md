@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Support multi-node ACLINT MTIMER groups with shared timebase validation and T-Head C900 ACLINT MSWI/MTIMER bindings (`thead,c900-aclint-mswi`, `thead,c900-aclint-mtimer`) using 32-bit MMIO accesses to the lower and upper compare register halves.
 - Give SBI adapters ownership of Runtime's `Timer` and `Ipi` services.
   Keep comparator programming, interrupt delivery, and optional CSR recovery in Runtime.
   Use typed CSR operations and shared Runtime error codes.
