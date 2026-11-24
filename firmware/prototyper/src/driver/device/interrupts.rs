@@ -1,5 +1,6 @@
 //! Timer, IPI, and interrupt-controller resources from the device tree.
 
+use alloc::vec::Vec;
 use runtime::{Error, FdtNode, PlatformView, Result, memory::RegRange};
 
 use super::{aclint, clint, imsic, mswi, mtimer, plicsw, plmt, select_once, thead_plic};
@@ -8,7 +9,7 @@ use crate::devicetree::NodeSelection;
 /// Timer resources retained until platform initialization.
 #[derive(Default)]
 pub(crate) struct TimerSelection {
-    pub(crate) aclint: Option<mtimer::Desc>,
+    pub(crate) aclint: Vec<mtimer::Desc>,
     pub(crate) clint: Option<mtimer::Desc>,
     pub(crate) plmt: Option<plmt::Desc>,
 }
@@ -63,14 +64,20 @@ fn describe_node<'tree>(
                 select_once(&mut selected.timer.plmt, description)?;
             }
             aclint::MTIMER_COMPATIBLE => {
-                let description = aclint::describe_mtimer(platform, node)?;
-                select_once(&mut selected.timer.aclint, description)?;
+                let description =
+                    aclint::describe_mtimer(platform, node, mtimer::CompareAccess::Native)?;
+                selected.timer.aclint.push(description);
+            }
+            aclint::THEAD_MTIMER_COMPATIBLE => {
+                let description =
+                    aclint::describe_mtimer(platform, node, mtimer::CompareAccess::TwoWords)?;
+                selected.timer.aclint.push(description);
             }
             plicsw::COMPATIBLE => {
                 let description = plicsw::describe(platform, node)?;
                 select_once(&mut selected.ipi.plicsw, description)?;
             }
-            aclint::MSWI_COMPATIBLE => {
+            value if aclint::MSWI_COMPATIBLES.contains(&value) => {
                 let description = aclint::describe_mswi(platform, node)?;
                 select_once(&mut selected.ipi.aclint, description)?;
             }

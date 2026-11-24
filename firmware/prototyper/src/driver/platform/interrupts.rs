@@ -14,7 +14,7 @@ use crate::{
         imsic::ImsicIpi,
         interrupts::{IpiSelection, IrqchipSelection, TimerSelection},
         mswi::Mswi,
-        mtimer::{self, Mtimer},
+        mtimer::{self, Mtimer, MultiMtimer},
         plicsw::PlicSw,
         plmt::{self, Plmt},
         thead_plic,
@@ -26,6 +26,7 @@ use crate::{
 pub(crate) enum TimerDesc {
     Plmt(plmt::Desc),
     Mtimer(mtimer::Desc),
+    Aclint(Vec<mtimer::Desc>),
 }
 
 /// Selects a timer and retains only the usable software-IPI candidates.
@@ -37,8 +38,8 @@ pub(super) fn select_timer(
     if let Some(timer) = candidates.plmt.filter(|_| ipi.plicsw.is_some()) {
         return Some(TimerDesc::Plmt(timer));
     }
-    if let Some(timer) = candidates.aclint {
-        return Some(TimerDesc::Mtimer(timer));
+    if !candidates.aclint.is_empty() {
+        return Some(TimerDesc::Aclint(candidates.aclint));
     }
     ipi.plicsw = None;
     candidates.clint.map(TimerDesc::Mtimer)
@@ -62,6 +63,17 @@ pub(super) fn init(
     let timer_device: Option<Box<dyn TimerDevice>> = match selected_timer {
         Some(TimerDesc::Plmt(description)) => Some(Box::new(Plmt::init(description, memory)?)),
         Some(TimerDesc::Mtimer(description)) => Some(Box::new(Mtimer::init(description, memory)?)),
+        Some(TimerDesc::Aclint(mut timers)) => Some(match timers.len() {
+            0 => return Err(Error::InvalidArgs),
+            1 => {
+                let description = timers.pop().expect("checked single timer");
+                if !description.hart_slots.covers_all_enabled() {
+                    return Err(Error::InvalidArgs);
+                }
+                Box::new(Mtimer::init(description, memory)?)
+            }
+            _ => Box::new(MultiMtimer::init(timers, memory)?),
+        }),
         None => None,
     };
     timer::init(timer_device)?;

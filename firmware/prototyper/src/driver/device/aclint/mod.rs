@@ -36,8 +36,9 @@ const MSWI_INTERRUPT_ID: u32 = 3;
 /// ACLINT timer interrupts use local interrupt cause 7.
 const MTIMER_INTERRUPT_ID: u32 = 7;
 
-pub(crate) const MSWI_COMPATIBLE: &str = "riscv,aclint-mswi";
+pub(crate) const MSWI_COMPATIBLES: [&str; 2] = ["riscv,aclint-mswi", "thead,c900-aclint-mswi"];
 pub(crate) const MTIMER_COMPATIBLE: &str = "riscv,aclint-mtimer";
+pub(crate) const THEAD_MTIMER_COMPATIBLE: &str = "thead,c900-aclint-mtimer";
 
 pub(super) fn describe_mswi(
     platform: &PlatformView<'_>,
@@ -45,6 +46,9 @@ pub(super) fn describe_mswi(
 ) -> Result<mswi::Desc> {
     let registers = platform.device_register(node)?.ok_or(Error::InvalidArgs)?;
     let hart_slots = hart_slots(platform, node, MSWI_INTERRUPT_ID)?;
+    if !hart_slots.covers_all_enabled() {
+        return Err(Error::InvalidArgs);
+    }
     Ok(mswi::Desc {
         registers,
         hart_slots,
@@ -54,6 +58,7 @@ pub(super) fn describe_mswi(
 pub(super) fn describe_mtimer(
     platform: &PlatformView<'_>,
     node: FdtNode<'_, '_>,
+    access: CompareAccess,
 ) -> Result<mtimer::Desc> {
     let (compare, time) = mtimer_windows(platform, node)?;
     let hart_slots = hart_slots(platform, node, MTIMER_INTERRUPT_ID)?;
@@ -61,7 +66,7 @@ pub(super) fn describe_mtimer(
         compare,
         time,
         hart_slots,
-        access: CompareAccess::Native,
+        access,
     })
 }
 
@@ -90,9 +95,6 @@ fn hart_slots(
         if !hart_slots.insert(hart, source.slot) {
             return Err(Error::InvalidArgs);
         }
-    }
-    if !hart_slots.covers_all_enabled() {
-        return Err(Error::InvalidArgs);
     }
     Ok(hart_slots)
 }
