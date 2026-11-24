@@ -612,3 +612,33 @@ fn pattern_files_must_yield_at_least_one_pattern() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn milkv_pioneer_config_and_linker_template_render_expected_layout() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let args = BuildArgs {
+        config_file: Some(root.join("firmware/prototyper/config/milkv-pioneer.toml")),
+        ..base_build_args()
+    };
+    let layout = &resolve_in(&args, &root, &root)
+        .unwrap()
+        .firmware_config
+        .layout;
+    assert_eq!(layout.link_start_address, 0x0);
+    assert_eq!(layout.payload_address, 0x0200_0000);
+    assert_eq!(layout.hart_capacity, 64);
+    assert_eq!(layout.stack_size_per_hart, 32 * 1024);
+    assert_eq!(layout.heap_size_bytes, 0x10_0000);
+    assert_eq!(layout.fdt_handoff, None);
+
+    let template =
+        fs::read_to_string(root.join("firmware/prototyper/rustsbi-prototyper.ld.in")).unwrap();
+    let rendered = render_linker_script(&template, layout).unwrap();
+    let entry = rendered.find("*(.text.entry)").unwrap();
+    let trap = rendered.find("*(.text.trap)").unwrap();
+    let trap_end = rendered.find("__text_trap_end = .;").unwrap();
+    let text = rendered.find("*(.text .text.*)").unwrap();
+    assert!(rendered.contains(". = 0x0;"));
+    assert!(entry < trap && trap < trap_end && trap_end < text);
+    assert!(rendered.contains("ASSERT((__text_trap_end - sbi_start) <= 0x1000"));
+}

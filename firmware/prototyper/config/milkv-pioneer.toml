@@ -1,0 +1,17 @@
+# Milk-V Pioneer (SOPHGO SG2042, 64-core T-Head C920).
+# Build from the repository root:
+#   cargo prototyper build --config-file firmware/prototyper/config/milkv-pioneer.toml dynamic
+
+num_hart_max = 64
+stack_size_per_hart = 32768 # 32 KiB
+heap_size = 0x100000 # 1 MiB
+page_size = 4096
+log_level = "INFO"
+link_start_address = 0x0
+payload_address = 0x02000000
+jump_address = 0x02000000
+tlb_flush_limit = 16384 # page_size * 4
+
+[[next_addr]]
+start = 0x02000000
+end = 0x20000000
