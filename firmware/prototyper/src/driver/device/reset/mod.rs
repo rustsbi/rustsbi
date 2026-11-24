@@ -5,6 +5,7 @@
 
 mod pmic_spacemit_p1;
 mod selection;
+mod sg2042_hwmon_mcu;
 mod sifive_test;
 mod sunxi_watchdog;
 mod syscon;
@@ -15,6 +16,7 @@ use runtime::{
 };
 
 use pmic_spacemit_p1::P1Pmic;
+use sg2042_hwmon_mcu::Sg2042HwmonMcu;
 use sifive_test::SifiveTestDevice;
 use sunxi_watchdog::{v104::V104Watchdog, v105::V105Watchdog};
 use syscon::SysconReset;
@@ -29,6 +31,7 @@ pub(crate) fn init(description: Desc, memory: &mut MemoryRegistry) -> Result<()>
         Desc::SpacemitP1(desc) => runtime::reset::init(P1Pmic::init(desc, memory)?),
         Desc::SunxiV105(desc) => runtime::reset::init(V105Watchdog::init(desc, memory)?),
         Desc::SunxiV104(desc) => runtime::reset::init(V104Watchdog::init(desc, memory)?),
+        Desc::Sg2042HwmonMcu(desc) => runtime::reset::init(Sg2042HwmonMcu::init(desc, memory)?),
         Desc::Syscon(desc) => runtime::reset::init(SysconReset::init(desc, memory)?),
     }
 }

@@ -3,7 +3,7 @@
 use runtime::{FdtNode, PlatformView, Result};
 
 use super::super::select_once;
-use super::{pmic_spacemit_p1, sifive_test, sunxi_watchdog, syscon};
+use super::{pmic_spacemit_p1, sg2042_hwmon_mcu, sifive_test, sunxi_watchdog, syscon};
 
 /// A selected reset description whose MMIO windows have not been acquired.
 pub(crate) enum Desc {
@@ -11,6 +11,7 @@ pub(crate) enum Desc {
     SpacemitP1(pmic_spacemit_p1::Desc),
     SunxiV105(sunxi_watchdog::v105::Desc),
     SunxiV104(sunxi_watchdog::v104::Desc),
+    Sg2042HwmonMcu(sg2042_hwmon_mcu::Desc),
     Syscon(syscon::Desc),
 }
 
@@ -36,6 +37,11 @@ pub(crate) fn describe(
         sunxi_watchdog::v104::describe(platform, node, timebase_frequency_hz)
     })? {
         return Ok(Some(Desc::SunxiV104(desc)));
+    }
+    if let Some(desc) = find(platform, |node, parent| {
+        sg2042_hwmon_mcu::describe(platform, node, parent, timebase_frequency_hz)
+    })? {
+        return Ok(Some(Desc::Sg2042HwmonMcu(desc)));
     }
     Ok(syscon::describe(platform)?.map(Desc::Syscon))
 }
