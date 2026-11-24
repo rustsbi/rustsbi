@@ -20,7 +20,7 @@ use crate::firmware::BootInfo;
 use crate::sbi::features::{check_next_stage_privilege, counter_topology, detect_hart_features};
 use riscv_csr_spec::standard::isa::values::status::Privilege;
 use runtime::{
-    PlatformDescription, Result, boot, entry,
+    Error, PlatformDescription, Result, boot, entry,
     hart::{self, HartId},
     timer,
 };
@@ -132,6 +132,18 @@ unsafe fn secondary_hart(boot: Option<&BootInfo>) -> Result<()> {
 /// Meet the hardware and startup requirements of [`sbi::features::configure_hart_environment`]
 /// and [`boot::configure_next_stage`], including S-mode and the counter-enable CSRs.
 unsafe fn enable_supervisor_services(hart: HartId) -> Result<()> {
+    if platform::needs_trap_tlb_flush() {
+        // SAFETY: This hart is in M-mode with local interrupts disabled,
+        // Runtime's trap vector installed, and no active lower-mode context.
+        let installed = unsafe { boot::enable_trap_tlb_flush() };
+        if !installed {
+            error!(
+                "Failed to install T-Head C9xx TLB-flush trap wrapper on hart {}",
+                hart.as_usize()
+            );
+            return Err(Error::NotSupported);
+        }
+    }
     // SAFETY: The caller authorizes the supervisor state grants and establishes
     // the board-specific CSR semantics before lower-mode entry.
     unsafe { sbi::features::configure_hart_environment(hart)? };

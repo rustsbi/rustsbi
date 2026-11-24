@@ -44,6 +44,7 @@ pub(crate) fn init(
                 .to_string();
             let console = console_driver::select(&platform)?;
             let reset = reset_driver::describe(&platform, timebase_frequency_hz)?;
+            super::configure_trap_workarounds(&platform)?;
             let pmu = describe_pmu(&platform)?;
             let interrupts = interrupt_drivers::describe(&platform)?;
             Ok((
