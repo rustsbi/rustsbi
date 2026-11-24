@@ -1,4 +1,11 @@
 //! Machine trap entry and return with integer-register preservation.
+//!
+//! # References
+//!
+//! - Errata workaround: [OpenSBI T-Head C9xx TLB flush trap handler](https://github.com/riscv-software-src/opensbi/blob/35511bc6ee1c9c17b6a89b44c52e2044bb51b979/platform/generic/thead/thead_c9xx_tlb_trap_handler.S)
+//!   and [TLB flush errata setup](https://github.com/riscv-software-src/opensbi/blob/35511bc6ee1c9c17b6a89b44c52e2044bb51b979/platform/generic/thead/thead_c9xx_errata_tlb_flush.c) —
+//!   executing `sfence.vma zero, t0` before entering the trap vector.
+
 use core::mem::offset_of;
 use riscv_csr_spec::standard::isa::privileged::machine::{
     Mcause, Mepc, Mscratch, Mstatus, Mtinst, Mtval, Mtval2,
@@ -24,6 +31,7 @@ macro_rules! trap_vector {
         /// 3. The selected Runtime stack must be 16-byte aligned and have room
         ///    for the trap frame and the Rust handler's calls.
         #[unsafe(naked)]
+        #[unsafe(link_section = ".text.trap")]
         pub(crate) unsafe extern "C" fn $name() {
             core::arch::naked_asm!(
                 ".balign 4",
@@ -205,10 +213,38 @@ macro_rules! trap_vector {
 
 pub(crate) fn is_runtime_entry(base: usize) -> bool {
     #[cfg(target_arch = "riscv32")]
-    if base == trap_entry_high as *const () as usize {
+    if base == trap_entry_high as *const () as usize
+        || base == trap_entry_high_tlb_flush as *const () as usize
+    {
         return true;
     }
-    base == trap_entry as *const () as usize || base == trap_entry_hypervisor as *const () as usize
+    base == trap_entry as *const () as usize
+        || base == trap_entry_hypervisor as *const () as usize
+        || base == trap_entry_tlb_flush as *const () as usize
+        || base == trap_entry_hypervisor_tlb_flush as *const () as usize
+}
+
+macro_rules! trap_tlb_flush_entry {
+    ($name:ident => $target:ident) => {
+        /// Flushes stale ASID-tagged TLB entries before entering Runtime's trap vector.
+        ///
+        /// # Safety
+        ///
+        /// Same entry contract as [`trap_entry`]; intended only as a Direct `mtvec`
+        /// handler on cores affected by the T-Head C9xx TLB flush erratum.
+        #[unsafe(naked)]
+        #[unsafe(link_section = ".text.trap")]
+        pub(crate) unsafe extern "C" fn $name() {
+            core::arch::naked_asm!(
+                ".balign 4",
+                "sfence.vma zero, t0",
+                // Use a direct `j` instead of `tail` so `t1` is never clobbered before
+                // the trap vector saves the interrupted register file.
+                "j {entry}",
+                entry = sym $target,
+            );
+        }
+    };
 }
 
 cfg_select! {
@@ -230,6 +266,9 @@ cfg_select! {
         trap_vector!(trap_entry, 0, status_high = 0);
         trap_vector!(trap_entry_high, 0, status_high = 1);
         trap_vector!(trap_entry_hypervisor, 1, status_high = 1);
+        trap_tlb_flush_entry!(trap_entry_tlb_flush => trap_entry);
+        trap_tlb_flush_entry!(trap_entry_high_tlb_flush => trap_entry_high);
+        trap_tlb_flush_entry!(trap_entry_hypervisor_tlb_flush => trap_entry_hypervisor);
     }
     target_arch = "riscv64" => {
         const CLEAR_STATUS: usize = Mstatus::MPRV.mask() | Mstatus::MDT.mask();
@@ -247,5 +286,7 @@ cfg_select! {
 
         trap_vector!(trap_entry, 0);
         trap_vector!(trap_entry_hypervisor, 1);
+        trap_tlb_flush_entry!(trap_entry_tlb_flush => trap_entry);
+        trap_tlb_flush_entry!(trap_entry_hypervisor_tlb_flush => trap_entry_hypervisor);
     }
 }
