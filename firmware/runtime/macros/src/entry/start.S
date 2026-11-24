@@ -60,6 +60,8 @@ csrw    mtvec, t0
     lw      t1, 0(t0)
     bnez    t1, 11f
     la      t0, {boot_lock}
+    lw      t1, 0(t0)
+    bnez    t1, 8b
     li      t1, 1
     amoswap.w.aq t1, t1, 0(t0)
     bnez    t1, 8b
