@@ -148,6 +148,64 @@ pub unsafe extern "C" fn prepare_traps() {
     }
 }
 
+/// Switches the current hart's standard trap vector to flush TLB entries on trap entry.
+///
+/// Returns `true` if a TLB-flush trap wrapper is already active or read-back of
+/// `mtvec` confirms the replacement Direct trap vector was accepted, and
+/// `false` otherwise.
+///
+/// Cores with T-Head C9xx TLB errata may otherwise execute in M-mode or return to
+/// S-mode with stale address-translation state on traps taken to M-mode from lower
+/// privilege modes.
+///
+/// # References
+///
+/// - [OpenSBI T-Head C9xx TLB flush errata](https://github.com/riscv-software-src/opensbi/blob/35511bc6ee1c9c17b6a89b44c52e2044bb51b979/platform/generic/thead/thead_c9xx_errata_tlb_flush.c)
+///
+/// # Safety
+///
+/// Run on the current hart in M-mode with local machine interrupts disabled,
+/// Runtime trap handling already installed, and no active lower-mode execution.
+pub unsafe fn enable_trap_tlb_flush() -> bool {
+    let vector = Mtvec::read();
+    if vector.get(Mtvec::MODE) != Ok(VectorMode::Direct) {
+        return false;
+    }
+    let base = vector.get(Mtvec::BASE).address().bits();
+    let already_installed = base == entry::trap_entry_tlb_flush as *const () as usize
+        || base == entry::trap_entry_hypervisor_tlb_flush as *const () as usize;
+    #[cfg(target_pointer_width = "32")]
+    let already_installed =
+        already_installed || base == entry::trap_entry_high_tlb_flush as *const () as usize;
+    if already_installed {
+        return true;
+    }
+    let replacement: Option<unsafe extern "C" fn()> =
+        if base == entry::trap_entry as *const () as usize {
+            Some(entry::trap_entry_tlb_flush)
+        } else if base == entry::trap_entry_hypervisor as *const () as usize {
+            Some(entry::trap_entry_hypervisor_tlb_flush)
+        } else {
+            #[cfg(target_pointer_width = "32")]
+            if base == entry::trap_entry_high as *const () as usize {
+                Some(entry::trap_entry_high_tlb_flush)
+            } else {
+                None
+            }
+            #[cfg(not(target_pointer_width = "32"))]
+            None
+        };
+    if let Some(handler) = replacement {
+        // SAFETY: Each `*_tlb_flush` wrapper flushes TLB entries and jumps directly
+        // to its matching Runtime trap vector without modifying registers.
+        unsafe { install(handler) };
+        let updated = Mtvec::read();
+        updated.get(Mtvec::MODE) == Ok(VectorMode::Direct)
+            && updated.get(Mtvec::BASE).address().bits() == handler as *const () as usize
+    } else {
+        false
+    }
+}
 /// Installs a machine trap vector for the current hart.
 ///
 /// # Safety

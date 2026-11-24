@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Add T-Head C9xx TLB-flush trap entry wrappers in Runtime (`boot::enable_trap_tlb_flush`) placed in `.text.trap`.
 - Recognize the Sophgo SG2042 SoC capability on RV64 from an enabled `sophgo,sg2042` device-tree root.
 - Support multi-node ACLINT MTIMER groups with shared timebase validation and T-Head C900 ACLINT MSWI/MTIMER bindings (`thead,c900-aclint-mswi`, `thead,c900-aclint-mtimer`) using 32-bit MMIO accesses to the lower and upper compare register halves.
 - Give SBI adapters ownership of Runtime's `Timer` and `Ipi` services.
