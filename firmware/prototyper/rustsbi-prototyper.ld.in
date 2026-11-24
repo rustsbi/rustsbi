@@ -8,8 +8,11 @@ SECTIONS {
 
     .text : ALIGN(0x1000) { 
         *(.text.entry)
+        *(.text.trap)
+        __text_trap_end = .;
         *(.text .text.*)
     }
+    ASSERT((__text_trap_end - sbi_start) <= 0x1000, ".text.entry and .text.trap must stay within 4 KiB of sbi_start")
 
     . = ALIGN(0x1000);
     sbi_rodata_start = .;

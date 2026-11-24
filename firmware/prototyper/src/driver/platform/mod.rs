@@ -13,7 +13,11 @@ pub(crate) mod spacemit_k1;
 
 pub(crate) mod qemu_aplic;
 
-use runtime::{PlatformView, Result, memory::MemoryRegistry};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use runtime::{
+    PlatformView, Result, memory::MemoryRegistry, soc::sophgo::sg2042::SophgoSg2042Soc,
+};
 
 use crate::sbi::{pmu::SbiPmu, vendor::VendorDevices};
 
@@ -21,6 +25,22 @@ pub(crate) use boot::init;
 pub use boot::wait_until_ready;
 pub(crate) use interrupts::TimerDesc;
 pub(crate) use spacemit_k1::secondary_soc;
+
+static TRAP_TLB_FLUSH: AtomicBool = AtomicBool::new(false);
+
+/// Records platform-wide Runtime trap workarounds from the recognized SoC.
+pub(crate) fn configure_trap_workarounds(platform: &PlatformView<'_>) -> Result<()> {
+    TRAP_TLB_FLUSH.store(
+        platform.soc::<SophgoSg2042Soc>()?.is_some(),
+        Ordering::Release,
+    );
+    Ok(())
+}
+
+/// Returns whether this platform requires flushing TLB entries on trap entry.
+pub(crate) fn needs_trap_tlb_flush() -> bool {
+    TRAP_TLB_FLUSH.load(Ordering::Acquire)
+}
 
 /// Board-specific startup operations performed on the boot hart.
 pub(crate) trait Board {
