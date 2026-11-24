@@ -197,6 +197,7 @@ pub(crate) unsafe fn configure_hart_environment(hart: HartId) -> Result<()> {
     if hart_priv_version >= PrivilegedVersion::Version1_11 {
         // SAFETY: Startup owns the programmable counters before S-mode entry.
         unsafe { boot::inhibit_programmable_counters() };
+        pmu::reset_overflow_state();
     }
     timer::init_hart()?;
     // SAFETY: Startup owns the lower-mode environment and recovery is active

@@ -5,6 +5,7 @@
 //! - Specification: [RISC-V SBI PMU extension](https://docs.riscv.org/reference/sbi/v3.0/ext-pmu.html) —
 //!   counter discovery, event configuration, and shared-memory operations.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, btree_map::Entry};
 use alloc::vec::Vec;
 use runtime::{
@@ -102,10 +103,32 @@ pub(crate) fn reset_current() {
     if privileged_version(hart) >= PrivilegedVersion::Version1_11 {
         // SAFETY: Resume owns the programmable counters before returning to S-mode.
         unsafe { pmu::inhibit_programmable() };
+        reset_overflow_state();
     }
     let mut state = state(hart).lock();
     let widths = state.widths;
     state.reset(widths);
+}
+
+/// Platform-specific hardware counter overflow control hooks.
+pub(crate) trait PmuOverflowControl: Send + Sync {
+    /// Clears all hardware counter overflow and interrupt-enable bits on the current hart.
+    fn reset_all(&self) {}
+    /// Prepares `counter` for overflow interrupt delivery before starting it.
+    fn prepare_start(&self, _counter: HardwareCounter) {}
+    /// Disables overflow interrupt delivery for `counter` when stopped or reconfigured.
+    fn disable_interrupt(&self, _counter: HardwareCounter) {}
+}
+
+struct NoopOverflowControl;
+
+impl PmuOverflowControl for NoopOverflowControl {}
+
+/// Clears hardware overflow state on platforms with custom overflow control.
+pub(crate) fn reset_overflow_state() {
+    if let Some(pmu) = super::pmu() {
+        pmu.overflow_control.reset_all();
+    }
 }
 
 /// PMU state for hardware and firmware performance counters.
@@ -276,12 +299,16 @@ impl PmuState {
         &mut self,
         counter: HardwareCounter,
         reset: bool,
+        overflow_control: &dyn PmuOverflowControl,
     ) -> Result<(), StopCounterErr> {
         let index = usize::from(counter.index());
         let mask = 1u32 << index;
         let already_stopped = pmu::is_inhibited(counter);
         if !already_stopped {
             set_counter_inhibited(counter, true).map_err(StopCounterErr::Hardware)?;
+            overflow_control.disable_interrupt(counter);
+        } else if reset {
+            overflow_control.disable_interrupt(counter);
         }
         // Fixed counters retain their architectural event assignments.
         if reset && let HardwareCounter::Hpm(hpm) = counter {
@@ -302,11 +329,33 @@ impl PmuState {
     }
 }
 
-#[derive(Default)]
 pub struct SbiPmu {
     event_to_mhpmevent: BTreeMap<u32, u64>,
     event_to_mhpmcounter: Vec<EventToCounterMap>,
     raw_event_to_mhpmcounter: Vec<RawEventToCounterMap>,
+    overflow_control: Box<dyn PmuOverflowControl>,
+}
+
+impl Default for SbiPmu {
+    fn default() -> Self {
+        Self {
+            event_to_mhpmevent: BTreeMap::new(),
+            event_to_mhpmcounter: Vec::new(),
+            raw_event_to_mhpmcounter: Vec::new(),
+            overflow_control: Box::new(NoopOverflowControl),
+        }
+    }
+}
+
+impl SbiPmu {
+    /// Attaches platform-specific hardware counter overflow control.
+    pub(crate) fn with_overflow_control(
+        mut self,
+        overflow_control: Box<dyn PmuOverflowControl>,
+    ) -> Self {
+        self.overflow_control = overflow_control;
+        self
+    }
 }
 
 /// An adapter that records Runtime trap events in firmware PMU counters.
@@ -415,7 +464,13 @@ impl Pmu for SbiPmu {
             }
         };
 
-        if let Err(error) = configure_counter(&mut pmu_state, counter_idx, event, flags) {
+        if let Err(error) = configure_counter(
+            &mut pmu_state,
+            counter_idx,
+            event,
+            flags,
+            self.overflow_control.as_ref(),
+        ) {
             return error;
         }
         if !skip_match {
@@ -461,9 +516,12 @@ impl Pmu for SbiPmu {
                 pmu_state.start_fw_counter(counter_idx, initial_value, is_update_value)
             } else {
                 match pmu_state.hardware_counter(counter_idx) {
-                    Some(counter) => {
-                        start_hardware_counter(counter, initial_value, is_update_value)
-                    }
+                    Some(counter) => start_hardware_counter(
+                        counter,
+                        initial_value,
+                        is_update_value,
+                        self.overflow_control.as_ref(),
+                    ),
                     None => Err(StartCounterErr::OffsetInvalid),
                 }
             };
@@ -515,7 +573,7 @@ impl Pmu for SbiPmu {
                 let Some(counter) = pmu_state.hardware_counter(counter_idx) else {
                     return SbiRet::invalid_param();
                 };
-                pmu_state.stop_hw_counter(counter, is_reset)
+                pmu_state.stop_hw_counter(counter, is_reset, self.overflow_control.as_ref())
             };
             match stop_result {
                 Ok(()) => {}
@@ -606,6 +664,8 @@ impl SbiPmu {
                 return Err(SbiRet::from(error));
             }
             pmu_state.event_config_failed &= !(1u32 << counter_idx);
+            self.overflow_control
+                .disable_interrupt(HardwareCounter::Hpm(counter));
             return Ok(counter_idx);
         }
         // Fixed counters have architectural event assignments even without a DT mapping.
@@ -614,10 +674,12 @@ impl SbiPmu {
             hardware_event::INSTRUCTIONS => HardwareCounter::InstructionsRetired,
             _ => return Err(SbiRet::not_supported()),
         };
-        counters
+        let index = counters
             .find(|&idx| pmu_state.hardware_counter(idx) == Some(fixed))
             .filter(|_| pmu::is_inhibited(fixed))
-            .ok_or_else(SbiRet::not_supported)
+            .ok_or_else(SbiRet::not_supported)?;
+        self.overflow_control.disable_interrupt(fixed);
+        Ok(index)
     }
 
     fn hardware_event_value(&self, event: EventIdx, event_data: u64) -> Result<u64, SbiRet> {
@@ -689,6 +751,7 @@ fn configure_counter(
     counter_idx: usize,
     event: EventIdx,
     flags: flags::ConfigFlags,
+    overflow_control: &dyn PmuOverflowControl,
 ) -> Result<(), SbiRet> {
     let auto_start = flags.contains(flags::ConfigFlags::AUTO_START);
     let clear_value = flags.contains(flags::ConfigFlags::CLEAR_VALUE);
@@ -708,7 +771,8 @@ fn configure_counter(
             return Err(SbiRet::invalid_param());
         };
         if auto_start {
-            start_hardware_counter(counter, 0, clear_value).map_err(|_| SbiRet::not_supported())?;
+            start_hardware_counter(counter, 0, clear_value, overflow_control)
+                .map_err(|_| SbiRet::not_supported())?;
         } else if clear_value {
             write_mhpmcounter(counter, 0);
         }
@@ -739,6 +803,7 @@ fn start_hardware_counter(
     counter: HardwareCounter,
     new_value: u64,
     is_update_value: bool,
+    overflow_control: &dyn PmuOverflowControl,
 ) -> Result<(), StartCounterErr> {
     if !pmu::is_inhibited(counter) {
         return Err(StartCounterErr::AlreadyStart);
@@ -747,6 +812,8 @@ fn start_hardware_counter(
     if is_update_value {
         write_mhpmcounter(counter, new_value);
     }
+
+    overflow_control.prepare_start(counter);
 
     set_counter_inhibited(counter, false).map_err(StartCounterErr::Hardware)
 }

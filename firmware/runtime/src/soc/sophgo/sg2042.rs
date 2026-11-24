@@ -12,7 +12,14 @@
 //!   `milkv,pioneer` and `sophgo,sg2042` board compatible.
 //! - [OpenSBI SG2042 platform](https://github.com/riscv-software-src/opensbi/blob/35511bc6ee1c9c17b6a89b44c52e2044bb51b979/platform/generic/sophgo/sg2042.c):
 //!   platform match for `sophgo,sg2042` and T-Head C9xx workarounds.
+//! - [OpenSBI T-Head C9xx PMU](https://github.com/riscv-software-src/opensbi/blob/35511bc6ee1c9c17b6a89b44c52e2044bb51b979/platform/generic/thead/thead_c9xx_pmu.c):
+//!   `mcounterof`, `mcounterwen`, and `mcounterinten` counter enable/disable sequence.
 
+use csr::{
+    Clear, Set, Write,
+    standard::isa::privileged::machine::HardwareCounter,
+    vendor::thead::{Mcounterinten, Mcounterof, Mcounterwen},
+};
 use fdt::node::FdtNode;
 
 use crate::memory::PhysAddrRange;
@@ -82,6 +89,36 @@ impl SophgoSg2042Soc {
         .ok_or(Error::InvalidArgs)?;
 
         Ok([mswi, mtimer])
+    }
+
+    /// Clears all T-Head C9xx PMU counter interrupt-enable and overflow bits on this hart.
+    pub fn reset_pmu_overflow_state(&self) {
+        // SAFETY: `SophgoSg2042Soc` identifies a T-Head C920 implementing
+        // `mcounterinten` and `mcounterof`, and only this hart's CSRs are cleared.
+        unsafe {
+            Mcounterinten::write(0usize);
+            Mcounterof::write(0usize);
+        }
+    }
+
+    /// Clears stale overflow state and enables write/interrupt delivery for `counter` on this hart.
+    pub fn enable_pmu_counter_overflow(&self, counter: HardwareCounter) {
+        // SAFETY: `SophgoSg2042Soc` identifies a T-Head C920 implementing
+        // `mcounterof`, `mcounterwen`, and `mcounterinten`, and `counter` belongs to this hart.
+        unsafe {
+            Mcounterof::write(Clear(counter));
+            Mcounterwen::write(Set(counter));
+            Mcounterinten::write(Set(counter));
+        }
+    }
+
+    /// Disables overflow interrupt delivery for `counter` on this hart.
+    pub fn disable_pmu_counter_overflow(&self, counter: HardwareCounter) {
+        // SAFETY: `SophgoSg2042Soc` identifies a T-Head C920 implementing
+        // `mcounterinten`, and `counter` belongs to this hart.
+        unsafe {
+            Mcounterinten::write(Clear(counter));
+        }
     }
 }
 
