@@ -94,6 +94,11 @@ while preserving `rustsbi-prototyper-dynamic.{elf,bin}`), and `--out <PATH>` to 
 QEMU CI covers payload, dynamic, dynamic ACLINT, and jump modes; boot `.itb` images through U-Boot SPL
 to test the packed FIT output.
 
+The firmware CI also runs `bash .github/scripts/prototyper-rfence-guest.sh`.
+This RV64 QEMU virt check uses the same two-hart payload with and without H to
+verify nonzero-VMID RFENCE, guest CSR restoration, VS/G-stage translation
+visibility, and `SBI_ERR_NOT_SUPPORTED` on a CPU without H.
+
 ### Configuration File
 
 Customize firmware parameters in `firmware/prototyper/config/default.toml`,
