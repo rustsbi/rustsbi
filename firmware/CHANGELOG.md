@@ -73,6 +73,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Keep RISC-V H optional in Prototyper builds that enable the `hypervisor` Cargo feature.
 - Write `stimecmp` without a local IRQ guard on RV64 and reject unrelated illegal CSR instructions before TIME decoding.
 - Map the contiguous hart ID prefix directly to per-hart storage indices.
 - Share Runtime warmboot for hart starts and non-retentive resumes, removing the resume check from ordinary SBI ecalls.
