@@ -144,13 +144,17 @@ pub(crate) fn install_extensions(hart: HartId, cpu: FdtNode<'_, '_>) {
 ///
 /// # Safety
 ///
-/// 1. Run on `hart` in M-mode while startup owns its counters and inhibit bits.
+/// 1. Run on `hart` in M-mode while startup exclusively owns its counters,
+///    inhibit bits and guest translation CSRs, before lower-mode entry.
 /// 2. Use the hart's Runtime stack and trap entry with local interrupts masked,
 ///    `MPRV` clear and `mscratch` zero.
 pub(crate) unsafe fn detect_hart_features(hart: HartId) -> Result<()> {
     let has_h = hart::has_hypervisor();
     let version = hart::detect_privileged_version();
     let xlen = hart::supervisor_xlen();
+    // SAFETY: Startup owns this hart's guest translation state before lower-mode
+    // entry and supplies the Runtime stack and trap entry.
+    unsafe { hart::init_vmid_capability()? };
     // SAFETY: Startup owns local counter state and supplies trap recovery.
     unsafe { pmu::init_current(hart)? };
     {

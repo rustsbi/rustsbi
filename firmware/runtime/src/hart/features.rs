@@ -1,6 +1,9 @@
 //! Current-hart ISA, privileged-version, and performance-counter discovery.
 
-use super::Xlen;
+use super::{HartId, PerHart, Xlen};
+use crate::{Result, fence::VmidCapability};
+#[cfg(target_pointer_width = "32")]
+use csr::standard::isa::privileged::machine::Mstatush;
 #[cfg(target_pointer_width = "64")]
 use csr::standard::isa::privileged::machine::Mstatus;
 use csr::{
@@ -12,6 +15,7 @@ use csr::{
         values::status::Privilege,
     },
 };
+use spin::Once;
 
 /// Returns whether this hart reports the hypervisor extension in `misa`.
 pub fn has_hypervisor() -> bool {
@@ -34,6 +38,59 @@ pub fn supervisor_xlen() -> Option<Xlen> {
     {
         Some(Xlen::X32)
     }
+}
+
+static VMID_CAPABILITIES: Once<PerHart<Once<VmidCapability>>> = Once::new();
+
+/// Returns the startup VMID observation for `hart`, or `Unknown` if unpublished.
+pub fn vmid_capability(hart: HartId) -> VmidCapability {
+    VMID_CAPABILITIES
+        .get()
+        .and_then(|capabilities| capabilities.get(hart).get())
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Probes and publishes the current hart's VMID capacity once during startup.
+///
+/// A missing prerequisite or inconclusive readback leaves the capacity unknown.
+/// A restore mismatch does not return.
+///
+/// # Safety
+///
+/// Run in M-mode on the Runtime stack, with its trap entry installed and before
+/// lower-mode entry. Own this hart's guest translation state; no live lower-mode
+/// context or handler outside local machine IRQ exclusion may use those CSRs.
+pub unsafe fn init_vmid_capability() -> Result<()> {
+    let hart = HartId::current()?;
+    let capabilities = VMID_CAPABILITIES.try_call_once(|| PerHart::new(|_| Once::new()))?;
+    capabilities.get(hart).call_once(|| {
+        crate::irq::with_local_disabled(|irq| {
+            if !has_hypervisor() {
+                return VmidCapability::NoHypervisor;
+            }
+            let Some(hsxlen) = supervisor_xlen() else {
+                return VmidCapability::Unknown;
+            };
+            if !crate::recovery::is_ready() || previous_virtualization_enabled() {
+                return VmidCapability::Unknown;
+            }
+            // SAFETY: Startup owns the guest CSRs. This hart reports H and
+            // hsxlen; recovery readiness checks MPRV, and irq witnesses MIE exclusion.
+            match unsafe { crate::fence::probe_vmid_bits(irq, hsxlen) } {
+                Some(vmid_bits) => VmidCapability::Known { vmid_bits, hsxlen },
+                None => VmidCapability::Unknown,
+            }
+        })
+    });
+    Ok(())
+}
+
+fn previous_virtualization_enabled() -> bool {
+    #[cfg(target_pointer_width = "64")]
+    return Mstatus::read().get(Mstatus::MPV);
+    #[cfg(target_pointer_width = "32")]
+    return Mstatush::read().get(Mstatush::MPV);
 }
 
 /// Checks support for the requested privilege mode.

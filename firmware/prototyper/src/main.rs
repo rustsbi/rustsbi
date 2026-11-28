@@ -66,7 +66,8 @@ fn boot_hart(boot: BootInfo, platform_description: PlatformDescription) -> Resul
     let hart = HartId::current()?;
     info!("{:<30}: {}", "Boot HART ID", hart.as_usize());
 
-    // SAFETY: Boot entry installed recovery before any client could acquire an HPM counter.
+    // SAFETY: Boot entry installed recovery; no lower-mode context has run or
+    // acquired this hart's counters or guest translation state.
     unsafe { detect_hart_features(hart)? };
     log_hart_capabilities(hart);
 
@@ -103,7 +104,8 @@ unsafe fn secondary_hart(boot: Option<&BootInfo>) -> Result<()> {
     if boot.is_none() {
         sbi::fwft::reset_hart(hart);
     }
-    // SAFETY: Secondary startup owns this hart's counters with recovery active.
+    // SAFETY: Secondary startup owns this hart's counters and guest translation
+    // state with recovery active, before entering lower modes.
     unsafe { detect_hart_features(hart)? };
 
     if boot.is_some() {
