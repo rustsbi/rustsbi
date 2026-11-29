@@ -10,10 +10,7 @@ use runtime::{
 
 use crate::{
     driver::{device::interrupts as interrupt_drivers, platform::Board},
-    sbi::{
-        pmu::{PmuOverflowControl, SbiPmu},
-        vendor::VendorDevices,
-    },
+    sbi::{pmu::PmuOverflowControl, vendor::VendorDevices},
 };
 
 impl PmuOverflowControl for SophgoSg2042Soc {
@@ -39,17 +36,15 @@ impl Board for SophgoSg2042Soc {
         Ok(self.aclint_pmp_deny_regions(mswi, &mtimers)?.to_vec())
     }
 
+    fn pmu_overflow_control(&self) -> Option<Box<dyn PmuOverflowControl>> {
+        Some(Box::new(*self))
+    }
+
     fn init(
         &mut self,
         _platform: &PlatformView<'_>,
         _memory: &mut MemoryRegistry,
-        pmu: &mut Option<SbiPmu>,
     ) -> Result<Option<VendorDevices>> {
-        let configured = pmu
-            .take()
-            .unwrap_or_default()
-            .with_overflow_control(Box::new(*self));
-        *pmu = Some(configured);
         Ok(None)
     }
 }

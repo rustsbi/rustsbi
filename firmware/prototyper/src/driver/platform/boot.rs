@@ -33,7 +33,7 @@ pub(crate) fn init(
     mut platform_description: PlatformDescription,
     board: &mut dyn Board,
 ) -> Result<usize> {
-    let (model, timebase_frequency_hz, console_description, reset_description, mut pmu, interrupts) =
+    let (model, timebase_frequency_hz, console_description, reset_description, pmu, interrupts) =
         platform_description.inspect(|platform| {
             let timebase_frequency_hz = harts::describe(&platform)?;
             let model = platform
@@ -45,7 +45,7 @@ pub(crate) fn init(
             let console = console_driver::select(&platform)?;
             let reset = reset_driver::describe(&platform, timebase_frequency_hz)?;
             super::configure_trap_workarounds(&platform)?;
-            let pmu = describe_pmu(&platform)?;
+            let pmu = describe_pmu(board, &platform)?;
             let interrupts = interrupt_drivers::describe(&platform)?;
             Ok((
                 model,
@@ -87,7 +87,7 @@ pub(crate) fn init(
         reset_driver::init(description, &mut memory)?;
     }
 
-    let vendor = platform_description.inspect(|view| board.init(&view, &mut memory, &mut pmu))?;
+    let vendor = platform_description.inspect(|view| board.init(&view, &mut memory))?;
 
     let hidden_node_paths: Vec<_> = hidden_node_paths.iter().map(String::as_str).collect();
     let firmware_reservation =
@@ -123,7 +123,7 @@ pub fn wait_until_ready() {
 }
 
 /// Reads PMU event mappings from the first enabled PMU node.
-fn describe_pmu(platform: &PlatformView<'_>) -> Result<Option<SbiPmu>> {
+fn describe_pmu(board: &mut dyn Board, platform: &PlatformView<'_>) -> Result<Option<SbiPmu>> {
     let mut pmu_node = None;
     platform.try_for_each_enabled_node(|node, _, _| {
         if pmu_node.is_none() && is_compatible(node, "riscv,pmu") {
@@ -131,5 +131,10 @@ fn describe_pmu(platform: &PlatformView<'_>) -> Result<Option<SbiPmu>> {
         }
         Ok(())
     })?;
-    Ok(pmu_node.and_then(pmu::from_node))
+
+    if let Some(node) = pmu_node {
+        Ok(pmu::from_node(node, board.pmu_overflow_control()))
+    } else {
+        Ok(Some(pmu::SbiPmu::default()))
+    }
 }

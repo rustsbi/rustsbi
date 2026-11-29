@@ -974,7 +974,10 @@ pub(super) fn pmu_firmware_counter_increment(code: u16) {
 }
 
 /// Reads the event mappings of the PMU selected during platform discovery.
-pub(crate) fn from_node(pmu: FdtNode<'_, '_>) -> Option<SbiPmu> {
+pub(crate) fn from_node(
+    pmu: FdtNode<'_, '_>,
+    overflow_control: Option<Box<dyn PmuOverflowControl>>,
+) -> Option<SbiPmu> {
     let mut sbi_pmu = SbiPmu::default();
     if let Some(property) = pmu.property("riscv,event-to-mhpmevent") {
         let rows = property_rows::<3>(property.value)?;
@@ -1013,5 +1016,10 @@ pub(crate) fn from_node(pmu: FdtNode<'_, '_>) -> Option<SbiPmu> {
             sbi_pmu.insert_raw_event_to_mhpmcounter(raw_event_to_counter);
         }
     }
+
+    if let Some(overflow_control) = overflow_control {
+        sbi_pmu = sbi_pmu.with_overflow_control(overflow_control);
+    }
+
     Some(sbi_pmu)
 }

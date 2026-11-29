@@ -15,7 +15,7 @@ use runtime::{
 use crate::{
     driver::platform::{Board, TimerDesc},
     firmware::BootHart,
-    sbi::{pmu::SbiPmu, vendor::VendorDevices},
+    sbi::vendor::VendorDevices,
 };
 
 pub(crate) struct V821Board {
@@ -37,7 +37,6 @@ impl Board for V821Board {
         &mut self,
         platform: &PlatformView<'_>,
         memory: &mut MemoryRegistry,
-        _pmu: &mut Option<SbiPmu>,
     ) -> Result<Option<VendorDevices>> {
         VendorDevices::init(self.cache, platform, memory).map(Some)
     }
