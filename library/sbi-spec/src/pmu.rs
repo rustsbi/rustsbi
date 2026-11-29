@@ -403,3 +403,66 @@ impl EventIdx {
         self.event_type() == event_type::FIRMWARE
     }
 }
+
+/// Event info entry used by the `sbi_pmu_event_get_info()` function.
+///
+/// Declared in §11.14, Table 47.
+#[repr(C, align(16))]
+pub struct EventInfo {
+    /// - BIT\[0:19\] - Describes the `event_idx`
+    /// - BIT\[20:31\] - Reserved for the future purpose. Must be zero.
+    pub event_idx: u32,
+    /// - BIT\[0\] - Boolean value to indicate `event_idx` is supported or not. The SBI implementation
+    ///   MUST update this entire 32-bit word if valid `event_idx` and `event_data` (if applicable)
+    ///   are specified in the entry.
+    /// - BIT\[1:31\] - Reserved for the future purpose. Must be zero.
+    pub output: u32,
+    /// - BIT\[0:63\] - Valid when `event_idx.type` is either `0x2`, `0x3` or `0xf`. It describes the
+    ///   `event_data` for the specific event specified in `event_idx` if applicable.
+    pub event_data: u64,
+}
+
+impl EventInfo {
+    /// Size in bytes of one shared-memory event-info entry.
+    pub const SIZE: usize = 16;
+    /// Byte offset of the `output` word within a shared-memory event-info entry.
+    pub const OUTPUT_OFFSET: usize = 4;
+
+    /// Decodes an entry from its 16-byte in-memory representation.
+    pub fn from_le_bytes(bytes: [u8; Self::SIZE]) -> Self {
+        let mut event_idx = [0u8; 4];
+        let mut output = [0u8; 4];
+        let mut event_data = [0u8; 8];
+
+        event_idx.copy_from_slice(&bytes[..4]);
+        output.copy_from_slice(&bytes[4..8]);
+        event_data.copy_from_slice(&bytes[8..]);
+
+        Self {
+            event_idx: u32::from_le_bytes(event_idx),
+            output: u32::from_le_bytes(output),
+            event_data: u64::from_le_bytes(event_data),
+        }
+    }
+
+    /// Returns whether the SBI implementation reported this event as supported.
+    pub const fn is_supported(&self) -> bool {
+        self.output & 1 != 0
+    }
+
+    /// Set the output field to indicate whether event_idx is supported.
+    pub fn set_output(&mut self, supported: bool) {
+        if supported {
+            self.output = 1;
+        } else {
+            self.output = 0;
+        }
+    }
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<EventInfo>() == EventInfo::SIZE);
+    assert!(core::mem::offset_of!(EventInfo, event_idx) == 0);
+    assert!(core::mem::offset_of!(EventInfo, output) == EventInfo::OUTPUT_OFFSET);
+    assert!(core::mem::offset_of!(EventInfo, event_data) == 8);
+};
