@@ -18,3 +18,4 @@ toml = "0.8.20"
 [dev-dependencies]
 assert_cmd = "2"
 tempfile = "3"
+spin.workspace = true

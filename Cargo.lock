@@ -864,6 +864,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "spin",
  "tempfile",
  "toml",
 ]

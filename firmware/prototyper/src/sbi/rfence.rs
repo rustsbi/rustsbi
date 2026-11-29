@@ -19,12 +19,12 @@ use runtime::{
 
 use crate::cfg::{PAGE_SIZE, TLB_FLUSH_LIMIT};
 
-pub(super) mod queue;
 use super::{
     features,
     ipi::{active_target_harts, validate_hart_mask},
     pmu::{firmware_event_code, pmu_firmware_counter_increment},
 };
+pub(super) mod queue;
 
 /// Creates one fence queue and synchronization counter per enabled hart.
 ///
@@ -77,9 +77,9 @@ fn dispatch_validated_fence(
 ) -> SbiRet {
     let current = queue::rfence_cell(current_hart);
     let local = current.local();
-    if !local.begin() {
+    let Some(batch) = local.begin_batch() else {
         return SbiRet::failed();
-    }
+    };
     let mut result = SbiRet::success(0);
 
     for target in targets {
@@ -91,8 +91,12 @@ fn dispatch_validated_fence(
         }
 
         let remote = queue::rfence_cell(target).remote();
-        local.add();
-        while !remote.try_push((op, current_hart)) {
+        let Some(id) = batch.reserve(current_hart.as_usize()) else {
+            result = SbiRet::failed();
+            break;
+        };
+        let request = queue::Request { id, op };
+        while !remote.try_push(request) {
             rfence_single_handler_for(current_hart);
         }
 
@@ -101,23 +105,26 @@ fn dispatch_validated_fence(
         }
         // A receiver that already took the request remains responsible for
         // its acknowledgement.
-        if remote.cancel(current_hart) {
-            local.cancel_completion();
+        if remote.cancel(id) {
+            let acknowledged = current.remote().complete(id, Err(()));
+            assert!(
+                acknowledged,
+                "BUG: cancelled RFENCE request had no completion slot"
+            );
         }
         result = SbiRet::failed();
         break;
     }
 
     // Complete previously submitted operations even if a later send failed.
-    while !local.is_sync() {
+    while !batch.is_sync() {
         rfence_single_handler_for(current_hart);
     }
 
-    if local.failed() {
-        SbiRet::failed()
-    } else {
-        result
+    if batch.take_failure() {
+        result = SbiRet::failed();
     }
+    result
 }
 
 /// Validates target harts, records the sent PMU event, and executes the fence.
@@ -386,9 +393,17 @@ impl Fence for SbiRFence {
 /// Handles one fence operation queued for `hart`, returning whether one was dequeued.
 #[inline]
 fn rfence_single_handler_for(hart: HartId) -> bool {
-    if let Some((op, source_hart)) = queue::rfence_cell(hart).local().get() {
-        let success = rfence_local_handler(op).is_ok();
-        queue::rfence_cell(source_hart).remote().complete(success);
+    if let Some(request) = queue::rfence_cell(hart).local().get() {
+        let result = rfence_local_handler(request.op);
+        let source_hart = HartId::from_raw(request.id.source_hart())
+            .expect("BUG: RFENCE request has an invalid source hart");
+        let acknowledged = queue::rfence_cell(source_hart)
+            .remote()
+            .complete(request.id, result.map_err(|_| ()));
+        assert!(
+            acknowledged,
+            "BUG: dequeued RFENCE request had no completion slot"
+        );
         true
     } else {
         false

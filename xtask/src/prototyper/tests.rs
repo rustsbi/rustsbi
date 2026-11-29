@@ -1,3 +1,7 @@
+// Test the exact no_std protocol module used by Prototyper's firmware binary.
+#[path = "../../../firmware/prototyper/src/sbi/rfence/queue/protocol.rs"]
+mod rfence_protocol;
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
