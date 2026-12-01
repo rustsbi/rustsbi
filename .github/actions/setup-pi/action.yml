@@ -1,0 +1,19 @@
+name: Install pi
+description: Install a pinned pi coding agent into the runner's temp directory and add it to PATH
+
+inputs:
+  version:
+    description: npm version of @earendil-works/pi-coding-agent
+    required: false
+    default: "1.7.0"
+
+runs:
+  using: composite
+  steps:
+    - name: Install pi
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm install -g --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@${{ inputs.version }}"
+        echo "$RUNNER_TEMP/pi/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/pi/bin/pi" --version
