@@ -258,10 +258,68 @@ fn run_agent(prompt: &str, agent: &str) -> (String, Option<Value>) {
             }
             cmd.push("-".to_string());
         }
+        "pi" => {
+            // Pi (https://pi.dev) is a command-line coding agent. In print mode
+            // it reads the review prompt from stdin, sends it to the configured
+            // model, and emits the response and usage as JSONL events.
+            // The review pass enables only read-only tools.
+            let pi = std::env::var("RCR_PI_BIN").unwrap_or_else(|_| "pi".to_string());
+            // .cmd launchers cannot be spawned directly on Windows; go through cmd /C.
+            if pi.to_ascii_lowercase().ends_with(".cmd")
+                || pi.to_ascii_lowercase().ends_with(".bat")
+            {
+                cmd.push("cmd".to_string());
+                cmd.push("/C".to_string());
+            }
+            cmd.push(pi);
+            cmd.extend(
+                [
+                    "-p",
+                    "--mode",
+                    "json",
+                    "--no-session",
+                    "--no-skills",
+                    "--no-extensions",
+                    "--no-mcp",
+                    "--no-prompt-templates",
+                    "--no-themes",
+                    "--no-context-files",
+                    "--tools",
+                    "read,grep,find,ls",
+                ]
+                .iter()
+                .map(|s| s.to_string()),
+            );
+            // Pin the model per pass with RCR_MODEL as provider/model. The
+            // provider is named explicitly: a bare pattern such as
+            // deepseek/deepseek-chat also matches an OpenRouter model id, and
+            // pi would then look for that provider's credential.
+            if let Ok(m) = std::env::var("RCR_MODEL") {
+                match m.split_once('/') {
+                    Some((provider, model)) => {
+                        cmd.push("--provider".to_string());
+                        cmd.push(provider.to_string());
+                        cmd.push("--model".to_string());
+                        cmd.push(model.to_string());
+                    }
+                    None => {
+                        cmd.push("--model".to_string());
+                        cmd.push(m);
+                    }
+                }
+            }
+            if let Ok(t) = std::env::var("RCR_THINKING") {
+                cmd.push("--thinking".to_string());
+                cmd.push(t);
+            }
+            // No message argument: with piped stdin and -p, pi reads the prompt
+            // from stdin. pi exits 0 even when the model call fails, so the
+            // event stream, not the exit status, decides whether a pass ran.
+        }
         _ => match std::env::var("RCR_AGENT_CMD") {
             Ok(c) => cmd = c.split_whitespace().map(str::to_string).collect(),
             Err(_) => {
-                die("error: no agent command; set RCR_AGENT_CMD or use --agent claude|codex|dsh")
+                die("error: no agent command; set RCR_AGENT_CMD or use --agent claude|codex|dsh|pi")
             }
         },
     }
@@ -427,8 +485,115 @@ fn run_agent(prompt: &str, agent: &str) -> (String, Option<Value>) {
             });
             (chunks.join(""), Some(envelope))
         }
+        "pi" => {
+            let (answer, usage, error) = parse_pi_output(&text);
+            if let Some(e) = error {
+                die(&format!("error: {}\n{}", cmd.join(" "), e));
+            }
+            (answer, usage)
+        }
         _ => (text, None),
     }
+}
+
+/// Parse `pi -p --mode json` output. Returns the final assistant text, a
+/// usage envelope, and the final error message when the run did not complete.
+///
+/// Events (one JSON object per line). Only the last assistant `message_end`
+/// is the answer: with tools enabled, earlier assistant messages narrate tool
+/// calls, and their text must not reach `extract_json`. Usage is summed over
+/// every assistant message; each carries `usage` {input, output, cacheRead,
+/// cacheWrite, totalTokens} and `cost.total`. A `stopReason` of `error` or
+/// an `auto_retry_end` with `success: false` means the run did not finish.
+pub fn parse_pi_output(text: &str) -> (String, Option<Value>, Option<String>) {
+    let mut answer = String::new();
+    let mut usage = json!({
+        "input_tokens": 0i64,
+        "cache_creation_input_tokens": 0i64,
+        "cache_read_input_tokens": 0i64,
+        "output_tokens": 0i64,
+    });
+    let mut cost_total = 0.0f64;
+    let mut session_id = Value::Null;
+    let mut model = Value::Null;
+    let mut num_turns = 0i64;
+    let mut error: Option<String> = None;
+    for line in text.lines() {
+        let ev: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        match ev.get("type").and_then(Value::as_str) {
+            Some("session") => {
+                session_id = ev.get("id").cloned().unwrap_or(Value::Null);
+            }
+            Some("message_end") if ev["message"]["role"] == "assistant" => {
+                let message = &ev["message"];
+                num_turns += 1;
+                let mut text = String::new();
+                if let Some(items) = message.get("content").and_then(Value::as_array) {
+                    for item in items {
+                        if item["type"] == "text" {
+                            if let Some(t) = item.get("text").and_then(Value::as_str) {
+                                text.push_str(t);
+                            }
+                        }
+                    }
+                }
+                // The last assistant message is the answer; overwrite earlier ones.
+                answer = text;
+                let u = &message["usage"];
+                for (dst, src) in [
+                    ("input_tokens", "input"),
+                    ("cache_creation_input_tokens", "cacheWrite"),
+                    ("cache_read_input_tokens", "cacheRead"),
+                    ("output_tokens", "output"),
+                ] {
+                    let add = u.get(src).and_then(Value::as_i64).unwrap_or(0);
+                    if let Some(cur) = usage.get_mut(dst).and_then(|v| v.as_i64()) {
+                        usage[dst] = json!(cur + add);
+                    }
+                }
+                cost_total += u["cost"]["total"].as_f64().unwrap_or(0.0);
+                if model.is_null() && message.get("provider").is_some() {
+                    model = json!({
+                        "provider": message.get("provider").cloned().unwrap_or(Value::Null),
+                        "model": message.get("model").cloned().unwrap_or(Value::Null),
+                    });
+                }
+                if message.get("stopReason").and_then(Value::as_str) == Some("error") {
+                    error = Some(
+                        message
+                            .get("errorMessage")
+                            .and_then(Value::as_str)
+                            .unwrap_or("pi reported stopReason=error")
+                            .to_string(),
+                    );
+                }
+            }
+            Some("auto_retry_end") if ev.get("success") == Some(&Value::Bool(false)) => {
+                error = Some(
+                    ev.get("finalError")
+                        .and_then(Value::as_str)
+                        .unwrap_or("pi gave up retrying")
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+    if error.is_none() && answer.trim().is_empty() {
+        error = Some("pi returned no assistant text".to_string());
+    }
+    let envelope = json!({
+        "usage": usage,
+        "total_cost_usd": cost_total,
+        "num_turns": num_turns,
+        "session_id": session_id,
+        "model": model,
+        "agent": "pi",
+    });
+    (answer, Some(envelope), error)
 }
 
 fn py_num(v: Option<&Value>) -> String {
@@ -535,4 +700,55 @@ pub fn pass_main(argv: &[String]) -> i32 {
         println!("{}: {} comments", dest, n);
     }
     0
+}
+
+#[cfg(test)]
+mod pi_tests {
+    use super::parse_pi_output;
+
+    const SESSION: &str = concat!(
+        "{\"type\":\"session\",\"version\":3,\"id\":\"s-1\"}\n",
+        "{\"type\":\"agent_start\"}\n",
+        "{\"type\":\"agent_end\",\"messages\":[]}\n",
+    );
+
+    #[test]
+    fn keeps_the_last_assistant_text_and_sums_usage() {
+        let text = concat!(
+            "{\"type\":\"session\",\"version\":3,\"id\":\"s-1\"}\n",
+            "{\"type\":\"agent_start\"}\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"[]\"}],\"provider\":\"deepseek\",\"model\":\"deepseek-chat\",\"usage\":{\"input\":10,\"output\":2,\"cacheRead\":3,\"cacheWrite\":4,\"totalTokens\":19,\"cost\":{\"total\":0.5}},\"stopReason\":\"stop\"}}\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\" trailing\"}],\"provider\":\"deepseek\",\"model\":\"deepseek-chat\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"total\":0.25}},\"stopReason\":\"stop\"}}\n",
+            "{\"type\":\"agent_end\",\"messages\":[]}\n",
+        );
+        let (answer, usage, error) = parse_pi_output(text);
+        assert_eq!(error, None);
+        assert_eq!(answer, " trailing");
+        let usage = usage.expect("envelope");
+        assert_eq!(usage["usage"]["input_tokens"], 11);
+        assert_eq!(usage["usage"]["output_tokens"], 3);
+        assert_eq!(usage["usage"]["cache_read_input_tokens"], 3);
+        assert_eq!(usage["usage"]["cache_creation_input_tokens"], 4);
+        assert_eq!(usage["total_cost_usd"], 0.75);
+        assert_eq!(usage["num_turns"], 2);
+        assert_eq!(usage["session_id"], "s-1");
+        assert_eq!(usage["agent"], "pi");
+        assert_eq!(usage["model"]["model"], "deepseek-chat");
+    }
+
+    #[test]
+    fn reports_an_error_stop_reason() {
+        let text = concat!(
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[],\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"total\":0}},\"stopReason\":\"error\",\"errorMessage\":\"401 invalid api key\"}}\n",
+            "{\"type\":\"auto_retry_end\",\"success\":false,\"finalError\":\"401 invalid api key\"}\n",
+        );
+        let (_, _, error) = parse_pi_output(text);
+        assert_eq!(error.as_deref(), Some("401 invalid api key"));
+    }
+
+    #[test]
+    fn no_assistant_message_is_an_error() {
+        let (_, _, error) = parse_pi_output(SESSION);
+        assert_eq!(error.as_deref(), Some("pi returned no assistant text"));
+    }
 }
