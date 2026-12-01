@@ -1,0 +1,103 @@
+name: CI / Agent / Patch
+
+# Draft a patch for an issue and open it as a draft pull request: pi (DeepSeek)
+# edits a checkout of main following docs/src/guidelines, the deterministic
+# checks run on the change, and a second step commits and pushes it. The push
+# token is only present in that second step, so the model cannot read it.
+# Nothing leaves draft without a maintainer.
+#
+# Secrets: DEEPSEEK_API_KEY (required), AGENT_PATCH_TOKEN (required: contents:
+# write and pull-requests: write for the authoring account).
+# Triggers: the Actions tab only, by someone with write access.
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number to draft a patch for
+        required: true
+        type: number
+      model:
+        description: DeepSeek model for the patch
+        type: choice
+        options: ["deepseek-chat", "deepseek-reasoner"]
+        default: deepseek-chat
+      thinking:
+        description: pi thinking level (off, minimal, low, medium, high); empty keeps the model default
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  issues: read # gh issue view on the default token; the push step uses its own
+
+concurrency:
+  group: agent-patch-${{ inputs.issue }}
+  cancel-in-progress: false
+
+env:
+  DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+  PI_VERSION: "1.7.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  draft:
+    name: Draft the patch
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ISSUE: ${{ inputs.issue }}
+      PI_MODEL: deepseek/${{ inputs.model || 'deepseek-chat' }}
+      PI_THINKING: ${{ inputs.thinking || '' }}
+    steps:
+      - name: Require the model credential
+        run: |
+          if [ -z "$DEEPSEEK_API_KEY" ]; then
+            echo "::error::DEEPSEEK_API_KEY is not set; add it under Settings > Secrets > Actions"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-save-if: false
+
+      - uses: ./.github/actions/setup-pi
+        with:
+          version: ${{ env.PI_VERSION }}
+
+      - name: Build the agent CI CLI
+        run: bash .github/scripts/build-agent-ci.sh
+
+      - name: Build the review CLI
+        run: |
+          cargo build --release --locked \
+            --manifest-path .agents/skills/rustsbi-code-review/scripts/rustsbi-review-cli/Cargo.toml
+          echo "RCR_CLI=$GITHUB_WORKSPACE/.agents/skills/rustsbi-code-review/scripts/rustsbi-review-cli/target/release/rustsbi-review-cli" >> "$GITHUB_ENV"
+
+      - name: Draft and verify the change
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/agent-patch.sh "$ISSUE"
+
+      - name: Commit, push and open the draft pull request
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_PATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::AGENT_PATCH_TOKEN is not set; the drafted change is in the artifacts"
+            exit 1
+          fi
+          .github/scripts/agent-patch-push.sh "$ISSUE"
+
+      - name: Upload the patch artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-patch-issue-${{ inputs.issue }}
+          path: ${{ runner.temp }}/agent-patch
+          if-no-files-found: ignore

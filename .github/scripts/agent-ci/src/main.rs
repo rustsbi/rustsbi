@@ -171,18 +171,18 @@ fn save_result(path: &str, value: &Value) -> Result<()> {
 fn run() -> Result<()> {
     let mut args = env::args().skip(1);
     let command = args.next().unwrap_or_default();
-    let keys: &[&str] =
-        match command.as_str() {
-            "review" => &[
-                "pr", "meta", "comments", "report", "checks", "out", "model", "mode",
-            ],
-            "blocked" => &["pr", "checks", "report", "out"],
-            "issue-prompt" => &["run", "template", "log", "labels", "out"],
-            "issue" => &["run", "analysis", "log", "labels", "out"],
-            _ => return Err(anyhow!(
-                "usage: rustsbi-agent-ci <review|blocked|issue-prompt|issue> [--option value ...]"
-            )),
-        };
+    let keys: &[&str] = match command.as_str() {
+        "review" => &[
+            "pr", "meta", "comments", "report", "checks", "out", "model", "mode",
+        ],
+        "blocked" => &["pr", "checks", "report", "out"],
+        "issue-prompt" => &["run", "template", "log", "labels", "out"],
+        "patch-prompt" => &["issue", "template", "out"],
+        "patch-meta" => &["issue", "answer", "checks", "out", "commit"],
+        "issue" => &["run", "analysis", "log", "labels", "out"],
+        "patch" => &["issue", "meta", "checks-report", "out"],
+        _ => return Err(anyhow!("usage: rustsbi-agent-ci <review|blocked|issue-prompt|issue|patch-prompt|patch-meta|patch> [--option value ...]")),
+    };
     let args = Args::parse(args, keys)?;
     match command.as_str() {
         "review" | "blocked" => review::run(&command, &args),
