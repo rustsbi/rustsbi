@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 
 mod review;
+mod triage;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use regex::Regex;
@@ -170,18 +171,23 @@ fn save_result(path: &str, value: &Value) -> Result<()> {
 fn run() -> Result<()> {
     let mut args = env::args().skip(1);
     let command = args.next().unwrap_or_default();
-    let keys: &[&str] = match command.as_str() {
-        "review" => &[
-            "pr", "meta", "comments", "report", "checks", "out", "model", "mode",
-        ],
-        "blocked" => &["pr", "checks", "report", "out"],
-        _ => {
-            return Err(anyhow!(
-                "usage: rustsbi-agent-ci <review|blocked> [--option value ...]"
-            ))
-        }
-    };
-    review::run(&command, &Args::parse(args, keys)?)
+    let keys: &[&str] =
+        match command.as_str() {
+            "review" => &[
+                "pr", "meta", "comments", "report", "checks", "out", "model", "mode",
+            ],
+            "blocked" => &["pr", "checks", "report", "out"],
+            "issue-prompt" => &["run", "template", "log", "labels", "out"],
+            "issue" => &["run", "analysis", "log", "labels", "out"],
+            _ => return Err(anyhow!(
+                "usage: rustsbi-agent-ci <review|blocked|issue-prompt|issue> [--option value ...]"
+            )),
+        };
+    let args = Args::parse(args, keys)?;
+    match command.as_str() {
+        "review" | "blocked" => review::run(&command, &args),
+        _ => triage::run(&command, &args),
+    }
 }
 
 fn main() -> std::process::ExitCode {
