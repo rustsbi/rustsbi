@@ -1,0 +1,111 @@
+name: CI / Agent / Issue
+
+# A failed run of a core workflow on main becomes an issue with a proposed
+# fix: pi (DeepSeek) reads the failed log and the code at that commit and
+# writes the analysis; one issue exists per workflow and failed-job set, and
+# a later failure of the same jobs comments on it instead of opening another.
+#
+# Secrets: DEEPSEEK_API_KEY (required), AGENT_ISSUE_TOKEN (optional: a token
+# with issues: write for the account that should open the issue; without it
+# the issue is opened by github-actions[bot]).
+
+on:
+  workflow_run:
+    workflows: ["CI / Library", "CI / Firmware"]
+    types: [completed]
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Failed workflow run to triage
+        required: true
+        type: number
+      model:
+        description: DeepSeek model for the triage
+        type: choice
+        options: ["deepseek-chat", "deepseek-reasoner"]
+        default: deepseek-chat
+      thinking:
+        description: pi thinking level (off, minimal, low, medium, high); empty keeps the model default
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+  actions: read # gh run view needs it to read the failed run
+
+concurrency:
+  group: agent-issue-${{ inputs.run_id || github.event.workflow_run.id }}
+
+env:
+  # The run is resolved before any checkout exists; gh then needs the repository.
+  GH_REPO: ${{ github.repository }}
+  DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+  PI_VERSION: "1.7.0"
+
+jobs:
+  triage:
+    name: Triage the failed run
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+      PI_MODEL: deepseek/${{ inputs.model || 'deepseek-chat' }}
+      PI_THINKING: ${{ inputs.thinking || '' }}
+      GH_TOKEN: ${{ secrets.AGENT_ISSUE_TOKEN || github.token }}
+      AGENT_WORKFLOW_ROOT: ${{ github.workspace }}/agent-workflow
+    steps:
+      - name: Require the model credential
+        run: |
+          if [ -z "$DEEPSEEK_API_KEY" ]; then
+            echo "::error::DEEPSEEK_API_KEY is not set; add it under Settings > Secrets > Actions"
+            exit 1
+          fi
+
+      - name: Resolve the commit the run used
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(gh run view "$RUN_ID" --json headSha --jq .headSha)"
+          echo "head_sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # The tree the failed run used, for the model to read.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.run.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          clean: false
+
+      # The scripts and prompts come from the workflow's own ref: the analyzed
+      # commit may predate them.
+      - uses: actions/checkout@v7
+        with:
+          path: agent-workflow
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+
+      - name: Build the agent CI CLI
+        run: bash "$AGENT_WORKFLOW_ROOT/.github/scripts/build-agent-ci.sh"
+
+      - uses: ./agent-workflow/.github/actions/setup-pi
+        with:
+          version: ${{ env.PI_VERSION }}
+
+      - name: Analyze the failure and open or update the issue
+        run: '"$AGENT_WORKFLOW_ROOT/.github/scripts/agent-issue.sh" "$RUN_ID"'
+
+      - name: Upload the triage artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-issue-run-${{ env.RUN_ID }}
+          path: ${{ runner.temp }}/agent-issue
+          if-no-files-found: ignore
