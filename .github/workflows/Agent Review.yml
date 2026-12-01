@@ -1,0 +1,137 @@
+name: CI / Agent / Review
+
+# Agent review of a pull request: the rustsbi-code-review skill runs its
+# deterministic checks, then one pi pass (DeepSeek) reviews the change against
+# docs/src/guidelines, and the result is posted back to the pull request.
+#
+# Triggers: the Actions tab (any pull request number), or a comment
+# "@<bot> review" on a pull request by someone with write access.
+# Secrets:   DEEPSEEK_API_KEY (required), AGENT_BOT_TOKEN (optional: a token of
+#            the review account; without it the review is posted as
+#            github-actions[bot]).
+# Variables: AGENT_BOT_LOGIN (optional): the account the comment trigger
+#            listens for, default "rustsbi-agent".
+
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/agent-ci/**'
+      - '.github/workflows/Agent Review.yml'
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Pull request number to review
+        required: true
+        type: number
+      mode:
+        description: combined runs one pass over every activated persona; persona runs one isolated pass per persona
+        type: choice
+        options: ["combined", "persona"]
+        default: combined
+      model:
+        description: DeepSeek model for the review pass
+        type: choice
+        options: ["deepseek-chat", "deepseek-reasoner"]
+        default: deepseek-chat
+      thinking:
+        description: pi thinking level (off, minimal, low, medium, high); empty keeps the model default
+        type: string
+        required: false
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  # Separate build checks from model runs and scope each to its own PR.
+  group: agent-review-${{ github.event_name == 'pull_request' && format('check-{0}', github.event.pull_request.number) || inputs.pull_request || github.event.issue.number }}
+  cancel-in-progress: true
+
+env:
+  DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+  PI_VERSION: "1.7.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test the agent CI CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - run: cargo fmt --manifest-path .github/scripts/agent-ci/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path .github/scripts/agent-ci/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path .github/scripts/agent-ci/Cargo.toml --locked
+
+  review:
+    name: Review pull request
+    needs: test
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.pull_request != null &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+       startsWith(github.event.comment.body, format('@{0} review', vars.AGENT_BOT_LOGIN || 'rustsbi-agent')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PR: ${{ inputs.pull_request || github.event.issue.number }}
+      MODE: ${{ inputs.mode || 'combined' }}
+      MODEL: ${{ inputs.model || 'deepseek-chat' }}
+      THINKING: ${{ inputs.thinking || '' }}
+      GH_TOKEN: ${{ secrets.AGENT_BOT_TOKEN || github.token }}
+      AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN || 'rustsbi-agent' }}
+      AGENT_WORKFLOW_ROOT: ${{ github.workspace }}/agent-workflow
+    steps:
+      - name: Require the model credential
+        run: |
+          if [ -z "$DEEPSEEK_API_KEY" ]; then
+            echo "::error::DEEPSEEK_API_KEY is not set; add it under Settings > Secrets > Actions"
+            exit 1
+          fi
+
+      # The pull request head, not the merge commit: the skill reviews and
+      # checks exactly the commits the author pushed.
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/pull/${{ env.PR }}/head
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The scripts come from the workflow's own ref, which the pull request
+      # head may predate; the skill's CLI is built from the head.
+      - uses: actions/checkout@v7
+        with:
+          path: agent-workflow
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: ./agent-workflow/.github/actions/setup-pi
+        with:
+          version: ${{ env.PI_VERSION }}
+
+      - name: Build the agent CI CLI
+        run: bash "$AGENT_WORKFLOW_ROOT/.github/scripts/build-agent-ci.sh"
+
+      - name: Build the review CLI
+        run: |
+          cargo build --release --locked \
+            --manifest-path .agents/skills/rustsbi-code-review/scripts/rustsbi-review-cli/Cargo.toml
+          echo "RCR_CLI=$GITHUB_WORKSPACE/.agents/skills/rustsbi-code-review/scripts/rustsbi-review-cli/target/release/rustsbi-review-cli" >> "$GITHUB_ENV"
+
+      - name: Review and post
+        run: '"$AGENT_WORKFLOW_ROOT/.github/scripts/agent-review.sh" "$PR" "$MODE" "$MODEL" "$THINKING"'
+
+      - name: Upload the review artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-review-pr-${{ env.PR }}
+          path: ${{ runner.temp }}/agent-review
+          if-no-files-found: ignore
