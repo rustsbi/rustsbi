@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
+use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use regex::Regex;
@@ -12,12 +13,17 @@ use serde_json::{json, Value};
 use crate::{api, current_login, neutralise, read_json, required, save_result, text, Args};
 
 const ISSUE_MARK: &str = "<!-- rustsbi-agent-issue";
+const PATCH_MARK: &str = "<!-- rustsbi-agent-patch -->";
 const FENCE: &str = "```";
+const CHECKS_INCOMPLETE: &str = "the deterministic checks did not complete";
 
 pub(crate) fn run(command: &str, a: &Args) -> Result<()> {
     match command {
         "issue-prompt" => issue_prompt(a),
+        "patch-prompt" => patch_prompt(a),
+        "patch-meta" => patch_meta(a),
         "issue" => post_issue(a),
+        "patch" => post_patch(a),
         _ => bail!("unknown triage command: {command}"),
     }
 }
@@ -100,6 +106,37 @@ fn issue_prompt(a: &Args) -> Result<()> {
     write_text(a.get("out"), &prompt)
 }
 
+fn patch_prompt(a: &Args) -> Result<()> {
+    let issue = read_json(a.get("issue"))?;
+    let labels = array(&issue, "labels")?
+        .iter()
+        .map(|label| required(label, "name"))
+        .collect::<Result<Vec<_>>>()?;
+    let labels = if labels.is_empty() {
+        "Labels: (none)".into()
+    } else {
+        format!("Labels: {}", labels.join(", "))
+    };
+    let body = text(&issue, "body");
+    let prompt = render(
+        read_text(a.get("template"))?,
+        &[
+            ("TITLE", required(&issue, "title")?),
+            ("AUTHOR", required(&issue["author"], "login")?),
+            ("LABELS", &labels),
+            (
+                "BODY",
+                if body.is_empty() {
+                    "(empty body)"
+                } else {
+                    body
+                },
+            ),
+        ],
+    );
+    write_text(a.get("out"), &prompt)
+}
+
 fn extract_json(answer: &str, include_excerpt: bool) -> Result<Value> {
     let answer = Regex::new(r"(?s)<!--.*?-->")?.replace_all(answer, "");
     let mut answer = answer.trim();
@@ -127,6 +164,65 @@ fn field<'a>(value: &'a Value, key: &str, default: &'a str) -> Cow<'a, str> {
         Some(Value::Bool(false)) => Cow::Borrowed("False"),
         Some(other) => Cow::Owned(other.to_string()),
     }
+}
+
+fn checks_verdict(report: Option<&Value>) -> String {
+    let Some(report) = report else {
+        return CHECKS_INCOMPLETE.into();
+    };
+    let verdict = field(report, "overall", CHECKS_INCOMPLETE);
+    if report["review_allowed"].as_bool() == Some(true) {
+        verdict.into_owned()
+    } else {
+        format!(
+            "{verdict} ({})",
+            field(report, "blocking_reason", "blocked")
+        )
+    }
+}
+
+fn draft_metadata(issue: &Value, mut meta: Value, verdict: &str) -> Result<(Value, String)> {
+    let values = meta
+        .as_object_mut()
+        .context("patch metadata must be an object")?;
+    values.entry("why").or_insert(json!(""));
+    values.entry("what").or_insert(json!(""));
+    meta["checks"] = json!(format!(
+        "{}; deterministic checks: {verdict}",
+        field(&meta, "checks", "(not reported)").trim()
+    ));
+    let title = field(&meta, "commit_title", "").trim().to_owned();
+    let conventional = Regex::new(r"^[a-z]+(\([a-z0-9_./-]+\))?!?: .{1,60}$")?;
+    let title = if conventional.is_match(&title) && title.chars().count() <= 72 {
+        title
+    } else {
+        let bug_prefix = Regex::new(r"^\[[^\]]*\]:\s*")?;
+        let fallback = bug_prefix.replace(required(issue, "title")?, "");
+        meta["commit_title_fallback"] = json!(true);
+        format!("fix: {}", prefix(fallback.trim_end_matches('.').trim(), 67))
+    };
+    meta["commit_title"] = json!(title);
+    meta["branch"] = json!(format!("agent/issue-{}", number(issue)?));
+    let what = field(&meta, "what", "");
+    let body = field(&meta, "commit_body", &what);
+    let commit = format!("{title}\n\n{}\n", body.trim());
+    Ok((meta, commit))
+}
+
+fn patch_meta(a: &Args) -> Result<()> {
+    let meta = extract_json(&read_text(a.get("answer"))?, true)?;
+    let report = read_json(a.get("checks")).ok();
+    let verdict = checks_verdict(report.as_ref());
+    let issue = read_json(a.get("issue"))?;
+    let (meta, commit) = draft_metadata(&issue, meta, &verdict)?;
+    let path = a.get("out");
+    write_text(path, &serde_json::to_string_pretty(&meta)?)?;
+    write_text(a.get("commit"), &commit)?;
+    println!(
+        "{}",
+        json!({"title": meta["commit_title"], "checks": verdict, "branch": meta["branch"]})
+    );
+    Ok(())
 }
 
 fn repo() -> Result<String> {
@@ -239,6 +335,81 @@ fn post_issue(a: &Args) -> Result<()> {
     save_result(a.get("out"), &post)
 }
 
+fn post_patch(a: &Args) -> Result<()> {
+    let issue = read_json(a.get("issue"))?;
+    let meta = read_json(a.get("meta"))?;
+    let repo = repo()?;
+    let issue_number = number(&issue)?;
+    let branch = required(&meta, "branch")?;
+    let title = required(&meta, "commit_title")?.trim();
+    let report_path = a.get("checks-report");
+    let report = if Path::new(report_path).exists() {
+        read_text(report_path)?
+    } else {
+        "(no report was written)".into()
+    };
+    let issue_url = match text(&issue, "html_url") {
+        "" => text(&issue, "url"),
+        url => url,
+    };
+    let body = [
+        PATCH_MARK.into(),
+        format!("Closes #{issue_number}"),
+        String::new(),
+        format!("**Why.** {}", neutralise(field(&meta, "why", "").trim())),
+        String::new(),
+        format!("**What.** {}", neutralise(field(&meta, "what", "").trim())),
+        String::new(),
+        format!("**Checks.** {}", field(&meta, "checks", "not run")),
+        String::new(),
+        "<details><summary>Checks report</summary>".into(),
+        String::new(),
+        report.trim().into(),
+        "</details>".into(),
+        String::new(),
+        format!("Draft pull request generated by the agent patch workflow from #{issue_number} ({issue_url}). The change needs a maintainer's review before it leaves draft."),
+    ].join("\n");
+    let owner = repo
+        .split('/')
+        .next()
+        .expect("split always returns an element");
+    let endpoint = format!("repos/{repo}/pulls");
+    let pulls = api(
+        "GET",
+        &format!("{endpoint}?state=open&head={owner}:{branch}&base=main"),
+        None,
+    )?;
+    let existing = pulls
+        .as_array()
+        .context("expected pull requests array")?
+        .first();
+    let (pr, action) = if let Some(pr) = existing {
+        (
+            api(
+                "PATCH",
+                &format!("{endpoint}/{}", number(pr)?),
+                Some(json!({"title": title, "body": body})),
+            )?,
+            "updated",
+        )
+    } else {
+        (
+            api(
+                "POST",
+                &endpoint,
+                Some(
+                    json!({"title": title, "head": branch, "base": "main", "body": body, "draft": true}),
+                ),
+            )?,
+            "opened",
+        )
+    };
+    save_result(
+        a.get("out"),
+        &json!({"pull_request_url": required(&pr, "html_url")?, "branch": branch, "action": action}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +468,31 @@ mod tests {
             quote_query("repo:a/b \"字&x\""),
             "repo%3Aa/b%20%22%E5%AD%97%26x%22"
         );
+    }
+
+    #[test]
+    fn draft_metadata_falls_back_to_issue_title_and_keeps_checks() {
+        let issue = json!({"title": "[Bug]: broken build.", "number": 42});
+        let report =
+            json!({"overall": "failed", "review_allowed": false, "blocking_reason": "fmt"});
+        let verdict = checks_verdict(Some(&report));
+        let (meta, commit) =
+            draft_metadata(&issue, json!({"what": " Repair build. "}), &verdict).unwrap();
+        assert_eq!(
+            meta,
+            json!({"why": "", "what": " Repair build. ", "checks": "(not reported); deterministic checks: failed (fmt)", "commit_title_fallback": true, "commit_title": "fix: broken build", "branch": "agent/issue-42"})
+        );
+        assert_eq!(commit, "fix: broken build\n\nRepair build.\n");
+    }
+
+    #[test]
+    fn draft_metadata_keeps_a_valid_title_and_explicit_commit_body() {
+        let issue = json!({"title": "unused", "number": 12});
+        let (meta, commit) = draft_metadata(&issue, json!({"commit_title": "fix(ci)!: repair build", "what": "fallback", "commit_body": " body "}), &checks_verdict(None)).unwrap();
+        assert_eq!(
+            meta["checks"],
+            "(not reported); deterministic checks: the deterministic checks did not complete"
+        );
+        assert_eq!(commit, "fix(ci)!: repair build\n\nbody\n");
     }
 }

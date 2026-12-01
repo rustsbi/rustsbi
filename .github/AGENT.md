@@ -1,6 +1,6 @@
 # Agent automation
 
-Two workflows run a coding agent ([pi](https://pi.dev), a DeepSeek model)
+Three workflows run a coding agent ([pi](https://pi.dev), a DeepSeek model)
 inside GitHub Actions and write the result back to GitHub. They reuse the
 repository's own tooling: the deterministic checks and review passes come from
 the `rustsbi-code-review` skill under `.agents/skills`, the
@@ -11,6 +11,7 @@ the Actions tab.
 |---|---|---|---|
 | CI / Agent / Review | Actions tab (pull request number), or a comment `@<bot> review` on a pull request | one summary comment and one review with inline comments | `DEEPSEEK_API_KEY`, optional `AGENT_BOT_TOKEN` |
 | CI / Agent / Issue | a failed run of CI / Library or CI / Firmware on `main`, or the Actions tab (run id) | one issue per workflow and failed-job set, a comment when it fails again | `DEEPSEEK_API_KEY`, optional `AGENT_ISSUE_TOKEN` |
+| CI / Agent / Patch | Actions tab (issue number) | a branch, a draft pull request | `DEEPSEEK_API_KEY`, `AGENT_PATCH_TOKEN` |
 
 ## Review
 
@@ -48,6 +49,24 @@ proposed (only those that exist) and the log tail, or comments on the existing
 issue for the same workflow and failed-job set. The analysis is a proposal;
 the issue body says so.
 
+## Patch
+
+Given an issue number, pi edits a checkout of `main` with edit, write and
+bash tools, following the coding guidelines, the CHANGELOG rule and the commit
+convention spelled out in `.github/agent/prompts/patch-draft.md`. Then:
+
+1. the change must be non-empty and must not contain the model credential;
+2. `cargo fmt --all`, then the skill's deterministic checks on the changed
+   files (convention, build, lint, test); their verdict goes into the pull
+   request body whatever it is;
+3. a separate step, which is the only one holding `AGENT_PATCH_TOKEN`, commits
+   as the token's account with a Signed-off-by, pushes `agent/issue-<n>` and opens
+   a draft pull request with `Closes #<n>`. A later run for the same issue
+   force-pushes the branch and updates the pull request.
+
+The pull request stays a draft; merging it is a maintainer's decision and the
+normal CI, DCO and review apply to it like to any other.
+
 ## Setup
 
 1. **Model credential.** Add `DEEPSEEK_API_KEY` under Settings > Secrets and
@@ -62,6 +81,10 @@ the issue body says so.
    Without the secret the review is posted as `github-actions[bot]`.
 3. **Issue account** (optional). `AGENT_ISSUE_TOKEN`: *Issues: read and write*,
    *Contents: read*, *Actions: read* (the workflow reads the failed run).
+4. **Patch author.** `AGENT_PATCH_TOKEN`: *Contents: read and write*,
+   *Pull requests: read and write* for the account that authors the commits.
+   Keep this token separate from the review token; it is the only one that can
+   write to the repository, and it is never exposed to the model's step.
 
 Tokens are read by `gh` and by `git push` only; workflows check out
 with `persist-credentials: false`. The comment and failed-run triggers
