@@ -148,7 +148,13 @@ RCR_CLI="${RCR_CLI:-$SKILL/scripts/rustsbi-review-cli/target/release/rustsbi-rev
 on PATH, defaults the cc-switch gateway via `DEEPSEEK_BASE_URL` /
 `DEEPSEEK_API_KEY` when unset, and needs the gateway `maxTokens` cap baked
 into the headless profile's `cordis.patch.yml`).
-Both `run-pass` and `run-fanout` accept `--agent`; a custom agent name uses
+   `--agent pi` drives `pi -p --mode json --no-session` with only the read-only
+   tools (`read,grep,find,ls`), the prompt on stdin and `RCR_MODEL` as
+   `provider/model` (for example `deepseek/deepseek-chat`, authenticated by
+   `DEEPSEEK_API_KEY`); set `RCR_PI_BIN` when `pi` is not on PATH and
+   `RCR_THINKING` to pick a thinking level. This is the backend the CI review
+   workflow uses. A failed run is reported with pi's own error message.
+   Both `run-pass` and `run-fanout` accept `--agent`; a custom agent name uses
 `RCR_AGENT_CMD` and must return the comment array on stdout.
 It drives `claude -p --allowedTools Read,Write --permission-mode acceptEdits` by default;
    set `RCR_AGENT_CMD` for a different agent, and pass `--persona NAME` to narrow activation.
