@@ -7,8 +7,7 @@ cfg_select! {
         use csr::{
             Read, Write,
             standard::isa::{
-                privileged::machine::Menvcfg,
-                values::pointer_masking::PointerMasking,
+                privileged::machine::Menvcfg, values::pointer_masking::PointerMasking,
             },
         };
 
@@ -38,8 +37,10 @@ cfg_select! {
         }
 
         pub(super) const fn probe_values() -> &'static [usize] {
-            const VALUES: &[usize] =
-                &[PointerMasking::Bits7.pmlen(), PointerMasking::Bits16.pmlen()];
+            const VALUES: &[usize] = &[
+                PointerMasking::Bits7.pmlen(),
+                PointerMasking::Bits16.pmlen(),
+            ];
             VALUES
         }
     }

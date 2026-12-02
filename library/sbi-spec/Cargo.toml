@@ -22,3 +22,6 @@ legacy = []
 
 [dependencies]
 bitflags = "2.11.1"
+
+[build-dependencies]
+rustversion = "1.0"

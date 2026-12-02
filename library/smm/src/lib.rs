@@ -7,8 +7,8 @@
 #![no_std]
 extern crate alloc;
 use alloc::vec::Vec;
+use core::alloc::Layout;
 use core::ptr::NonNull;
-use core::{alloc::Layout, usize};
 use pmpm::MAX_PMP_ENTRY_COUNT;
 
 pub mod allocators;
