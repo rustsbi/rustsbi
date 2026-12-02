@@ -3,8 +3,7 @@
 use bitflags::bitflags;
 use core::mem::size_of;
 use runtime::{
-    Error, Result,
-    console::ConsoleDevice,
+    console::{ConsoleDevice, Error, Result},
     memory::{MemoryRegistry, MmioRegion},
 };
 
@@ -106,13 +105,13 @@ impl Device {
     pub(in crate::driver::device::console) fn init(
         description: Desc,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let Desc {
             registers,
             clock_hz,
         } = description;
-        let clock_hz = clock_hz.ok_or(Error::InvalidArgs)?;
-        let divisors = BaudDivisors::from_clock_hz(clock_hz).ok_or(Error::InvalidArgs)?;
+        let clock_hz = clock_hz.ok_or(runtime::Error::InvalidArgs)?;
+        let divisors = BaudDivisors::from_clock_hz(clock_hz).ok_or(runtime::Error::InvalidArgs)?;
         let uart = Self {
             registers: memory.acquire(registers)?,
         };
@@ -132,15 +131,17 @@ impl Device {
     }
 
     fn read_reg(&self, reg: Register) -> Result<u32> {
-        self.registers.read(reg.offset())
+        self.registers.read(reg.offset()).map_err(|_| Error::Failed)
     }
 
     fn write_reg(&self, reg: Register, value: u32) -> Result<()> {
-        self.registers.write(reg.offset(), value)
+        self.registers
+            .write(reg.offset(), value)
+            .map_err(|_| Error::Failed)
     }
 
     fn flags(&self) -> Result<Flags> {
-        Ok(Flags::from_bits_retain(self.read_reg(Register::Flags)?))
+        self.read_reg(Register::Flags).map(Flags::from_bits_retain)
     }
 
     fn read_byte(&self) -> Result<Option<u8>> {
@@ -150,7 +151,7 @@ impl Device {
         let data_register = self.read_reg(Register::Data)?;
         let errors = DataStatus::from_bits_truncate(data_register);
         if !errors.is_empty() {
-            return Err(Error::IoError);
+            return Err(Error::Failed);
         }
         Ok(Some(data_register as u8))
     }

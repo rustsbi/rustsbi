@@ -1030,11 +1030,14 @@ impl IntoIterator for SbiRet {
 }
 
 #[cfg(has_try_trait_v2)]
-impl<T: SbiRegister> core::ops::FromResidual<Result<!, Error<T>>> for SbiRet<T> {
+impl<T: SbiRegister, E> core::ops::FromResidual<Result<!, E>> for SbiRet<T>
+where
+    Error<T>: From<E>,
+{
     #[inline]
-    fn from_residual(residual: Result<!, Error<T>>) -> Self {
+    fn from_residual(residual: Result<!, E>) -> Self {
         let Err(error) = residual;
-        error.into()
+        Error::from(error).into()
     }
 }
 

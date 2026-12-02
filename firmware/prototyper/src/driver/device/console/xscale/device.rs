@@ -3,8 +3,7 @@
 use bitflags::bitflags;
 use core::mem::size_of;
 use runtime::{
-    Error, Result,
-    console::ConsoleDevice,
+    console::{ConsoleDevice, Error, Result},
     memory::{MemoryRegistry, MmioRegion},
 };
 
@@ -77,14 +76,14 @@ impl Device {
     pub(in crate::driver::device::console) fn init(
         description: Desc,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let Desc {
             registers,
             clock_hz,
         } = description;
         // Preserve the previous boot stage's divisor if no clock rate is supplied.
         let divisor = clock_hz
-            .map(|clock_hz| baud_divisor(clock_hz).ok_or(Error::InvalidArgs))
+            .map(|clock_hz| baud_divisor(clock_hz).ok_or(runtime::Error::InvalidArgs))
             .transpose()?;
         let uart = Self {
             registers: memory.acquire(registers)?,
@@ -131,17 +130,18 @@ impl Device {
     }
 
     fn read_reg(&self, reg: Register) -> Result<u32> {
-        self.registers.read(reg.offset())
+        self.registers.read(reg.offset()).map_err(|_| Error::Failed)
     }
 
     fn write_reg(&self, reg: Register, value: u32) -> Result<()> {
-        self.registers.write(reg.offset(), value)
+        self.registers
+            .write(reg.offset(), value)
+            .map_err(|_| Error::Failed)
     }
 
     fn line_status(&self) -> Result<LineStatus> {
-        Ok(LineStatus::from_bits_retain(
-            self.read_reg(Register::LineStatus)?,
-        ))
+        self.read_reg(Register::LineStatus)
+            .map(LineStatus::from_bits_retain)
     }
 }
 

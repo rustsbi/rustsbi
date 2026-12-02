@@ -9,7 +9,7 @@
 
 use core::fmt;
 use runtime::{
-    Error, Result, console,
+    Error, console,
     memory::{PhysAddr, PhysAddrRange, SupervisorMemory},
     rustsbi::{Console as SbiConsoleDevice, Physical, SbiRet},
 };
@@ -45,15 +45,15 @@ impl SbiConsole {
     }
 
     /// Write a byte into the global console in the RustSBI runtime.
-    pub(super) fn write_byte_blocking(&self, byte: u8) -> Result<()> {
+    pub(super) fn write_byte_blocking(&self, byte: u8) -> Result<(), SbiError> {
         loop {
             let written = console::get()
-                .ok_or(Error::NotReady)?
+                .ok_or(SbiError::Failed)?
                 .write_slice(&[byte])?;
             match written {
                 0 => core::hint::spin_loop(),
                 1 => return Ok(()),
-                _ => return Err(Error::IoError),
+                _ => return Err(SbiError::Failed),
             }
         }
     }
@@ -72,10 +72,7 @@ impl SbiConsoleDevice for SbiConsole {
         self.supervisor_memory
             .read(start, chunk)
             .map_err(memory_error)?;
-        let written_count = console::get()
-            .ok_or(SbiError::Failed)?
-            .write_slice(chunk)
-            .map_err(console_error)?;
+        let written_count = console::get().ok_or(SbiError::Failed)?.write_slice(chunk)?;
         if written_count > chunk.len() {
             return SbiRet::failed();
         }
@@ -90,10 +87,7 @@ impl SbiConsoleDevice for SbiConsole {
         // In RustSBI, one ecall performs at most one bounded-size device operation and
         // reports possible partial success to the supervisor.
         let chunk = &mut [0; MAX_TRANSFER_BYTES][..buffer.num_bytes().min(MAX_TRANSFER_BYTES)];
-        let read_count = console::get()
-            .ok_or(SbiError::Failed)?
-            .read_slice(chunk)
-            .map_err(console_error)?;
+        let read_count = console::get().ok_or(SbiError::Failed)?.read_slice(chunk)?;
         if read_count > chunk.len() {
             return SbiRet::failed();
         }
@@ -109,7 +103,7 @@ impl SbiConsoleDevice for SbiConsole {
     /// Writes `byte` to the console.
     #[inline]
     fn write_byte(&self, byte: u8) -> SbiRet {
-        self.write_byte_blocking(byte).map_err(console_error)?;
+        self.write_byte_blocking(byte)?;
         SbiRet::success(0)
     }
 }
@@ -213,15 +207,6 @@ fn validate_dbcn_buffer<P>(
     let range = PhysAddrRange::from_start_len(start, len).map_err(memory_error)?;
     supervisor_memory.check_range(range).map_err(memory_error)?;
     Ok(start)
-}
-
-/// Maps RustSBI specific device errors to the standard SBI DBCN errors.
-#[inline]
-fn console_error(error: Error) -> SbiError {
-    match error {
-        Error::AccessDenied => SbiError::Denied,
-        _ => SbiError::Failed,
-    }
 }
 
 /// Returns SbiError::InvalidParam on supervisor memory error.

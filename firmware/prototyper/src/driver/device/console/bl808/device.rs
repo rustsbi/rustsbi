@@ -2,8 +2,7 @@
 
 use core::mem::size_of;
 use runtime::{
-    Result,
-    console::ConsoleDevice,
+    console::{ConsoleDevice, Error, Result},
     memory::{MemoryRegistry, MmioRegion},
 };
 
@@ -53,7 +52,7 @@ impl Device {
     pub(in crate::driver::device::console) fn init(
         description: Desc,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let Desc { registers } = description;
         Ok(Self {
             registers: memory.acquire(registers)?,
@@ -61,17 +60,20 @@ impl Device {
     }
 
     fn fifo_counts(&self) -> Result<FifoCounts> {
-        Ok(FifoCounts(
-            self.registers.read(Register::FifoConfig1.offset())?,
-        ))
+        self.registers
+            .read(Register::FifoConfig1.offset())
+            .map(FifoCounts)
+            .map_err(|_| Error::Failed)
     }
 
     fn read_u8(&self, reg: Register) -> Result<u8> {
-        self.registers.read(reg.offset())
+        self.registers.read(reg.offset()).map_err(|_| Error::Failed)
     }
 
     fn write_u8(&self, reg: Register, value: u8) -> Result<()> {
-        self.registers.write(reg.offset(), value)
+        self.registers
+            .write(reg.offset(), value)
+            .map_err(|_| Error::Failed)
     }
 }
 

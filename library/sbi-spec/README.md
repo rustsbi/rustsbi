@@ -43,8 +43,9 @@ compatibility with older software.
 
 ## Experimental `?` support
 
-On compatible nightly compilers, `?` can be applied to `Result<_, sbi_spec::binary::Error<T>>`
-in a function returning `SbiRet<T>`. An error is converted into the corresponding SBI response.
+On compatible nightly compilers, a function returning `SbiRet<T>` can use `?` on `Result<_, E>`
+when `sbi_spec::binary::Error<T>` implements `From<E>`. The error is converted into the
+corresponding SBI response.
 For `Result<_, SbiRet<T>>`, `Err(response)` returns the supplied SBI response as-is.
 
 ## License & Copyright
