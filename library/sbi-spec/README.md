@@ -8,6 +8,11 @@
 
 This library implements the constants and structures defined in the [SBI Specification](https://github.com/riscv-non-isa/riscv-sbi-doc) using Rust.
 
+## Minimum supported Rust version
+
+- Stable Rust 1.88 or later.
+- Nightly Rust `nightly-2026-08-25` or later.
+
 ## Supported RISC-V SBI extensions
 
 Implementation status of the 3.0 specification by chapters:

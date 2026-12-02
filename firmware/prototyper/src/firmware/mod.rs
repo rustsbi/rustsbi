@@ -238,7 +238,10 @@ impl BootInfo {
     /// Returns the next-stage privilege and entry address.
     pub(crate) fn next_stage(&self) -> (Privilege, usize) {
         cfg_select! {
-            feature = "payload" => (Privilege::Supervisor, payload::payload_image.address().as_usize()),
+            feature = "payload" => (
+                Privilege::Supervisor,
+                payload::payload_image.address().as_usize(),
+            ),
             feature = "jump" => (Privilege::Supervisor, cfg::JUMP_ADDRESS),
             _ => self.dynamic.unwrap_or_else(|err| err.fail()).next_stage(),
         }

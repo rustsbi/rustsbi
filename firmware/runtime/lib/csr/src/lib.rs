@@ -11,8 +11,8 @@
 #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64")))]
 compile_error!("rustsbi-csr requires RISC-V; use riscv-csr-spec for portable definitions");
 
-pub use riscv_csr_spec::{Clear, Csr, Field, Mask, ReadMode, Set, StandardRead, Width, WriteMode};
 use riscv_csr_spec::{ClaimSpec, ReadSpec, WriteSpec};
+pub use riscv_csr_spec::{Clear, Csr, Field, Mask, ReadMode, Set, StandardRead, Width, WriteMode};
 
 mod instruction;
 pub mod recovery;

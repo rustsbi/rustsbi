@@ -9,13 +9,13 @@ use csr::{
     standard::isa::privileged::machine::{Mie, Mip},
 };
 
-pub use routing::{TimerGroupPlan, plan_timer_group};
 use crate::{
     Error, Result,
     hart::{HartId, PerHart},
     irq::{self, LocalIrqDisabled},
 };
 use alloc::boxed::Box;
+pub use routing::{TimerGroupPlan, plan_timer_group};
 use spin::Once;
 use sstc::Sstc;
 use tick::Tick;
