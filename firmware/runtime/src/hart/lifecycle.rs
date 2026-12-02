@@ -206,7 +206,7 @@ pub fn can_receive_ipi(hart: HartId) -> bool {
 /// start request arrives, including across spurious WFI wakeups.
 /// Only failures return to the caller.
 /// Returns [`Error::IoError`] if the firmware IPI device is unavailable.
-pub fn stop_current() -> Result<core::convert::Infallible> {
+pub fn stop_current() -> Result<!> {
     irq::with_local_disabled(|irq| {
         let ipi = ipi::get().ok_or(Error::IoError)?;
         ipi.acknowledge(irq)?;

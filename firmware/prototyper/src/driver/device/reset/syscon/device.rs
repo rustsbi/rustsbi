@@ -1,7 +1,6 @@
 //! Syscon reset actions and MMIO command execution.
 
 use alloc::sync::Arc;
-use core::convert::Infallible;
 use runtime::{
     Error, Result,
     instruction::{ALL, fence},
@@ -35,7 +34,7 @@ impl SysconReset {
 }
 
 impl ResetDevice for SysconReset {
-    fn system_reset(&mut self, request: ResetRequest) -> Result<Infallible> {
+    fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         match (request.reset_type(), request.reset_reason()) {
             (ResetType::Shutdown, ResetReason::NoReason | ResetReason::SystemFailure) => self
                 .poweroff
@@ -90,7 +89,7 @@ impl SysconAction {
         })
     }
 
-    fn execute(&self) -> Result<Infallible> {
+    fn execute(&self) -> Result<!> {
         // Order earlier memory and device accesses before issuing reset.
         fence(ALL, ALL);
         let Ok(old) = self.registers.read::<u32>(0) else {

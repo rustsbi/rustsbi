@@ -2,7 +2,6 @@
 
 #![forbid(unsafe_code)]
 
-use core::convert::Infallible;
 use runtime::{Error, Result, memory::MemoryRegistry};
 
 use super::super::{ResetDevice, ResetReason, ResetRequest, ResetType};
@@ -69,7 +68,7 @@ impl Sg2042HwmonMcu {
 }
 
 impl ResetDevice for Sg2042HwmonMcu {
-    fn system_reset(&mut self, request: ResetRequest) -> Result<Infallible> {
+    fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         let Some(command) = command_for_request(request) else {
             return Err(Error::InvalidArgs);
         };

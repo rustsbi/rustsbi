@@ -1,7 +1,6 @@
 //! Platform reset-device ownership and reset requests.
 
 use alloc::boxed::Box;
-use core::convert::Infallible;
 use spin::{Mutex, Once};
 
 use crate::{Error, Result};
@@ -66,7 +65,7 @@ pub trait ResetDevice: Send {
     /// Returns [`Error::InvalidArgs`] if this device cannot represent the
     /// request, or [`Error::IoError`] if the reset operation fails.
     /// A successful reset does not return, so `Ok` is uninhabited.
-    fn system_reset(&mut self, request: ResetRequest) -> Result<Infallible>;
+    fn system_reset(&mut self, request: ResetRequest) -> Result<!>;
 }
 
 /// The registered reset device, shared by all harts.
@@ -78,7 +77,7 @@ impl Reset {
     /// Attempts a reset while excluding concurrent reset requests.
     ///
     /// A successful reset does not return, so `Ok` is uninhabited.
-    pub fn reset(&self, request: ResetRequest) -> Result<Infallible> {
+    pub fn reset(&self, request: ResetRequest) -> Result<!> {
         self.device.lock().system_reset(request)
     }
 }
