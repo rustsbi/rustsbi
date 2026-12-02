@@ -20,6 +20,7 @@ mod error;
 pub mod events;
 pub mod fence;
 pub mod heap;
+pub mod instruction;
 pub mod memory;
 pub mod reset;
 pub mod trap;
@@ -30,7 +31,6 @@ cfg_select! {
         pub mod debug;
         pub mod fwft;
         pub mod hart;
-        pub mod instruction;
         pub mod ipi;
         mod irq;
         pub mod pmp;
