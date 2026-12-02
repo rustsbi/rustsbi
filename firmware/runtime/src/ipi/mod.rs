@@ -6,8 +6,9 @@ pub mod imsic;
 mod mode;
 
 use crate::{
-    Error, Result,
+    Error as RuntimeError,
     hart::{HartId, PerHart},
+    rustsbi::spec::binary::Error as SbiError,
 };
 use alloc::boxed::Box;
 use core::sync::atomic::AtomicUsize;
@@ -39,17 +40,17 @@ enum Device {
 impl Ipi {
     /// Constructs an IPI service using a machine software interrupt device.
     ///
-    /// Returns [`Error::NotReady`] if the hart topology is not published.
-    pub fn software(device: Box<dyn IpiDevice<Software>>) -> Result<Self> {
+    /// Returns [`RuntimeError::NotReady`] if the hart topology is not published.
+    pub fn software(device: Box<dyn IpiDevice<Software>>) -> crate::Result<Self> {
         Self::new(Device::Software(device))
     }
 
     /// Constructs an IPI service using a machine external interrupt device.
     ///
-    /// Returns [`Error::NotReady`] if the hart topology or Runtime's IMSIC is
+    /// Returns [`RuntimeError::NotReady`] if the hart topology or Runtime's IMSIC is
     /// not published.
-    pub fn external(device: Box<dyn IpiDevice<External>>) -> Result<Self> {
-        let imsic = imsic::get().ok_or(Error::NotReady)?;
+    pub fn external(device: Box<dyn IpiDevice<External>>) -> crate::Result<Self> {
+        let imsic = imsic::get().ok_or(RuntimeError::NotReady)?;
         Self::new(Device::External { device, imsic })
     }
 }
@@ -63,8 +64,8 @@ pub(crate) fn uses_imsic() -> bool {
 
 /// Registers the platform's single firmware IPI object.
 ///
-/// A second registration returns [`Error::AlreadyInitialized`].
-pub fn init(ipi: Ipi) -> Result<()> {
+/// A second registration returns [`RuntimeError::AlreadyInitialized`].
+pub fn init(ipi: Ipi) -> crate::Result<()> {
     let mut initialized = false;
     IPI.call_once(|| {
         initialized = true;
@@ -73,7 +74,7 @@ pub fn init(ipi: Ipi) -> Result<()> {
     if initialized {
         Ok(())
     } else {
-        Err(Error::AlreadyInitialized)
+        Err(RuntimeError::AlreadyInitialized)
     }
 }
 
@@ -90,6 +91,33 @@ pub enum Software {}
 /// Firmware IPIs delivered as machine external interrupts through an IMSIC.
 pub enum External {}
 
+/// An error encountered when sending or acknowledging a firmware IPI.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    /// The event has no registered handler, or the controller could not signal
+    /// or acknowledge the interrupt.
+    Failed,
+}
+
+impl From<Error> for SbiError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<Error> for RuntimeError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Failed => Self::IoError,
+        }
+    }
+}
+
+/// Result of sending or acknowledging a firmware IPI.
+pub type Result<T> = core::result::Result<T, Error>;
+
 /// Acknowledgement of the current hart's firmware IPI source.
 ///
 /// [`Software`] devices use an empty `()` context.
@@ -100,6 +128,8 @@ pub trait Acknowledge<M: InterruptMode> {
     ///
     /// Software devices return `true` after clearing their dedicated source.
     /// External devices return whether the claimed identity is the firmware IPI.
+    /// Returns [`Error::Failed`] if acknowledgement fails.
+    ///
     /// Runtime invokes this in M-mode after initializing this hart's IPI state,
     /// with local machine interrupts disabled.
     fn acknowledge(&self, context: &M::Context) -> Result<bool>;
@@ -112,7 +142,7 @@ pub trait Acknowledge<M: InterruptMode> {
 /// report or retry.
 /// Software devices must also implement [`Acknowledge<Software>`].
 pub trait IpiDevice<M: InterruptMode>: Acknowledge<M> + Send + Sync {
-    /// Sends a hardware IPI to `hart`.
+    /// Sends a hardware IPI to the validated target `hart`.
     fn send_ipi(&self, hart: HartId) -> Result<()>;
 }
 

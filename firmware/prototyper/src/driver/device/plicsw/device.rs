@@ -2,10 +2,10 @@
 
 use core::mem::{align_of, size_of};
 use runtime::{
-    Error, Result,
+    Error as RuntimeError,
     hart::HartId,
     instruction::{ALL, fence},
-    ipi::{Acknowledge, IpiDevice, Software},
+    ipi::{Acknowledge, Error, IpiDevice, Result, Software},
     memory::{MemoryRegistry, MmioRegion},
 };
 
@@ -29,11 +29,14 @@ pub(in crate::driver) struct PlicSw {
 
 impl PlicSw {
     /// Acquires and configures the PLICSW source/target matrix.
-    pub(in crate::driver) fn init(description: Desc, memory: &mut MemoryRegistry) -> Result<Self> {
+    pub(in crate::driver) fn init(
+        description: Desc,
+        memory: &mut MemoryRegistry,
+    ) -> runtime::Result<Self> {
         let registers = description.registers;
         let hart_id_upper_bound = HartId::upper_bound()?;
         if hart_id_upper_bound > MATRIX_WIDTH || !registers.has_aligned_bounds(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(RuntimeError::InvalidArgs);
         }
         let registers = memory.acquire(
             registers.subrange(0, CONTEXT_OFFSET + CONTEXT_STRIDE * hart_id_upper_bound)?,
@@ -55,7 +58,7 @@ impl PlicSw {
 
 impl IpiDevice<Software> for PlicSw {
     fn send_ipi(&self, hart: HartId) -> Result<()> {
-        let source = HartId::current()?.as_usize();
+        let source = HartId::current().map_err(|_| Error::Failed)?.as_usize();
         let target = hart.as_usize();
         // The current hart owns the source row; the bit selects its target.
         let bit = MATRIX_WIDTH * source + target;
@@ -65,7 +68,7 @@ impl IpiDevice<Software> for PlicSw {
                 PENDING_OFFSET + size_of::<u32>() * (bit / u32::BITS as usize),
                 (1u32 << (bit % u32::BITS as usize)).to_le(),
             )
-            .map_err(|_| Error::IoError)?;
+            .map_err(|_| Error::Failed)?;
         fence(ALL, ALL);
         Ok(())
     }
@@ -73,13 +76,13 @@ impl IpiDevice<Software> for PlicSw {
 
 impl Acknowledge<Software> for PlicSw {
     fn acknowledge(&self, _context: &()) -> Result<bool> {
-        let hart = HartId::current()?.as_usize();
+        let hart = HartId::current().map_err(|_| Error::Failed)?.as_usize();
         let offset = CONTEXT_OFFSET + CONTEXT_STRIDE * hart + size_of::<u32>();
-        let source: u32 = self.registers.read(offset).map_err(|_| Error::IoError)?;
+        let source: u32 = self.registers.read(offset).map_err(|_| Error::Failed)?;
         if source != 0 {
             self.registers
                 .write(offset, source)
-                .map_err(|_| Error::IoError)?;
+                .map_err(|_| Error::Failed)?;
         }
         fence(ALL, ALL);
         Ok(true)

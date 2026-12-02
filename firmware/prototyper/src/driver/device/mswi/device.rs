@@ -2,9 +2,9 @@
 
 use core::mem::{align_of, size_of};
 use runtime::{
-    Error, Result,
+    Error as RuntimeError,
     hart::HartId,
-    ipi::{Acknowledge, IpiDevice, Software},
+    ipi::{Acknowledge, Error, IpiDevice, Result, Software},
     memory::{MemoryRegistry, MmioRegion},
 };
 
@@ -20,15 +20,18 @@ pub(in crate::driver) struct Mswi {
 }
 
 impl Mswi {
-    pub(in crate::driver) fn init(description: Desc, memory: &mut MemoryRegistry) -> Result<Self> {
+    pub(in crate::driver) fn init(
+        description: Desc,
+        memory: &mut MemoryRegistry,
+    ) -> runtime::Result<Self> {
         let size = description
             .hart_slots
             .count()
             .checked_mul(MSIP_STRIDE)
-            .ok_or(Error::Overflow)?;
+            .ok_or(RuntimeError::Overflow)?;
         let registers = description.registers.subrange(0, size)?;
         if !registers.has_aligned_bounds(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(RuntimeError::InvalidArgs);
         }
         Ok(Self {
             registers: memory.acquire(registers)?,
@@ -37,12 +40,10 @@ impl Mswi {
     }
 
     fn set_pending(&self, hart: HartId, pending: bool) -> Result<()> {
-        self.registers
-            .write(
-                self.hart_slots.offset(hart, MSIP_STRIDE)?,
-                u32::from(pending),
-            )
-            .map_err(|_| Error::IoError)
+        self.hart_slots
+            .offset(hart, MSIP_STRIDE)
+            .and_then(|offset| self.registers.write(offset, u32::from(pending)))
+            .map_err(|_| Error::Failed)
     }
 }
 
@@ -54,7 +55,8 @@ impl IpiDevice<Software> for Mswi {
 
 impl Acknowledge<Software> for Mswi {
     fn acknowledge(&self, _context: &()) -> Result<bool> {
-        self.set_pending(HartId::current()?, false)?;
+        let hart = HartId::current().map_err(|_| Error::Failed)?;
+        self.set_pending(hart, false)?;
         Ok(true)
     }
 }

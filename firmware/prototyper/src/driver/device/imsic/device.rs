@@ -2,9 +2,8 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use runtime::{
-    Error, Result,
     hart::HartId,
-    ipi::{External, Iid, IpiDevice, imsic},
+    ipi::{Error, External, Iid, IpiDevice, Result, imsic},
     memory::{MemoryRegistry, MmioRegion},
 };
 
@@ -21,7 +20,10 @@ pub(in crate::driver) struct ImsicIpi {
 
 impl ImsicIpi {
     /// Initializes the machine IMSIC CSRs and acquires one file per hart.
-    pub(in crate::driver) fn init(description: Desc, memory: &mut MemoryRegistry) -> Result<Self> {
+    pub(in crate::driver) fn init(
+        description: Desc,
+        memory: &mut MemoryRegistry,
+    ) -> runtime::Result<Self> {
         // Probe before acquiring any register windows.
         // Another IPI device remains usable if this hart lacks the machine
         // IMSIC CSRs.
@@ -30,7 +32,7 @@ impl ImsicIpi {
             .hart_files
             .into_iter()
             .map(|range| memory.acquire(range))
-            .collect::<Result<Vec<_>>>()?
+            .collect::<runtime::Result<Vec<_>>>()?
             .into_boxed_slice();
         Ok(Self {
             files,
@@ -44,6 +46,6 @@ impl IpiDevice<External> for ImsicIpi {
         let identity = u32::from(self.iid.number());
         self.files[hart.index()]
             .write(SET_EIPNUM_LE, identity)
-            .map_err(|_| Error::IoError)
+            .map_err(|_| Error::Failed)
     }
 }

@@ -10,11 +10,31 @@
 use super::features::hart_privilege_checked;
 use super::pmu::{firmware_event_code, pmu_firmware_counter_increment};
 use runtime::{
-    Result,
     hart::{self, HartId},
     ipi::{self, IpiEvent},
     rustsbi::{HartMask, Ipi, SbiRet},
 };
+use sbi_spec::binary::Error as SbiError;
+
+/// An error returned by the SBI Send IPI function.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Error {
+    /// At least one hart ID derived from `hart_mask_base` and `hart_mask`
+    /// is invalid because the platform has not enabled it or it is unavailable
+    /// to the supervisor.
+    InvalidParam,
+    /// The IPI request failed for an unspecified or unknown reason.
+    Failed,
+}
+
+impl From<Error> for SbiError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::InvalidParam => Self::InvalidParam,
+            Error::Failed => Self::Failed,
+        }
+    }
+}
 
 /// SBI IPI extension.
 ///
@@ -26,26 +46,21 @@ impl Ipi for SbiIpi {
     #[inline]
     fn send_ipi(&self, hart_mask: HartMask) -> SbiRet {
         pmu_firmware_counter_increment(firmware_event_code!(IPI_SENT));
-        if let Err(error) = validate_hart_mask(hart_mask) {
-            return error;
-        }
-
-        let Some(ipi) = ipi::get() else {
-            return SbiRet::failed();
-        };
-        ipi.send(IpiEvent::Supervisor, active_target_harts(hart_mask))
-            .map_or(SbiRet::failed(), |_| SbiRet::success(0))
+        validate_hart_mask(hart_mask)?;
+        let ipi = ipi::get().ok_or(Error::Failed)?;
+        ipi.send(IpiEvent::Supervisor, active_target_harts(hart_mask))?;
+        SbiRet::success(0)
     }
 }
 
 /// Validates an SBI hart mask without iterating over all enabled harts.
-pub(super) fn validate_hart_mask(hart_mask: HartMask) -> Result<(), SbiRet> {
+pub(super) fn validate_hart_mask(hart_mask: HartMask) -> Result<(), Error> {
     let (mask, base) = hart_mask.into_inner();
     if base != HartMask::IGNORE_MASK {
         // Reject an invalid mask before sending to any target.
         for bit in HartMask::from_mask_base(mask, 0) {
-            let raw = base.checked_add(bit).ok_or_else(SbiRet::invalid_param)?;
-            HartId::from_raw(raw).map_err(|_| SbiRet::invalid_param())?;
+            let raw = base.checked_add(bit).ok_or(Error::InvalidParam)?;
+            HartId::from_raw(raw).map_err(|_| Error::InvalidParam)?;
         }
     }
     Ok(())

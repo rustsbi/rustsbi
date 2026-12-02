@@ -127,9 +127,7 @@ fn remote_fence_process(
     hart_mask: HartMask,
     sent_event: u16,
 ) -> SbiRet {
-    if let Err(error) = validate_hart_mask(hart_mask) {
-        return error;
-    }
+    validate_hart_mask(hart_mask)?;
     if let Err(error) = validate_target_harts(op, current_hart, hart_mask) {
         return error;
     }
