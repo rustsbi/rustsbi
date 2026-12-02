@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - pmu: add `CounterInfo` and `EventIdx` for counter metadata and event encodings.
 - cppc: add standard register identifiers shared with RPMI.
 - susp: add the suspend-to-RAM sleep type shared with RPMI.
+- Support `?` in functions returning `SbiRet` on nightly Rust.
 
 ### Modified
 
