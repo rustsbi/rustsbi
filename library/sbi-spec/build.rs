@@ -5,4 +5,9 @@ compile_error!("sbi-spec requires nightly-2026-08-25 or later when using nightly
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rustc-check-cfg=cfg(has_try_trait_v2)");
+
+    if rustversion::cfg!(nightly) {
+        println!("cargo::rustc-cfg=has_try_trait_v2");
+    }
 }

@@ -17,6 +17,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unstable_features)]
+#![cfg_attr(has_try_trait_v2, allow(unstable_features))]
+#![cfg_attr(has_try_trait_v2, feature(try_trait_v2))]
 
 // §3
 pub mod binary;
