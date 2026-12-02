@@ -8,8 +8,8 @@ use csr::{
     Read, Write,
     standard::isa::{
         privileged::{
-            hypervisor::{Hstatus, Htinst, Htval, read_hedeleg_bit},
-            machine::Mstatus,
+            hypervisor::{Henvcfg, Hstatus, Htinst, Htval, read_hedeleg_bit},
+            machine::{Menvcfg, Mstatus},
             supervisor::{Scause, Sepc, Stval, Stvec},
             virtual_supervisor::{Vscause, Vsepc, Vsstatus, Vstval, Vstvec},
         },
@@ -21,6 +21,7 @@ use csr::{
         },
     },
 };
+use rustsbi::spec::fwft::feature_type;
 
 use super::{
     Fault, dispatch,
@@ -50,11 +51,24 @@ pub(super) unsafe fn redirect_trap(
     let supervisor_xlen = info
         .xlen(Privilege::Supervisor)
         .ok_or(Error::NotSupported)?;
+    // SAFETY: Trap dispatch established Runtime recovery with MIE and MPRV clear.
+    let menvcfg = unsafe { Menvcfg::try_read() }.ok();
+    let menvcfg_dte = menvcfg.is_some_and(|cfg| cfg.get(Menvcfg::DTE));
+    let henvcfg = if info.virtualized() {
+        // SAFETY: A virtualized origin establishes H, and recovery covers an absent henvcfg.
+        unsafe { Henvcfg::try_read() }.ok()
+    } else {
+        None
+    };
+    let henvcfg_dte = henvcfg.is_some_and(|cfg| cfg.get(Henvcfg::DTE));
+    let has_zicfilp = crate::fwft::get(feature_type::LANDING_PAD as u32).is_ok();
+
     // SAFETY: A virtualized origin establishes H. Entry saved the return state
     // across a possible fault reading the RV32 upper word.
     if info.virtualized() && unsafe { read_hedeleg_bit(exception) }.unwrap_or(false) {
+        let vs_double_trap = menvcfg_dte && henvcfg_dte;
         let mut status = Vsstatus::read().into_write();
-        if status.get(Vsstatus::SDT) {
+        if vs_double_trap && status.get(Vsstatus::SDT) {
             // Preserve the guest's critical trap CSRs. HS receives the original
             // exception code in htval and the double-trap exception in scause.
             tval2 = exception.code();
@@ -72,8 +86,12 @@ pub(super) unsafe fn redirect_trap(
             status.set(Vsstatus::SPIE, status.get(Vsstatus::SIE));
             status.set(Vsstatus::SIE, false);
             status.set(Vsstatus::SPP, privilege);
-            status.set(Vsstatus::SDT, true);
-            status.set(Vsstatus::SPELP, frame.take_previous_landing_pad());
+            if vs_double_trap {
+                status.set(Vsstatus::SDT, true);
+            }
+            if has_zicfilp {
+                status.set(Vsstatus::SPELP, frame.take_previous_landing_pad());
+            }
             // SAFETY: H is present and VS can accept this exception.
             unsafe {
                 Vsepc::write(Address::from_bits(info.epc));
@@ -88,7 +106,7 @@ pub(super) unsafe fn redirect_trap(
         }
     }
 
-    if info.status.get(Mstatus::SDT) {
+    if menvcfg_dte && info.status.get(Mstatus::SDT) {
         dispatch::fatal_double_trap(frame, info, exception, tval, instruction);
     }
     let cause = CauseValue::from_cause(TrapCause::Exception(exception), supervisor_xlen)
@@ -118,9 +136,13 @@ pub(super) unsafe fn redirect_trap(
         .set(Mstatus::SPIE, info.status.get(Mstatus::SIE));
     frame.status.set(Mstatus::SIE, false);
     frame.status.set(Mstatus::SPP, privilege);
-    frame.status.set(Mstatus::SDT, true);
-    let landing_pad = frame.take_previous_landing_pad();
-    frame.status.set(Mstatus::SPELP, landing_pad);
+    if menvcfg_dte {
+        frame.status.set(Mstatus::SDT, true);
+    }
+    if has_zicfilp {
+        let landing_pad = frame.take_previous_landing_pad();
+        frame.status.set(Mstatus::SPELP, landing_pad);
+    }
     frame.status.set(Mstatus::MPP, Privilege::Supervisor);
     frame.leave_virtualization();
     frame.epc = Stvec::read().get(Stvec::BASE).address().bits();
