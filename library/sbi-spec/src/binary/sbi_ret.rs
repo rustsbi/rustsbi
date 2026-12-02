@@ -1029,43 +1029,23 @@ impl IntoIterator for SbiRet {
     }
 }
 
-// TODO: implement Try and FromResidual for SbiRet once those traits are stabilized
-/*
-impl core::ops::Try for SbiRet {
-    type Output = usize;
-    type Residual = Result<core::convert::Infallible, Error>;
-
+#[cfg(has_try_trait_v2)]
+impl<T: SbiRegister> core::ops::FromResidual<Result<!, Error<T>>> for SbiRet<T> {
     #[inline]
-    fn from_output(output: Self::Output) -> Self {
-        SbiRet::success(output)
-    }
-
-    #[inline]
-    fn branch(self) -> core::ops::ControlFlow<Self::Residual, Self::Output> {
-        self.into_result().branch()
+    fn from_residual(residual: Result<!, Error<T>>) -> Self {
+        let Err(error) = residual;
+        error.into()
     }
 }
 
-impl core::ops::FromResidual<Result<core::convert::Infallible, Error>> for SbiRet {
+#[cfg(has_try_trait_v2)]
+impl<T> core::ops::FromResidual<Result<!, SbiRet<T>>> for SbiRet<T> {
     #[inline]
-    #[track_caller]
-    fn from_residual(residual: Result<core::convert::Infallible, Error>) -> Self {
-        match residual {
-            Err(e) => e.into(),
-        }
+    fn from_residual(residual: Result<!, SbiRet<T>>) -> Self {
+        let Err(response) = residual;
+        response
     }
 }
-
-/// ```
-/// # use sbi_spec::binary::SbiRet;
-/// fn test() -> SbiRet {
-///     let value = SbiRet::failed()?;
-///     SbiRet::success(0)
-/// }
-/// assert_eq!(test(), SbiRet::failed());
-/// ```
-mod test_try_trait_for_sbiret {}
-*/
 
 #[cfg(test)]
 mod tests {

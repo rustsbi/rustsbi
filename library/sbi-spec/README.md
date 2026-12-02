@@ -41,6 +41,12 @@ Implementation status of the 3.0 specification by chapters:
 Although deprecated, legacy extensions are retained under `#[cfg(feature = "legacy")]` to ensure
 compatibility with older software.
 
+## Experimental `?` support
+
+On compatible nightly compilers, `?` can be applied to `Result<_, sbi_spec::binary::Error<T>>`
+in a function returning `SbiRet<T>`. An error is converted into the corresponding SBI response.
+For `Result<_, SbiRet<T>>`, `Err(response)` returns the supplied SBI response as-is.
+
 ## License & Copyright
 
 This project is licensed under either of
