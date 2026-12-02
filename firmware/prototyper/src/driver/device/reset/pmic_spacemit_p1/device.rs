@@ -1,7 +1,10 @@
 //! SpacemiT P1 PMIC power-control device.
 
 use bitflags::bitflags;
-use runtime::{Error, Result, memory::MemoryRegistry};
+use runtime::{
+    memory::MemoryRegistry,
+    reset::{Error, Result},
+};
 
 use super::super::{ResetDevice, ResetReason, ResetRequest, ResetType};
 use super::controller::K1I2cController;
@@ -44,7 +47,7 @@ impl P1Pmic {
     pub(in crate::driver::device::reset) fn init(
         description: Desc,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let Desc {
             controller,
             address,
@@ -55,7 +58,7 @@ impl P1Pmic {
         })
     }
 
-    fn set_power_control(&self, control: PowerControl) -> Result<()> {
+    fn set_power_control(&self, control: PowerControl) -> runtime::Result<()> {
         // Preserve unrelated power-control bits instead of overwriting them.
         let register = Register::PowerControl2 as u8;
         let current = self.i2c.read_register(self.address, register)?;
@@ -76,11 +79,11 @@ impl P1Pmic {
 impl ResetDevice for P1Pmic {
     fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         let Some(control) = PowerControl::for_request(request) else {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         };
         if let Err(error) = self.set_power_control(control) {
             error!("P1 PMIC: power-control transaction failed: {error}");
-            return Err(error);
+            return Err(Error::Failed);
         }
         self.park()
     }

@@ -2,9 +2,9 @@
 
 use alloc::sync::Arc;
 use runtime::{
-    Error, Result,
     instruction::{ALL, fence},
     memory::{MemoryRegistry, MmioRegion},
+    reset::{Error, Result},
 };
 
 use super::super::{ResetDevice, ResetReason, ResetRequest, ResetType};
@@ -20,7 +20,7 @@ impl SysconReset {
     pub(in crate::driver::device::reset) fn init(
         description: Desc,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let poweroff = description
             .poweroff
             .map(|description| SysconAction::init(description, memory, None))
@@ -39,15 +39,15 @@ impl ResetDevice for SysconReset {
             (ResetType::Shutdown, ResetReason::NoReason | ResetReason::SystemFailure) => self
                 .poweroff
                 .as_ref()
-                .map_or(Err(Error::InvalidArgs), SysconAction::execute),
+                .map_or(Err(Error::NotSupported), SysconAction::execute),
             (
                 ResetType::ColdReboot | ResetType::WarmReboot,
                 ResetReason::NoReason | ResetReason::SystemFailure,
             ) => self
                 .reboot
                 .as_ref()
-                .map_or(Err(Error::InvalidArgs), SysconAction::execute),
-            _ => Err(Error::InvalidArgs),
+                .map_or(Err(Error::NotSupported), SysconAction::execute),
+            _ => Err(Error::InvalidParam),
         }
     }
 }
@@ -64,7 +64,7 @@ impl SysconAction {
         description: ActionDesc,
         memory: &mut MemoryRegistry,
         shared: Option<&Self>,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let ActionDesc {
             registers: range,
             value,
@@ -93,15 +93,15 @@ impl SysconAction {
         // Order earlier memory and device accesses before issuing reset.
         fence(ALL, ALL);
         let Ok(old) = self.registers.read::<u32>(0) else {
-            return Err(Error::IoError);
+            return Err(Error::Failed);
         };
         let value = (u32::from_le(old) & !self.mask) | (self.value & self.mask);
         if self.registers.write(0, value.to_le()).is_err() {
-            return Err(Error::IoError);
+            return Err(Error::Failed);
         }
         fence(ALL, ALL);
         // A successful reset never returns; reaching this point is an I/O
         // failure.
-        Err(Error::IoError)
+        Err(Error::Failed)
     }
 }

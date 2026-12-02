@@ -2,7 +2,10 @@
 
 #![forbid(unsafe_code)]
 
-use runtime::{Error, Result, memory::MemoryRegistry};
+use runtime::{
+    memory::MemoryRegistry,
+    reset::{Error, Result},
+};
 
 use super::super::{ResetDevice, ResetReason, ResetRequest, ResetType};
 use super::controller::DwI2cController;
@@ -38,7 +41,10 @@ pub(in super::super) struct Sg2042HwmonMcu {
 }
 
 impl Sg2042HwmonMcu {
-    pub(in super::super) fn init(description: Desc, memory: &mut MemoryRegistry) -> Result<Self> {
+    pub(in super::super) fn init(
+        description: Desc,
+        memory: &mut MemoryRegistry,
+    ) -> runtime::Result<Self> {
         let Desc {
             controller,
             address,
@@ -70,14 +76,14 @@ impl Sg2042HwmonMcu {
 impl ResetDevice for Sg2042HwmonMcu {
     fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         let Some(command) = command_for_request(request) else {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         };
         if let Err(error) = self
             .i2c
             .write_register(self.address, Register::Command as u8, command)
         {
             error!("SG2042 HWMON MCU: reset transaction failed: {error}");
-            return Err(error);
+            return Err(Error::Failed);
         }
         self.park()
     }

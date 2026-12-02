@@ -1,6 +1,6 @@
 //! Reset-description selection from the device tree.
 
-use runtime::{FdtNode, PlatformView, Result};
+use runtime::{FdtNode, PlatformView};
 
 use super::super::select_once;
 use super::{pmic_spacemit_p1, sg2042_hwmon_mcu, sifive_test, sunxi_watchdog, syscon};
@@ -21,7 +21,7 @@ pub(crate) enum Desc {
 pub(crate) fn describe(
     platform: &PlatformView<'_>,
     timebase_frequency_hz: Option<u32>,
-) -> Result<Option<Desc>> {
+) -> runtime::Result<Option<Desc>> {
     if let Some(desc) = find(platform, |node, _| sifive_test::describe(platform, node))? {
         return Ok(Some(Desc::SifiveTest(desc)));
     }
@@ -51,8 +51,11 @@ pub(crate) fn describe(
 /// Returns [`runtime::Error::InvalidArgs`] on a second match.
 pub(super) fn find<'view, 'tree, T>(
     platform: &'view PlatformView<'tree>,
-    mut describe: impl FnMut(FdtNode<'view, 'tree>, Option<FdtNode<'view, 'tree>>) -> Result<Option<T>>,
-) -> Result<Option<T>> {
+    mut describe: impl FnMut(
+        FdtNode<'view, 'tree>,
+        Option<FdtNode<'view, 'tree>>,
+    ) -> runtime::Result<Option<T>>,
+) -> runtime::Result<Option<T>> {
     let mut selected = None;
     platform.try_for_each_enabled_node(|node, parent, _| {
         if let Some(description) = describe(node, parent)? {

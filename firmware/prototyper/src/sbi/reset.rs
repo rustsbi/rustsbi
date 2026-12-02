@@ -9,7 +9,6 @@
 
 use crate::fail::stop;
 use runtime::{
-    Error,
     reset::{self, ResetReason, ResetRequest, ResetType},
     rustsbi::{self, SbiRet},
 };
@@ -30,11 +29,7 @@ impl rustsbi::Reset for SbiReset {
         let Some(reset) = reset::get() else {
             return SbiRet::not_supported();
         };
-        match reset.reset(request) {
-            Ok(never) => match never {},
-            Err(Error::InvalidArgs) => SbiRet::invalid_param(),
-            Err(_) => SbiRet::failed(),
-        }
+        reset.reset(request)?
     }
 }
 

@@ -19,7 +19,7 @@ mod controller;
 mod description;
 mod device;
 
-use runtime::{Error, FdtNode, PlatformView, Result};
+use runtime::{Error, FdtNode, PlatformView};
 
 use super::primary_registers;
 pub(super) use description::Desc;
@@ -35,7 +35,7 @@ pub(super) fn describe(
     node: FdtNode<'_, '_>,
     parent: Option<FdtNode<'_, '_>>,
     timebase_frequency_hz: Option<u32>,
-) -> Result<Option<Desc>> {
+) -> runtime::Result<Option<Desc>> {
     let Some(compatibles) = node.compatible() else {
         return Ok(None);
     };

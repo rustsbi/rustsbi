@@ -11,7 +11,7 @@ use bitflags::bitflags;
 use core::mem::{align_of, size_of};
 use core::time::Duration;
 use runtime::{
-    Error, Result,
+    Error,
     memory::{MemoryRegistry, MmioRegion},
     timer,
 };
@@ -125,12 +125,12 @@ impl Timebase {
         whole_seconds.saturating_add(fractional)
     }
 
-    fn elapsed(self, start: u64, duration: Duration) -> Result<bool> {
+    fn elapsed(self, start: u64, duration: Duration) -> runtime::Result<bool> {
         let now = timer::now()?.ok_or(Error::IoError)?;
         Ok(now.wrapping_sub(start) >= self.ticks_for(duration))
     }
 
-    fn delay(self, duration: Duration) -> Result<()> {
+    fn delay(self, duration: Duration) -> runtime::Result<()> {
         let start = timer::now()?.ok_or(Error::IoError)?;
         while !self.elapsed(start, duration)? {
             core::hint::spin_loop();
@@ -146,7 +146,10 @@ pub(in super::super) struct K1I2cController {
 }
 
 impl K1I2cController {
-    pub(in super::super) fn init(description: Desc, memory: &mut MemoryRegistry) -> Result<Self> {
+    pub(in super::super) fn init(
+        description: Desc,
+        memory: &mut MemoryRegistry,
+    ) -> runtime::Result<Self> {
         let timebase = Timebase::new(
             description
                 .timebase_frequency_hz
@@ -164,16 +167,16 @@ impl K1I2cController {
     }
 
     #[inline]
-    fn read(&self, register: Register) -> Result<u32> {
+    fn read(&self, register: Register) -> runtime::Result<u32> {
         self.registers.read(register.offset())
     }
 
     #[inline]
-    fn write(&self, register: Register, value: u32) -> Result<()> {
+    fn write(&self, register: Register, value: u32) -> runtime::Result<()> {
         self.registers.write(register.offset(), value)
     }
 
-    fn reset(&self) -> Result<()> {
+    fn reset(&self) -> runtime::Result<()> {
         // Disable, reset, then enable the controller.
         // It requires `CONTROLLER_RESET_DELAY` after the first two phases.
         self.write(Register::Control, Control::empty().bits())?;
@@ -186,7 +189,7 @@ impl K1I2cController {
         )
     }
 
-    fn clear_status(&self, status: Status) -> Result<()> {
+    fn clear_status(&self, status: Status) -> runtime::Result<()> {
         self.write(Register::Status, (status & CLEARABLE_STATUS).bits())
     }
 
@@ -194,7 +197,7 @@ impl K1I2cController {
     ///
     /// A bus error, NACK, or timeout resets the controller and reports a
     /// transaction failure. MMIO access errors are propagated unchanged.
-    fn wait_for_status(&self, mask: Status) -> Result<Status> {
+    fn wait_for_status(&self, mask: Status) -> runtime::Result<Status> {
         let start = timer::now()?.ok_or(Error::IoError)?;
         loop {
             let status = Status::from_bits_retain(self.read(Register::Status)?);
@@ -217,7 +220,7 @@ impl K1I2cController {
         }
     }
 
-    fn prepare_transfer(&self) -> Result<()> {
+    fn prepare_transfer(&self) -> runtime::Result<()> {
         self.reset()?;
         let reset_cycle = ResetCycle::from_bits_retain(self.read(Register::ResetCycle)?)
             | ResetCycle::SDA_GLITCH_FILTER_BYPASS;
@@ -248,14 +251,14 @@ impl K1I2cController {
         }
     }
 
-    fn disable(&self) -> Result<()> {
+    fn disable(&self) -> runtime::Result<()> {
         let control = Control::from_bits_retain(self.read(Register::Control)?);
         self.write(Register::Control, (control - Control::UNIT_ENABLE).bits())
     }
 
     /// Disables the controller after a transaction, letting the transaction's
     /// own error take precedence over a cleanup error.
-    fn finish_transaction<T>(&self, result: Result<T>) -> Result<T> {
+    fn finish_transaction<T>(&self, result: runtime::Result<T>) -> runtime::Result<T> {
         let cleanup = self.disable();
         match result {
             Err(error) => Err(error),
@@ -263,7 +266,7 @@ impl K1I2cController {
         }
     }
 
-    fn start(&self, device: I2cAddress, direction: Direction) -> Result<()> {
+    fn start(&self, device: I2cAddress, direction: Direction) -> runtime::Result<()> {
         // The data buffer carries the 7-bit address in bits 7:1 and the
         // direction in bit 0.
         let address = (device.get() << 1) | direction as u8;
@@ -276,7 +279,7 @@ impl K1I2cController {
         self.wait_for_status(Status::TX_EMPTY).map(|_| ())
     }
 
-    fn send_byte(&self, value: u8, stop: bool) -> Result<()> {
+    fn send_byte(&self, value: u8, stop: bool) -> runtime::Result<()> {
         self.write(Register::DataBuffer, u32::from(value))?;
         let mut control = (Control::from_bits_retain(self.read(Register::Control)?)
             - TRANSFER_CONTROL)
@@ -302,7 +305,7 @@ impl K1I2cController {
         device: I2cAddress,
         register: u8,
         value: u8,
-    ) -> Result<()> {
+    ) -> runtime::Result<()> {
         self.prepare_transfer()?;
         let result = (|| {
             self.start(device, Direction::Write)?;
@@ -316,7 +319,11 @@ impl K1I2cController {
     ///
     /// A transaction failure is reported as [`Error::IoError`]; MMIO access
     /// errors are propagated unchanged.
-    pub(in super::super) fn read_register(&self, device: I2cAddress, register: u8) -> Result<u8> {
+    pub(in super::super) fn read_register(
+        &self,
+        device: I2cAddress,
+        register: u8,
+    ) -> runtime::Result<u8> {
         self.prepare_transfer()?;
         let result = (|| {
             self.start(device, Direction::Write)?;

@@ -3,7 +3,8 @@
 use alloc::boxed::Box;
 use spin::{Mutex, Once};
 
-use crate::{Error, Result};
+use crate::Error as RuntimeError;
+use crate::rustsbi::spec::binary::Error as SbiError;
 
 /// A supported system-reset type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,12 +59,34 @@ impl ResetRequest {
     }
 }
 
+/// An error returned by a platform reset device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    /// This device does not implement the requested reset type or reason.
+    InvalidParam,
+    /// The platform lacks a dependency required for the requested reset.
+    NotSupported,
+    /// The reset operation failed.
+    Failed,
+}
+
+impl From<Error> for SbiError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::InvalidParam => Self::InvalidParam,
+            Error::NotSupported => Self::NotSupported,
+            Error::Failed => Self::Failed,
+        }
+    }
+}
+
+/// Result of a platform reset operation.
+pub type Result<T> = core::result::Result<T, Error>;
+
 /// A platform system-reset device.
 pub trait ResetDevice: Send {
     /// Attempts the requested reset.
     ///
-    /// Returns [`Error::InvalidArgs`] if this device cannot represent the
-    /// request, or [`Error::IoError`] if the reset operation fails.
     /// A successful reset does not return, so `Ok` is uninhabited.
     fn system_reset(&mut self, request: ResetRequest) -> Result<!>;
 }
@@ -86,8 +109,8 @@ static RESET: Once<Reset> = Once::new();
 
 /// Registers an initialized reset device and takes ownership of it.
 ///
-/// A second registration returns [`Error::AlreadyInitialized`].
-pub fn init(device: impl ResetDevice + 'static) -> Result<()> {
+/// A second registration returns [`RuntimeError::AlreadyInitialized`].
+pub fn init(device: impl ResetDevice + 'static) -> crate::Result<()> {
     let mut initialized = false;
     RESET.call_once(|| {
         initialized = true;
@@ -95,7 +118,9 @@ pub fn init(device: impl ResetDevice + 'static) -> Result<()> {
             device: Mutex::new(Box::new(device)),
         }
     });
-    initialized.then_some(()).ok_or(Error::AlreadyInitialized)
+    initialized
+        .then_some(())
+        .ok_or(RuntimeError::AlreadyInitialized)
 }
 
 /// Returns the registered reset device, if present.
