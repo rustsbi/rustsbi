@@ -33,12 +33,16 @@ pub unsafe fn measure_stopped_mhpmcounter<const N: u8>() -> Result<u8, AccessErr
         ($number:expr, $value:expr) => {{
             let previous: usize;
             // SAFETY: The caller owns the stopped counter and has established recovery.
-            unsafe {
-                crate::recovery::try_csr_asm!(
-                    "csrrw {old}, {csr}, {new}", $number,
-                    old = lateout(reg) previous, new = in(reg) $value,
-                )
-            }?;
+            riscv_only!(
+                unsafe {
+                    crate::recovery::try_csr_asm!(
+                        "csrrw {old}, {csr}, {new}", $number,
+                        old = lateout(reg) previous, new = in(reg) $value,
+                    )
+                }?,
+                previous,
+                $value
+            );
             previous
         }};
     }

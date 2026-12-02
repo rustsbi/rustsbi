@@ -13,10 +13,12 @@ pub(super) type Direct = Access<false>;
 pub(super) type Recoverable = Access<true>;
 
 pub(super) const fn assert_supported_width(width: Width) {
-    assert!(
-        !width.is_rv32_only() || usize::BITS == 32,
-        "RV32-only CSR on RV64"
-    );
+    if cfg!(any(target_arch = "riscv32", target_arch = "riscv64")) {
+        assert!(
+            !width.is_rv32_only() || usize::BITS == 32,
+            "RV32-only CSR on RV64"
+        );
+    }
 }
 
 // The assembler needs a valid immediate even for a CSR whose upper word is never accessed.
@@ -28,6 +30,7 @@ const fn upper_word<C: Csr + ?Sized>() -> u16 {
     }
 }
 
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 macro_rules! execute_word {
     ($recover:expr, $opcode:literal, $csr:expr, $($operands:tt)*) => {{
         if $recover {
@@ -55,7 +58,12 @@ impl<const RECOVER: bool> Access<RECOVER> {
                 let word: usize;
                 // SAFETY: The caller permits the read effects of both words and, when selected,
                 // supplies the recovery handler for this instruction.
-                unsafe { execute_word!(RECOVER, "csrr {word}, {csr}", $number, word = out(reg) word,) }?;
+                riscv_only!(
+                    unsafe {
+                        execute_word!(RECOVER, "csrr {word}, {csr}", $number, word = out(reg) word,)
+                    }?,
+                    word
+                );
                 word
             }};
         }
@@ -70,6 +78,8 @@ impl<const RECOVER: bool> Access<RECOVER> {
                 let high = read_word!(upper_word::<C>());
                 ((high as u64) << 32) | low as u64
             }
+            // Host builds panic on the first CSR access in this loop.
+            #[cfg_attr(not(target_arch = "riscv32"), allow(clippy::never_loop))]
             Width::Counter64 { .. } => loop {
                 let high = read_word!(upper_word::<C>());
                 let low = read_word!(C::NUMBER);
@@ -94,23 +104,34 @@ impl<const RECOVER: bool> Access<RECOVER> {
         value: V,
     ) -> Result<C::Output, AccessError> {
         const { assert_supported_width(C::WIDTH) }
+        #[cfg_attr(
+            not(any(target_arch = "riscv32", target_arch = "riscv64")),
+            allow(unused_mut)
+        )]
         let mut previous = 0;
         // SAFETY: WriteSpec selects the permitted opcode and CSR word.
         // The caller owns the effects of every word and supplies recovery when selected.
         unsafe {
             match C::encode_write(value) {
                 WriteOp::Replace(bits) => Self::write_whole::<C>(bits),
-                WriteOp::Set(mask) => {
-                    execute_word!(RECOVER, "csrs {csr}, {mask}", C::ATOMIC_NUMBER, mask = in(reg) mask,)
-                }
-                WriteOp::Clear(mask) => {
-                    execute_word!(RECOVER, "csrc {csr}, {mask}", C::ATOMIC_NUMBER, mask = in(reg) mask,)
-                }
+                WriteOp::Set(mask) => riscv_only!(
+                    execute_word!(RECOVER, "csrs {csr}, {mask}", C::ATOMIC_NUMBER, mask = in(reg) mask,),
+                    mask
+                ),
+                WriteOp::Clear(mask) => riscv_only!(
+                    execute_word!(RECOVER, "csrc {csr}, {mask}", C::ATOMIC_NUMBER, mask = in(reg) mask,),
+                    mask
+                ),
                 WriteOp::ReadAndClear(mask) => {
-                    execute_word!(
-                        RECOVER, "csrrc {old}, {csr}, {mask}", C::ATOMIC_NUMBER,
-                        old = lateout(reg) previous, mask = in(reg) mask,
-                    )
+                    riscv_only!(
+                        execute_word!(
+                            RECOVER, "csrrc {old}, {csr}, {mask}", C::ATOMIC_NUMBER,
+                            old = lateout(reg) previous, mask = in(reg) mask,
+                        )?,
+                        previous,
+                        mask
+                    );
+                    Ok(())
                 }
             }?;
         }
@@ -126,10 +147,15 @@ impl<const RECOVER: bool> Access<RECOVER> {
     #[inline(always)]
     unsafe fn write_whole<C: Csr + ?Sized>(bits: u64) -> Result<(), AccessError> {
         macro_rules! write_word {
-            ($number:expr, $word:expr) => {
+            ($number:expr, $word:expr) => {{
                 // SAFETY: The caller owns the whole register and the recovery context.
-                unsafe { execute_word!(RECOVER, "csrw {csr}, {word}", $number, word = in(reg) $word,) }
-            };
+                let result: Result<(), AccessError> = riscv_only!(
+                    unsafe { execute_word!(RECOVER, "csrw {csr}, {word}", $number, word = in(reg) $word,) },
+                    $number,
+                    $word
+                );
+                result
+            }};
         }
         let low = bits as usize;
         #[cfg(target_pointer_width = "64")]

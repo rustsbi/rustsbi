@@ -1,15 +1,20 @@
 //! Primary-word exception delegation, including harts without `medelegh`.
 
-use crate::standard::isa::{privileged::machine::Medeleg, values::trap::ExceptionSet};
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+use crate::standard::isa::privileged::machine::Medeleg;
+use crate::standard::isa::values::trap::ExceptionSet;
 
 /// Reads the native word of `medeleg`, zero-extending it on RV32.
 #[inline(always)]
 pub fn read_medeleg_word() -> ExceptionSet {
     let word: usize;
     // SAFETY: Reading the standard primary delegation CSR has no read side effects.
-    unsafe {
-        core::arch::asm!("csrr {}, {}", out(reg) word, const Medeleg::NUMBER, options(nostack))
-    };
+    riscv_only!(
+        unsafe {
+            core::arch::asm!("csrr {}, {}", out(reg) word, const Medeleg::NUMBER, options(nostack))
+        },
+        word
+    );
     ExceptionSet::from_bits(word as u64)
 }
 
@@ -26,7 +31,10 @@ pub fn read_medeleg_word() -> ExceptionSet {
 pub unsafe fn write_medeleg_word(exceptions: ExceptionSet) {
     let word = exceptions.bits() as usize;
     // SAFETY: The caller owns this hart's primary delegation-word update.
-    unsafe {
-        core::arch::asm!("csrw {}, {}", const Medeleg::NUMBER, in(reg) word, options(nostack))
-    };
+    riscv_only!(
+        unsafe {
+            core::arch::asm!("csrw {}, {}", const Medeleg::NUMBER, in(reg) word, options(nostack))
+        },
+        word
+    )
 }
