@@ -11,11 +11,11 @@ mod set;
 mod topology;
 mod wakeup;
 
+pub use csr::standard::isa::values::xlen::Xlen;
 pub use features::{
     PrivilegedVersion, detect_performance_counters, detect_privileged_version, has_hypervisor,
     supervisor_xlen, supports_privilege,
 };
-pub use csr::standard::isa::values::xlen::Xlen;
 
 pub use wakeup::{HartWake, install_wakeup, wakeup_installed};
 
