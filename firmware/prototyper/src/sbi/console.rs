@@ -47,9 +47,7 @@ impl SbiConsole {
     /// Write a byte into the global console in the RustSBI runtime.
     pub(super) fn write_byte_blocking(&self, byte: u8) -> Result<(), SbiError> {
         loop {
-            let written = console::get()
-                .ok_or(SbiError::Failed)?
-                .write_slice(&[byte])?;
+            let written = console::get()?.write_slice(&[byte])?;
             match written {
                 0 => core::hint::spin_loop(),
                 1 => return Ok(()),
@@ -72,7 +70,7 @@ impl SbiConsoleDevice for SbiConsole {
         self.supervisor_memory
             .read(start, chunk)
             .map_err(memory_error)?;
-        let written_count = console::get().ok_or(SbiError::Failed)?.write_slice(chunk)?;
+        let written_count = console::get()?.write_slice(chunk)?;
         if written_count > chunk.len() {
             return SbiRet::failed();
         }
@@ -87,7 +85,7 @@ impl SbiConsoleDevice for SbiConsole {
         // In RustSBI, one ecall performs at most one bounded-size device operation and
         // reports possible partial success to the supervisor.
         let chunk = &mut [0; MAX_TRANSFER_BYTES][..buffer.num_bytes().min(MAX_TRANSFER_BYTES)];
-        let read_count = console::get().ok_or(SbiError::Failed)?.read_slice(chunk)?;
+        let read_count = console::get()?.read_slice(chunk)?;
         if read_count > chunk.len() {
             return SbiRet::failed();
         }
@@ -129,8 +127,7 @@ pub fn _print(args: fmt::Arguments) {
             let mut written = 0;
             while written < bytes.len() {
                 let n = console::get()
-                    .ok_or(fmt::Error)?
-                    .write_slice(&bytes[written..])
+                    .and_then(|mut console| console.write_slice(&bytes[written..]))
                     .map_err(|_| fmt::Error)?;
                 if n > bytes.len() - written {
                     return Err(fmt::Error);
@@ -145,7 +142,7 @@ pub fn _print(args: fmt::Arguments) {
         }
     }
 
-    if console::get().is_none() {
+    if console::get().is_err() {
         return;
     }
     let _ = ConsoleWriter.write_fmt(args);
