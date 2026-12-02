@@ -75,12 +75,12 @@ impl StageEntry {
         }
 
         let mut status = Mstatus::read().into_write();
-        self.set_return_status(&mut status);
         #[cfg(target_pointer_width = "64")]
         {
             status.set(Mstatus::MPV, false);
             status.set(Mstatus::MPELP, false);
         }
+        self.set_return_status(&mut status);
         // SAFETY: Runtime owns return CSRs and supplies an authorized entry.
         unsafe {
             Mstatus::write(status);
