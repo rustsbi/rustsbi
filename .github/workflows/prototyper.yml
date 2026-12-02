@@ -216,6 +216,10 @@ jobs:
         shell: bash
         run: bash .github/scripts/prototyper-fdt-handoff.sh
 
+      - name: Verify guest RFENCE and optional H
+        shell: bash
+        run: bash .github/scripts/prototyper-rfence-guest.sh
+
       - name: Verify repeated M-mode payload interrupts
         shell: bash
         run: |

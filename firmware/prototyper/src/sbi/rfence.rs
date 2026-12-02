@@ -12,21 +12,21 @@
 use runtime::{
     Error, Result,
     fence::{self, FlushRange, LocalFence},
-    hart::HartId,
+    hart::{self, HartId},
     ipi::{self, IpiEvent},
     rustsbi::{Fence, HartMask, SbiRet},
 };
 
 use crate::cfg::{PAGE_SIZE, TLB_FLUSH_LIMIT};
 
-pub(super) mod queue;
 use super::{
     features,
     ipi::{active_target_harts, validate_hart_mask},
     pmu::{firmware_event_code, pmu_firmware_counter_increment},
 };
+pub(super) mod queue;
 
-/// Creates one fence queue and synchronization counter per enabled hart.
+/// Creates one fence queue and completion tracker per enabled hart.
 ///
 /// The caller must run this after Runtime publishes the hart topology and
 /// before any hart enqueues or services a remote fence.
@@ -77,9 +77,9 @@ fn dispatch_validated_fence(
 ) -> SbiRet {
     let current = queue::rfence_cell(current_hart);
     let local = current.local();
-    if !local.begin() {
+    let Some(batch) = local.begin_batch() else {
         return SbiRet::failed();
-    }
+    };
     let mut result = SbiRet::success(0);
 
     for target in targets {
@@ -91,8 +91,12 @@ fn dispatch_validated_fence(
         }
 
         let remote = queue::rfence_cell(target).remote();
-        local.add();
-        while !remote.try_push((op, current_hart)) {
+        let Some(id) = batch.reserve(current_hart.as_usize()) else {
+            result = SbiRet::failed();
+            break;
+        };
+        let request = queue::Request { id, op };
+        while !remote.try_push(request) {
             rfence_single_handler_for(current_hart);
         }
 
@@ -101,23 +105,26 @@ fn dispatch_validated_fence(
         }
         // A receiver that already took the request remains responsible for
         // its acknowledgement.
-        if remote.cancel(current_hart) {
-            local.cancel_completion();
+        if remote.cancel(id) {
+            let acknowledged = current.remote().complete(id, Err(()));
+            assert!(
+                acknowledged,
+                "BUG: cancelled RFENCE request had no completion slot"
+            );
         }
         result = SbiRet::failed();
         break;
     }
 
     // Complete previously submitted operations even if a later send failed.
-    while !local.is_sync() {
+    while !batch.is_sync() {
         rfence_single_handler_for(current_hart);
     }
 
-    if local.failed() {
-        SbiRet::failed()
-    } else {
-        result
+    if batch.take_failure() {
+        result = SbiRet::failed();
     }
+    result
 }
 
 /// Validates target harts, records the sent PMU event, and executes the fence.
@@ -157,60 +164,41 @@ fn validate_target_harts(
     current_hart: HartId,
     hart_mask: HartMask,
 ) -> Result<(), SbiRet> {
-    let mut has_active_target = false;
-    for target in active_target_harts(hart_mask) {
-        has_active_target = true;
-        match op {
-            LocalFence::Instruction => {}
-            LocalFence::Supervisor { asid, .. } => {
-                if let Some(asid) = asid
-                    && !asid_valid_for_hart(asid, target)
-                {
-                    return Err(SbiRet::invalid_param());
-                }
-            }
-            LocalFence::GuestPhysical { vmid, .. } => {
-                if !features::has_hypervisor(target) {
-                    return Err(SbiRet::not_supported());
-                }
-                if let Some(vmid) = vmid
-                    && !vmid_valid_for_hart(vmid, target)
-                {
-                    return Err(SbiRet::invalid_param());
-                }
-            }
-            LocalFence::GuestVirtual { asid, vmid, .. } => {
-                if !features::has_hypervisor(target) {
-                    return Err(SbiRet::not_supported());
-                }
-                if let Some(asid) = asid
-                    && !asid_valid_for_hart(asid, target)
-                {
-                    return Err(SbiRet::invalid_param());
-                }
-                if !vmid_valid_for_hart(vmid, target) {
-                    return Err(SbiRet::not_supported());
-                }
+    let mut targets = active_target_harts(hart_mask).peekable();
+    if targets.peek().is_none() {
+        // An empty selection does not waive validation of SBI operands.
+        return validate_target(op, current_hart, current_hart);
+    }
+    targets.try_for_each(|target| validate_target(op, target, current_hart))
+}
+
+fn validate_target(op: LocalFence, target: HartId, current_hart: HartId) -> Result<(), SbiRet> {
+    match op {
+        LocalFence::Instruction => {}
+        LocalFence::Supervisor { asid, .. } => {
+            if asid.is_some_and(|asid| !asid_valid_for_hart(asid, target)) {
+                return Err(SbiRet::invalid_param());
             }
         }
-    }
-
-    if !has_active_target {
-        match op {
-            LocalFence::Supervisor {
-                asid: Some(asid), ..
+        LocalFence::GuestPhysical { vmid, .. } => {
+            if !features::has_hypervisor(target) {
+                return Err(SbiRet::not_supported());
             }
-            | LocalFence::GuestVirtual {
-                asid: Some(asid), ..
-            } if !asid_valid_for_hart(asid, current_hart) => {
+            if let Some(vmid) = vmid {
+                validate_vmid_for_hart(vmid, target, current_hart).map_err(SbiRet::from)?;
+            }
+        }
+        LocalFence::GuestVirtual { asid, vmid, .. } => {
+            if !features::has_hypervisor(target) {
+                return Err(SbiRet::not_supported());
+            }
+            if asid.is_some_and(|asid| !asid_valid_for_hart(asid, target)) {
                 return Err(SbiRet::invalid_param());
             }
-            LocalFence::GuestPhysical {
-                vmid: Some(vmid), ..
-            } if !vmid_valid_for_hart(vmid, current_hart) => {
-                return Err(SbiRet::invalid_param());
-            }
-            _ => {}
+            // The implicit VMID comes from the caller's hgatp, not an SBI
+            // argument that the caller can correct for a narrower target.
+            validate_vmid_for_hart(vmid, target, current_hart)
+                .map_err(|_| SbiRet::not_supported())?;
         }
     }
     Ok(())
@@ -220,8 +208,14 @@ fn asid_valid_for_hart(asid: usize, hart: HartId) -> bool {
     features::supervisor_xlen(hart).is_some_and(|xlen| fence::is_valid_asid_for(asid, xlen))
 }
 
-fn vmid_valid_for_hart(vmid: usize, hart: HartId) -> bool {
-    features::supervisor_xlen(hart).is_some_and(|xlen| fence::is_valid_vmid_for(vmid, xlen))
+fn validate_vmid_for_hart(vmid: usize, target: HartId, current_hart: HartId) -> Result<()> {
+    let hsxlen = if target == current_hart {
+        hart::supervisor_xlen()
+    } else {
+        features::supervisor_xlen(target)
+    }
+    .ok_or(Error::NotSupported)?;
+    hart::vmid_capability(target).validate_vmid(vmid, hsxlen)
 }
 
 fn current_hart_with_hypervisor() -> Result<HartId, SbiRet> {
@@ -256,7 +250,7 @@ fn remote_hfence_gvma_op(
     vmid: Option<usize>,
     sent_event: u16,
 ) -> Result<SbiRet, SbiRet> {
-    let current_hart = HartId::current().map_err(SbiRet::from)?;
+    let current_hart = current_hart_with_hypervisor()?;
     let range = flush_range(current_hart, start_addr, size)?;
     Ok(remote_fence_process(
         LocalFence::GuestPhysical { range, vmid },
@@ -386,9 +380,17 @@ impl Fence for SbiRFence {
 /// Handles one fence operation queued for `hart`, returning whether one was dequeued.
 #[inline]
 fn rfence_single_handler_for(hart: HartId) -> bool {
-    if let Some((op, source_hart)) = queue::rfence_cell(hart).local().get() {
-        let success = rfence_local_handler(op).is_ok();
-        queue::rfence_cell(source_hart).remote().complete(success);
+    if let Some(request) = queue::rfence_cell(hart).local().get() {
+        let result = rfence_local_handler(request.op);
+        let source_hart = HartId::from_raw(request.id.source_hart())
+            .expect("BUG: RFENCE request has an invalid source hart");
+        let acknowledged = queue::rfence_cell(source_hart)
+            .remote()
+            .complete(request.id, result.map_err(|_| ()));
+        assert!(
+            acknowledged,
+            "BUG: dequeued RFENCE request had no completion slot"
+        );
         true
     } else {
         false

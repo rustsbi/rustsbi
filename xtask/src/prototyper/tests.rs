@@ -1,3 +1,7 @@
+// Test the exact no_std protocol module used by Prototyper's firmware binary.
+#[path = "../../../firmware/prototyper/src/sbi/rfence/queue/protocol.rs"]
+mod rfence_protocol;
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -347,7 +351,7 @@ fn resolve_derives_target_profile_and_rustflags() {
         root.join("target/custom-target/debug")
     );
     let encoded_rustflags = spec.encoded_rustflags(Path::new("linker path.ld"));
-    assert!(encoded_rustflags.contains("+h"));
+    assert!(!encoded_rustflags.contains("target-feature=+h"));
     assert!(
         encoded_rustflags
             .split('\u{1f}')

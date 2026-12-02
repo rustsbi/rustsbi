@@ -12,17 +12,21 @@ use csr::{
     },
 };
 
-use super::{LocalFence, Xlen, translation};
+use super::{LocalFence, Xlen, is_valid_asid_for, translation, vmid_bits_from_readback};
 use crate::{Error, Result, hart, instruction, irq};
 
 /// Returns the VMID of the current hart's active guest address space.
 ///
-/// Call from M-mode. Returns [`Error::NotSupported`] if H is unavailable or
-/// the supervisor register width cannot be determined.
+/// Call from M-mode. Returns [`Error::NotSupported`] if H, the register layout,
+/// or a VMID matching the observed capacity cannot be established.
 pub fn current_guest_vmid() -> Result<usize> {
-    require_hypervisor()?;
-    let hsxlen = hart::supervisor_xlen().ok_or(Error::NotSupported)?;
-    Hgatp::read().vmid_for(hsxlen).ok_or(Error::NotSupported)
+    irq::with_local_disabled(|_| {
+        require_hypervisor()?;
+        let hsxlen = hart::supervisor_xlen().ok_or(Error::NotSupported)?;
+        let vmid = guest_vmid(Hgatp::read(), hsxlen)?;
+        validate_local_vmid(vmid, hsxlen).map_err(|_| Error::NotSupported)?;
+        Ok(vmid)
+    })
 }
 
 /// Executes the requested fence on the current hart.
@@ -31,11 +35,12 @@ pub fn current_guest_vmid() -> Result<usize> {
 /// Supply ASIDs and VMIDs within the target context's architectural width.
 /// A Bare-only hart may reject `SFENCE.VMA`. Recovery completes the request
 /// and overwrites live machine trap metadata.
-/// A guest virtual fence uses the implemented VMID bits on the target hart.
-/// During a temporary VMID switch, it keeps local interrupts masked until
-/// `hgatp` and `vsatp` have been restored.
+/// A VMID-scoped fence requires the requested VMID to fit the width observed
+/// on this hart. A temporary guest VMID switch verifies both guest CSRs before
+/// releasing local IRQ exclusion. A restore mismatch does not return.
 ///
-/// Returns [`Error::InvalidArgs`] for a nonempty page range with zero stride,
+/// Returns [`Error::InvalidArgs`] for a nonempty page range with zero stride
+/// or an out-of-range guest ASID or VMID,
 /// [`Error::NotReady`] for a nonempty supervisor fence before trap recovery is
 /// ready or for a guest virtual fence with `MPRV` set, and [`Error::NotSupported`]
 /// when H is unavailable or the requested guest context cannot be selected.
@@ -46,15 +51,24 @@ pub fn execute_local(fence: LocalFence) -> Result<()> {
         LocalFence::GuestPhysical { range, vmid } => {
             let addresses = range.pages()?;
             require_hypervisor()?;
-            for_each_address(addresses, |address| {
-                translation::hfence_gvma(address, vmid);
-            });
+            irq::with_local_disabled(|_| -> Result<()> {
+                if let Some(vmid) = vmid {
+                    let hsxlen = hart::supervisor_xlen().ok_or(Error::NotSupported)?;
+                    validate_local_vmid(vmid, hsxlen)?;
+                }
+                for_each_address(addresses, |address| translation::hfence_gvma(address, vmid));
+                Ok(())
+            })?;
         }
         LocalFence::GuestVirtual { range, asid, vmid } => {
             let addresses = range.pages()?;
             require_hypervisor()?;
-            let hsxlen = hart::supervisor_xlen().ok_or(Error::NotSupported)?;
             irq::with_local_disabled(|irq| {
+                let hsxlen = hart::supervisor_xlen().ok_or(Error::NotSupported)?;
+                validate_local_vmid(vmid, hsxlen)?;
+                if asid.is_some_and(|asid| !is_valid_asid_for(asid, hsxlen)) {
+                    return Err(Error::InvalidArgs);
+                }
                 if Mstatus::read().get(Mstatus::MPRV) {
                     return Err(Error::NotReady);
                 }
@@ -116,6 +130,40 @@ fn require_hypervisor() -> Result<()> {
     }
 }
 
+fn validate_local_vmid(vmid: usize, hsxlen: Xlen) -> Result<()> {
+    hart::vmid_capability(hart::HartId::current()?).validate_vmid(vmid, hsxlen)
+}
+
+fn guest_vmid(context: GuestAddressSpace, hsxlen: Xlen) -> Result<usize> {
+    if context.mode_for(hsxlen) == Some(0) && context.bits() != 0 {
+        return Err(Error::NotSupported);
+    }
+    context.vmid_for(hsxlen).ok_or(Error::NotSupported)
+}
+
+/// Measures VMIDLEN in a paged context without exposing it to guest accesses.
+///
+/// # Safety
+///
+/// Run on an H hart in M-mode with MPRV clear, `hsxlen` matching the hart and
+/// local interrupts disabled. Startup must exclusively own its guest CSRs;
+/// no access may use the temporary context until the original one is restored.
+pub(crate) unsafe fn probe_vmid_bits(irq: &irq::LocalIrqDisabled, hsxlen: Xlen) -> Option<u8> {
+    let saved_hgatp = Hgatp::read();
+    guest_vmid(saved_hgatp, hsxlen).ok()?;
+    // SAFETY: Startup owns both CSRs under the caller's privilege and IRQ guarantees.
+    let saved_vsatp = unsafe { make_vsatp_bare(irq) }.ok()?;
+    let bits = paged_candidates(saved_hgatp, hsxlen).find_map(|candidate| {
+        let probe = candidate.with_vmid(GuestAddressSpace::max_vmid_for(hsxlen), hsxlen)?;
+        // SAFETY: Verified Bare vsatp and the caller's exclusion hold until restoration.
+        let readback = unsafe { select_guest_context(probe) };
+        vmid_bits_from_readback(candidate, readback, hsxlen)
+    });
+    // SAFETY: VS translation is still Bare, and both snapshots belong to this hart.
+    unsafe { restore_guest_state(saved_hgatp, saved_vsatp) };
+    bits
+}
+
 /// Executes `fence_fn` with `vmid` selected in `hgatp` under `hsxlen`.
 ///
 /// # Safety
@@ -125,53 +173,39 @@ fn require_hypervisor() -> Result<()> {
 /// The callback must only fence translations and must return normally so the
 /// original address spaces can be restored.
 unsafe fn with_guest_vmid(
-    _irq: &irq::LocalIrqDisabled,
+    irq: &irq::LocalIrqDisabled,
     vmid: usize,
     hsxlen: Xlen,
     fence_fn: impl FnOnce(),
 ) -> Result<()> {
     let saved_hgatp = Hgatp::read();
-    let saved_mode = saved_hgatp.mode_for(hsxlen).ok_or(Error::NotSupported)?;
-    let max_vmid = GuestAddressSpace::max_vmid_for(hsxlen);
-    if vmid > max_vmid {
-        return Err(Error::NotSupported);
-    }
-    if saved_hgatp.vmid_for(hsxlen) == Some(vmid) {
+    if guest_vmid(saved_hgatp, hsxlen)? == vmid {
         fence_fn();
         return Ok(());
     }
-    let saved_vsatp = Vsatp::read();
-    // SAFETY: Local interrupts are excluded and MPRV is clear. Bare vsatp
-    // prevents speculative G-stage walks using the old guest's page table.
-    unsafe {
-        Vsatp::write(AddressSpace::bare());
-    }
-    // SAFETY: VS translation stays inactive throughout selection and restoration.
-    let selected = unsafe { select_fence_vmid(saved_hgatp, saved_mode, hsxlen, vmid) };
+    // SAFETY: The caller masks local IRQs and keeps MPRV clear on this H hart.
+    let saved_vsatp = unsafe { make_vsatp_bare(irq) }?;
+    let selected = paged_candidates(saved_hgatp, hsxlen)
+        .filter_map(|base| base.with_vmid(vmid, hsxlen))
+        .any(|context| {
+            // SAFETY: vsatp is verified Bare and the caller excludes guest accesses.
+            // The candidate preserves the paged root or uses an inactive zero root.
+            (unsafe { select_guest_context(context) }) == context
+        });
     if selected {
         fence_fn();
     }
-    // SAFETY: No guest memory access can occur until the original G-stage
-    // context is restored and synchronized. Only then is VS translation restored.
-    unsafe {
-        select_guest_context(saved_hgatp);
-        Vsatp::write(saved_vsatp);
-    }
+    // SAFETY: The callback only fences and returns. vsatp remains Bare and
+    // both snapshots are from this hart under the original layout.
+    unsafe { restore_guest_state(saved_hgatp, saved_vsatp) };
     selected.then_some(()).ok_or(Error::NotSupported)
 }
 
-/// Selects a paged VMID or the sole zero context of a Bare-only hart.
-///
-/// # Safety
-///
-/// Keep VS translation inactive under the exclusion required by `with_guest_vmid`.
-/// Restore both address spaces after this operation, including on failure.
-unsafe fn select_fence_vmid(
+/// Retains a paged root or tries supported paging encodings from canonical Bare.
+fn paged_candidates(
     saved: GuestAddressSpace,
-    saved_mode: u8,
     hsxlen: Xlen,
-    vmid: usize,
-) -> bool {
+) -> impl Iterator<Item = GuestAddressSpace> {
     let modes: &[GuestPagingMode] = match hsxlen {
         Xlen::X32 => &[GuestPagingMode::Sv32x4],
         Xlen::X64 => &[
@@ -180,47 +214,67 @@ unsafe fn select_fence_vmid(
             GuestPagingMode::Sv57x4,
         ],
     };
-    let mut bare_only = saved_mode == 0 && saved.vmid_for(hsxlen) == Some(0);
-    for &mode in modes {
-        let base = if saved_mode == mode as u8 {
-            saved
-        } else if saved_mode == 0 {
-            // No guest translations run while probing paging modes with root PPN zero.
-            GuestAddressSpace::paged(mode, 0).expect("mode matches HSXLEN")
+    let saved_mode = saved.mode_for(hsxlen);
+    modes.iter().filter_map(move |&mode| {
+        if saved_mode == Some(mode as u8) {
+            Some(saved)
+        } else if saved.bits() == 0 {
+            // The caller keeps G-stage accesses inactive while selecting this root.
+            GuestAddressSpace::paged(mode, 0)
         } else {
-            continue;
-        };
-        let select = |id| {
-            let context = base.with_vmid(id, hsxlen).expect("validated paged VMID");
-            // SAFETY: The caller keeps VS translation inactive across these writes.
-            unsafe { select_guest_context(context) }
-        };
-        let read_vmid = |value: GuestAddressSpace| {
-            if value.mode_for(hsxlen) == Some(mode as u8) {
-                value.vmid_for(hsxlen)
-            } else {
-                None
-            }
-        };
-        if saved_mode != 0 && read_vmid(select(vmid)) == Some(vmid) {
-            return true;
+            None
         }
-        let selected = select(0);
-        bare_only &= selected.mode_for(hsxlen) == Some(0) && selected.vmid_for(hsxlen) == Some(0);
-        if read_vmid(selected) != Some(0) {
-            continue;
-        }
-        // Implemented VMID bits form a contiguous low-order mask.
-        let Some(mask) = read_vmid(select(GuestAddressSpace::max_vmid_for(hsxlen))) else {
-            continue;
-        };
-        let effective_vmid = vmid & mask;
-        if mask & (mask + 1) == 0 && read_vmid(select(effective_vmid)) == Some(effective_vmid) {
-            return true;
-        }
+    })
+}
+
+/// Saves `vsatp` and verifies Bare before any G-stage change.
+///
+/// # Safety
+///
+/// Run in M-mode on an H hart with MPRV clear and local interrupts disabled.
+/// Exclude all guest accesses and restore the saved `vsatp` before returning
+/// to lower modes. This operation does not change `hgatp`.
+unsafe fn make_vsatp_bare(_irq: &irq::LocalIrqDisabled) -> Result<AddressSpace> {
+    let saved = Vsatp::read();
+    let bare = AddressSpace::bare();
+    // SAFETY: The caller serializes guest CSR updates and excludes guest accesses.
+    unsafe { Vsatp::write(bare) };
+    if Vsatp::read() == bare {
+        return Ok(saved);
     }
-    // On a Bare-only hart, every VMID aliases the sole context, VMID zero.
-    bare_only
+    // SAFETY: hgatp is unchanged and the caller's exclusion still holds.
+    unsafe { restore_vsatp(saved) };
+    Err(Error::NotSupported)
+}
+
+/// Restores the original G-stage state before reactivating VS translation.
+///
+/// # Safety
+///
+/// Run in M-mode on an H hart with MPRV clear, local interrupts disabled and
+/// guest accesses excluded. vsatp must remain Bare until hgatp is restored.
+/// Both snapshots must come from this hart under its live layout; a Bare
+/// `hgatp` snapshot must have all other fields zero.
+unsafe fn restore_guest_state(saved_hgatp: GuestAddressSpace, saved_vsatp: AddressSpace) {
+    // SAFETY: vsatp remains Bare; write the original context and synchronize it.
+    let restored = unsafe { select_guest_context(saved_hgatp) };
+    assert_eq!(restored, saved_hgatp, "RFENCE could not restore hgatp");
+    // SAFETY: The original G-stage context was verified after synchronization.
+    unsafe { restore_vsatp(saved_vsatp) };
+}
+
+/// Restores and verifies the target's VS-stage CSR.
+///
+/// # Safety
+///
+/// Run in M-mode on an H hart with MPRV clear, local interrupts disabled and
+/// guest accesses excluded. The original G-stage context must be active and
+/// the snapshot must be from this hart under the live layout.
+unsafe fn restore_vsatp(saved: AddressSpace) {
+    // SAFETY: The caller established the original G-stage context and excludes
+    // guest accesses and conflicting CSR updates.
+    unsafe { Vsatp::write(saved) };
+    assert_eq!(Vsatp::read(), saved, "RFENCE could not restore vsatp");
 }
 
 /// Writes and synchronizes a temporary G-stage context before its readback.

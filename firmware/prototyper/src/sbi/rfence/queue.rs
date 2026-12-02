@@ -1,125 +1,36 @@
-//! Pending remote fences and completion acknowledgements.
+//! Per-hart storage binding for the remote fence protocol.
 
 #![forbid(unsafe_code)]
 
-use alloc::collections::VecDeque;
-use core::sync::atomic::{AtomicBool, AtomicU32};
 use runtime::{
+    Result,
     fence::LocalFence,
     hart::{HartId, PerHart},
 };
-use spin::{Mutex, Once};
+use spin::Once;
 
-/// Capacity of the per-hart fence operation queue.
-const QUEUE_CAP: usize = 16;
-
-/// Requests sent to this hart, kept separate from outgoing completions.
-// Alignment reduces false sharing; it does not guarantee cache-line isolation.
-#[repr(align(128))]
-struct RequestQueue {
-    entries: Mutex<VecDeque<(LocalFence, HartId)>>,
-}
-
-impl RequestQueue {
-    fn new() -> Self {
-        Self {
-            entries: Mutex::new(VecDeque::new()),
-        }
-    }
-
-    fn try_push(&self, item: (LocalFence, HartId)) -> bool {
-        // Give the caller a chance to service local work when a remote
-        // queue is busy; spinning on its lock can block mutual progress.
-        let Some(mut q) = self.entries.try_lock() else {
-            return false;
-        };
-        if q.len() >= QUEUE_CAP {
-            return false;
-        }
-        q.push_back(item);
-        true
-    }
-
-    fn pop(&self) -> Option<(LocalFence, HartId)> {
-        self.entries.lock().pop_front()
-    }
-
-    fn cancel(&self, source_hart: HartId) -> bool {
-        let mut queue = self.entries.lock();
-        let Some(index) = queue.iter().position(|(_, source)| *source == source_hart) else {
-            return false;
-        };
-        queue.remove(index);
-        true
-    }
-}
-
-/// Outstanding requests originating from this hart.
-// Keep completion updates separate from incoming queue updates for performance.
-#[repr(align(128))]
-struct CompletionTracker {
-    pending: AtomicU32,
-    failed: AtomicBool,
-}
-
-impl CompletionTracker {
-    fn new() -> Self {
-        Self {
-            pending: AtomicU32::new(0),
-            failed: AtomicBool::new(false),
-        }
-    }
-
-    fn begin(&self) -> bool {
-        use core::sync::atomic::Ordering;
-        if !self.is_sync() {
-            return false;
-        }
-        self.failed.store(false, Ordering::Relaxed);
-        true
-    }
-
-    fn is_sync(&self) -> bool {
-        use core::sync::atomic::Ordering;
-        if self.pending.load(Ordering::Relaxed) != 0 {
-            return false;
-        }
-        core::sync::atomic::fence(Ordering::Acquire);
-        true
-    }
-
-    fn add(&self) {
-        use core::sync::atomic::Ordering;
-        self.pending.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn complete(&self, success: bool) {
-        use core::sync::atomic::Ordering;
-        if !success {
-            self.failed.store(true, Ordering::Relaxed);
-        }
-        // The sender must observe every receiver's result when pending reaches
-        // zero. Its acquire fence pairs with these release decrements.
-        self.pending.fetch_sub(1, Ordering::Release);
-    }
-
-    fn failed(&self) -> bool {
-        use core::sync::atomic::Ordering;
-        self.failed.load(Ordering::Relaxed)
-    }
-}
+mod protocol;
+use protocol::{CompletionBatch, CompletionTracker, RequestQueue};
+pub use protocol::{Request, RequestId};
 
 /// State for remote fence operations involving one hart.
 pub(crate) struct RFenceCell {
-    queue: RequestQueue,
-    completions: CompletionTracker,
+    queue: AlignedRequestQueue,
+    completions: AlignedCompletionTracker,
 }
+
+#[repr(align(128))]
+struct AlignedRequestQueue(RequestQueue<LocalFence>);
+
+// Keep completion updates separate from incoming queue updates for performance.
+#[repr(align(128))]
+struct AlignedCompletionTracker(CompletionTracker);
 
 impl RFenceCell {
     fn new() -> Self {
         Self {
-            queue: RequestQueue::new(),
-            completions: CompletionTracker::new(),
+            queue: AlignedRequestQueue(RequestQueue::new()),
+            completions: AlignedCompletionTracker(CompletionTracker::new()),
         }
     }
 
@@ -136,7 +47,7 @@ impl RFenceCell {
     }
 }
 
-/// Fence queues and synchronization counters for every hart in the boot topology.
+/// Fence queues and synchronization state for every hart in the boot topology.
 static RFENCE_CELLS: Once<PerHart<RFenceCell>> = Once::new();
 
 /// Creates one fence cell per enabled hart on the boot hart.
@@ -165,51 +76,31 @@ pub struct LocalRFenceCell<'a>(&'a RFenceCell);
 pub struct RemoteRFenceCell<'a>(&'a RFenceCell);
 
 impl LocalRFenceCell<'_> {
-    /// Starts an outgoing operation if all previous requests have been acknowledged.
-    pub fn begin(&self) -> bool {
-        self.0.completions.begin()
-    }
-
-    /// Acknowledges an outgoing request canceled before its receiver took it.
-    pub fn cancel_completion(&self) {
-        self.0.completions.complete(false);
-    }
-
-    /// Checks if all synchronization operations are complete.
-    pub fn is_sync(&self) -> bool {
-        self.0.completions.is_sync()
-    }
-
-    /// Increments the synchronization counter.
-    pub fn add(&self) {
-        self.0.completions.add();
-    }
-
-    /// Reports an execution or delivery failure after [`Self::is_sync`] succeeds.
-    pub fn failed(&self) -> bool {
-        self.0.completions.failed()
+    /// Acquires exclusive ownership of this hart's outgoing RFENCE batch.
+    pub fn begin_batch(&self) -> Option<CompletionBatch<'_>> {
+        self.0.completions.0.begin_batch()
     }
 
     /// Returns the next fence operation from the queue, if any.
-    pub fn get(&self) -> Option<(LocalFence, HartId)> {
-        self.0.queue.pop()
+    pub fn get(&self) -> Option<Request<LocalFence>> {
+        self.0.queue.0.pop()
     }
 }
 
 impl RemoteRFenceCell<'_> {
     /// Cancels this source's queued request after an IPI send failure.
-    pub(crate) fn cancel(&self, source_hart: HartId) -> bool {
-        self.0.queue.cancel(source_hart)
+    pub fn cancel(&self, id: RequestId) -> bool {
+        self.0.queue.0.cancel(id)
     }
 
     /// Attempts to enqueue a fence operation, returning whether it succeeded.
     #[inline]
-    pub(crate) fn try_push(&self, item: (LocalFence, HartId)) -> bool {
-        self.0.queue.try_push(item)
+    pub fn try_push(&self, item: Request<LocalFence>) -> bool {
+        self.0.queue.0.try_push(item)
     }
 
-    /// Acknowledges the request and makes its result visible to the sender.
-    pub fn complete(&self, success: bool) {
-        self.0.completions.complete(success);
+    /// Publishes the execution outcome and acknowledges exactly this request.
+    pub fn complete(&self, id: RequestId, result: Result<(), ()>) -> bool {
+        self.0.completions.0.complete(id, result)
     }
 }

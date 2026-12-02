@@ -11,11 +11,12 @@ mod set;
 mod topology;
 mod wakeup;
 
+pub use crate::fence::VmidCapability;
+pub use csr::standard::isa::values::xlen::Xlen;
 pub use features::{
     PrivilegedVersion, detect_performance_counters, detect_privileged_version, has_hypervisor,
-    supervisor_xlen, supports_privilege,
+    init_vmid_capability, supervisor_xlen, supports_privilege, vmid_capability,
 };
-pub use csr::standard::isa::values::xlen::Xlen;
 
 pub use wakeup::{HartWake, install_wakeup, wakeup_installed};
 
