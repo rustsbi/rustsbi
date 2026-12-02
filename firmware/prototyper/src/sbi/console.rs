@@ -226,9 +226,9 @@ macro_rules! print {
 #[macro_export]
 #[allow(unused)]
 macro_rules! println {
-    () => ($crate::print!("\n"));
+    () => ($crate::print!("\r\n"));
     ($($arg:tt)*) => {{
         $crate::sbi::console::_print(core::format_args!($($arg)*));
-        $crate::sbi::console::_print(core::format_args!("\n"));
+        $crate::sbi::console::_print(core::format_args!("\r\n"));
     }}
 }
