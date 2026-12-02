@@ -153,6 +153,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Drain the full validated buffer in SBI DBCN console writes instead of returning after a single non-blocking backend call.
 - Align `BOOT_LOCK` and `BOOT_READY` to separate 64-byte cache lines and use a test-and-test-and-set pre-check in startup assembly to avoid false sharing and atomic contention on high-core-count SMP boots.
 - Raise the default `stack_size_per_hart` to 32 KiB: debug builds walk the device tree with frames that exceed the previous 16 KiB boot stack and silently corrupt adjacent memory.
 - Keep machine software, timer, and external interrupts undelegated in `mideleg` when configuring the next stage, and reject platforms that hold those bits set.

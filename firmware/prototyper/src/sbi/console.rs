@@ -100,30 +100,62 @@ impl SbiConsoleDevice for SbiConsole {
             return SbiRet::success(0);
         }
 
-        // One ecall performs at most one bounded-size device operation and
-        // reports any unconsumed suffix to the supervisor.
+        // Drain the validated physical buffer synchronously in bounded chunks so callers
+        // issuing a single DBCN write ecall (e.g., EDK2 SerialDxe) do not observe truncation.
         let mut chunk = [0; MAX_TRANSFER_BYTES];
-        let chunk_len = len.min(chunk.len());
-        // DBCN keeps the input buffer stable for this synchronous transfer.
-        if self
-            .supervisor_memory
-            .read(start, &mut chunk[..chunk_len])
-            .is_err()
-        {
-            return SbiRet::invalid_param();
+        let mut total_written = 0;
+        while total_written < len {
+            let chunk_len = (len - total_written).min(chunk.len());
+            let Some(chunk_start) = start.checked_add(total_written) else {
+                return if total_written > 0 {
+                    SbiRet::success(total_written)
+                } else {
+                    SbiRet::invalid_param()
+                };
+            };
+            // DBCN keeps the input buffer stable for this synchronous transfer.
+            if self
+                .supervisor_memory
+                .read(chunk_start, &mut chunk[..chunk_len])
+                .is_err()
+            {
+                return if total_written > 0 {
+                    SbiRet::success(total_written)
+                } else {
+                    SbiRet::invalid_param()
+                };
+            }
+            let Some(mut console) = console::get() else {
+                return if total_written > 0 {
+                    SbiRet::success(total_written)
+                } else {
+                    SbiRet::failed()
+                };
+            };
+            let mut written = 0;
+            while written < chunk_len {
+                match console.write_slice(&chunk[written..chunk_len]) {
+                    Ok(0) => core::hint::spin_loop(),
+                    Ok(n) if n <= chunk_len - written => written += n,
+                    Ok(_) => {
+                        return if total_written + written > 0 {
+                            SbiRet::success(total_written + written)
+                        } else {
+                            SbiRet::failed()
+                        };
+                    }
+                    Err(error) => {
+                        return if total_written + written > 0 {
+                            SbiRet::success(total_written + written)
+                        } else {
+                            console_error(error)
+                        };
+                    }
+                }
+            }
+            total_written += written;
         }
-        let Some(mut console) = console::get() else {
-            return SbiRet::failed();
-        };
-        let result = console.write_slice(&chunk[..chunk_len]);
-        let count = match result {
-            Ok(count) => count,
-            Err(error) => return console_error(error),
-        };
-        if count > chunk_len {
-            return SbiRet::failed();
-        }
-        SbiRet::success(count)
+        SbiRet::success(total_written)
     }
 
     /// Reads bytes into the physical buffer described by `buffer`.
@@ -137,7 +169,7 @@ impl SbiConsoleDevice for SbiConsole {
             return SbiRet::success(0);
         }
 
-        // As with writes, one ecall performs one bounded-size device operation
+        // One ecall performs one bounded-size device operation
         // and reports the partial result directly.
         let mut chunk = [0; MAX_TRANSFER_BYTES];
         let chunk_len = len.min(chunk.len());
