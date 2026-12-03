@@ -9,6 +9,8 @@
 # Environment:
 #   GH_TOKEN, GITHUB_REPOSITORY   GitHub access; the token needs pull-requests: write
 #   DEEPSEEK_API_KEY              model credential for pi
+#   MODEL_BASE_URL             optional; routes pi's deepseek provider through
+#                                 another endpoint
 #   RCR_PI_BIN                    optional path to the pi binary
 #   RCR_CLI                       optional path to a built rustsbi-review-cli
 #   PI_VERSION                    optional, printed for the record
@@ -31,9 +33,13 @@ mkdir -p "$out"
 
 [ -n "${DEEPSEEK_API_KEY:-}" ] || { echo "::error::DEEPSEEK_API_KEY is not set"; exit 1; }
 case "$mode" in combined|persona) ;; *) echo "::error::unknown mode: $mode"; exit 1 ;; esac
-[[ "$model" =~ ^[a-z0-9-]+$ ]] || { echo "::error::unexpected model name: $model"; exit 1; }
+[[ "$model" =~ ^[a-z0-9._-]+$ ]] || { echo "::error::unexpected model name: $model"; exit 1; }
 export RCR_MODEL="deepseek/$model"
 [ -n "$thinking" ] && export RCR_THINKING="$thinking"
+
+# Route pi's deepseek provider through MODEL_BASE_URL when it is set.
+. "$root/.github/scripts/pi-endpoint.sh"
+pi_configure_endpoint || exit 1
 AGENT_CLI="$(bash "$root/.github/scripts/build-agent-ci.sh" --path)"
 export GH_TOKEN
 export RCR_PI_BIN="${RCR_PI_BIN:-pi}"

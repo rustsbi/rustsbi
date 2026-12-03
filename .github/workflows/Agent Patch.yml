@@ -7,7 +7,10 @@ name: CI / Agent / Patch
 # Nothing leaves draft without a maintainer.
 #
 # Secrets: DEEPSEEK_API_KEY (required), AGENT_PATCH_TOKEN (required: contents:
-# write and pull-requests: write for the authoring account).
+# write and pull-requests: write for the authoring account), MODEL_ID
+# (optional: the drafting model, default deepseek-chat), MODEL_BASE_URL
+# (optional: routes the deepseek provider through another endpoint, default
+# DeepSeek's).
 # Triggers: the Actions tab only, by someone with write access.
 
 on:
@@ -18,10 +21,10 @@ on:
         required: true
         type: number
       model:
-        description: DeepSeek model for the patch
-        type: choice
-        options: ["deepseek-chat", "deepseek-reasoner"]
-        default: deepseek-chat
+        description: Model id for the patch; empty uses the MODEL_ID secret, then deepseek-chat
+        type: string
+        required: false
+        default: ""
       thinking:
         description: pi thinking level (off, minimal, low, medium, high); empty keeps the model default
         type: string
@@ -47,8 +50,9 @@ jobs:
     timeout-minutes: 90
     env:
       ISSUE: ${{ inputs.issue }}
-      PI_MODEL: deepseek/${{ inputs.model || 'deepseek-chat' }}
+      PI_MODEL: deepseek/${{ inputs.model || secrets.MODEL_ID || 'deepseek-chat' }}
       PI_THINKING: ${{ inputs.thinking || '' }}
+      MODEL_BASE_URL: ${{ secrets.MODEL_BASE_URL }}
     steps:
       - name: Require the model credential
         run: |
