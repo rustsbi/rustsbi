@@ -47,8 +47,10 @@ permissions:
   pull-requests: write
 
 concurrency:
-  # Separate build checks from model runs and scope each to its own PR.
-  group: agent-review-${{ github.event_name == 'pull_request' && format('check-{0}', github.event.pull_request.number) || inputs.pull_request || github.event.issue.number }}
+  # Separate build checks from model runs and scope each to its own PR. A run
+  # started by the bot's own summary comment would otherwise join the group of
+  # the run that posted it and cancel that run's tail, so it gets its own.
+  group: agent-review-${{ github.event_name == 'issue_comment' && github.event.comment.user.login == (vars.AGENT_BOT_LOGIN || 'rustsbi-agent') && format('self-{0}', github.run_id) || github.event_name == 'pull_request' && format('check-{0}', github.event.pull_request.number) || inputs.pull_request || github.event.issue.number }}
   cancel-in-progress: true
 
 env:
@@ -75,6 +77,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.issue.pull_request != null &&
+       github.event.comment.user.login != (vars.AGENT_BOT_LOGIN || 'rustsbi-agent') &&
        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
        startsWith(github.event.comment.body, format('@{0} review', vars.AGENT_BOT_LOGIN || 'rustsbi-agent')))
     runs-on: ubuntu-latest
