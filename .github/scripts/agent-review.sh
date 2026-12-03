@@ -33,7 +33,7 @@ mkdir -p "$out"
 
 [ -n "${DEEPSEEK_API_KEY:-}" ] || { echo "::error::DEEPSEEK_API_KEY is not set"; exit 1; }
 case "$mode" in combined|persona) ;; *) echo "::error::unknown mode: $mode"; exit 1 ;; esac
-[[ "$model" =~ ^[a-z0-9._-]+$ ]] || { echo "::error::unexpected model name: $model"; exit 1; }
+[[ "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || { echo "::error::unexpected model name"; exit 1; }
 export RCR_MODEL="deepseek/$model"
 [ -n "$thinking" ] && export RCR_THINKING="$thinking"
 
