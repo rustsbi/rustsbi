@@ -8,6 +8,9 @@
 pi_configure_endpoint() {
   [ -n "${MODEL_BASE_URL:-}" ] || return 0
   local base_url="${MODEL_BASE_URL%/}"
+  # The normalised value differs from the secret once the trailing slash is
+  # gone, so Actions would not mask it; mask it explicitly before any use.
+  echo "::add-mask::$base_url"
   [[ "$base_url" =~ ^https?://[^[:space:]]+$ ]] \
     || { echo "::error::unexpected MODEL_BASE_URL" >&2; return 1; }
   local agent_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"

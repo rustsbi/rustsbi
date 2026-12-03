@@ -53,7 +53,7 @@ if [ -z "${RCR_CLI:-}" ]; then
       --manifest-path "$skill/scripts/rustsbi-review-cli/Cargo.toml"
   fi
 fi
-echo "pi: $("$RCR_PI_BIN" --version 2>&1 | head -1); model: deepseek/$model; mode: $mode; thinking: ${thinking:-default}"
+echo "pi: $("$RCR_PI_BIN" --version 2>&1 | head -1); mode: $mode; thinking: ${thinking:-default}"
 
 # 1. Target metadata. The workflow checked out refs/pull/N/head; the base is
 #    the pull request's target branch, fetched here so the merge-base resolves.
@@ -112,5 +112,5 @@ fi
 "$AGENT_CLI" review \
   --pr "$out/pr.json" --meta "$out/review.meta" \
   --report "$out/review.md.review.md" --checks "$out/review.md.checks.json" \
-  --model "$model" --mode "$mode" --out "$out/post.json"
+  --mode "$mode" --out "$out/post.json"
 jq -r '.summary_comment_url' "$out/post.json"

@@ -506,7 +506,7 @@ pub fn parse_pi_output(text: &str) -> (String, Option<Value>, Option<String>) {
     });
     let mut cost_total = 0.0f64;
     let mut session_id = Value::Null;
-    let mut model = Value::Null;
+    let mut provider = Value::Null;
     let mut num_turns = 0i64;
     let mut error: Option<String> = None;
     for line in text.lines() {
@@ -546,11 +546,8 @@ pub fn parse_pi_output(text: &str) -> (String, Option<Value>, Option<String>) {
                     }
                 }
                 cost_total += u["cost"]["total"].as_f64().unwrap_or(0.0);
-                if model.is_null() && message.get("provider").is_some() {
-                    model = json!({
-                        "provider": message.get("provider").cloned().unwrap_or(Value::Null),
-                        "model": message.get("model").cloned().unwrap_or(Value::Null),
-                    });
+                if provider.is_null() {
+                    provider = message.get("provider").cloned().unwrap_or(Value::Null);
                 }
                 if message.get("stopReason").and_then(Value::as_str) == Some("error") {
                     error = Some(
@@ -581,7 +578,7 @@ pub fn parse_pi_output(text: &str) -> (String, Option<Value>, Option<String>) {
         "total_cost_usd": cost_total,
         "num_turns": num_turns,
         "session_id": session_id,
-        "model": model,
+        "provider": provider,
         "agent": "pi",
     });
     (answer, Some(envelope), error)
@@ -700,7 +697,7 @@ mod pi_tests {
         assert_eq!(usage["num_turns"], 2);
         assert_eq!(usage["session_id"], "s-1");
         assert_eq!(usage["agent"], "pi");
-        assert_eq!(usage["model"]["model"], "deepseek-chat");
+        assert_eq!(usage["provider"], "deepseek");
     }
 
     #[test]
