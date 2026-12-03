@@ -9,7 +9,7 @@ the Actions tab.
 
 | Workflow | Trigger | Writes | Needs |
 |---|---|---|---|
-| CI / Agent / Review | Actions tab (pull request number), or a comment `@<bot> review` on a pull request | one summary comment and one review with inline comments | `DEEPSEEK_API_KEY`, optional `AGENT_BOT_TOKEN` |
+| CI / Agent / Review | Actions tab (pull request number), or a comment `@<bot> review` on a pull request | one Markdown comment in the pull request conversation | `DEEPSEEK_API_KEY`, optional `AGENT_BOT_TOKEN` |
 | CI / Agent / Issue | a failed run of CI / Library or CI / Firmware on `main`, or the Actions tab (run id) | one issue per workflow and failed-job set, a comment when it fails again | `DEEPSEEK_API_KEY`, optional `AGENT_ISSUE_TOKEN` |
 | CI / Agent / Patch | Actions tab (issue number) | a branch, a draft pull request | `DEEPSEEK_API_KEY`, `AGENT_PATCH_TOKEN` |
 
@@ -19,18 +19,21 @@ The workflow checks out the pull request head (the commits the author pushed,
 not the merge commit), fetches the base branch, and runs the skill pipeline:
 `checks` (convention, build, lint and test on the affected packages), then
 `run-fanout --agent pi` with `RCR_MODEL=deepseek/<model>`, `assemble`, and
-finally `rustsbi-agent-ci review`.
+finally `rustsbi-agent-ci review`. The workflow uses the combined pass by
+default. The skill also supports one pass per persona. Both modes write a
+`.review.md` body for `assemble` and save per-pass Markdown with the suffix
+`.combined.md` or `.<persona>.md`.
 
 - The pass runs pi in print mode with only read tools, no skills, extensions or
   context files, so the reviewed code is data and nothing in the checkout can
   redirect it.
 - When the checks block the review (compile failure, timeout, dirty tree), the
-  workflow says so in the summary comment and attaches the checks report.
-- Every inline comment anchors to a changed line of the head: the exact line
-  when it is in a hunk, otherwise the nearest changed line in the same file;
-  comments that cannot anchor are listed in the summary comment only.
-- Re-running replaces the summary comment and re-creates the inline comments
-  for the same head, so a pull request carries one set per head.
+  workflow says so in the conversation comment and attaches the checks report.
+- The workflow posts the assembled Markdown in the pull request conversation.
+  Locations, individual severities, and proposed fixes appear in the body. The
+  workflow posts no inline comments and does not tally severities or deduplicate
+  findings.
+- Re-running replaces the conversation comment for the same head.
 - Text written by the model is posted with HTML comments stripped and
   `@mentions` turned into code spans.
 

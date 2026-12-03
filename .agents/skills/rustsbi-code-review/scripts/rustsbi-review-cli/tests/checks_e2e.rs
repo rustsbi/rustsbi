@@ -58,13 +58,13 @@ fn assert_review_blocked(root: &Path, output: &Path) {
     for command in ["run-pass", "run-fanout"] {
         let result = Command::new(CLI)
             .current_dir(root)
-            .args([command, "missing-input.md", "comments.json", "--checks"])
+            .args([command, "missing-input.md", "review.md", "--checks"])
             .arg(format!("{}.checks.json", output.display()))
             .output()
             .unwrap();
         assert_eq!(result.status.code(), Some(2), "{result:?}");
         assert!(String::from_utf8_lossy(&result.stderr).contains("review blocked"));
-        assert!(!root.join("comments.json").exists());
+        assert!(!root.join("review.md").exists());
     }
 }
 

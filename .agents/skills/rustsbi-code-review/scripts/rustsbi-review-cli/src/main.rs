@@ -4,9 +4,9 @@
 //! Subcommands:
 //!   checks          deterministic check pipeline: scope -> convention -> build -> lint -> test -> report
 //!   resolve-target  build the canonical review input from a diff or file set
-//!   run-pass        spawn one review pass and collect its comments and token usage
-//!   run-fanout      combined or per-persona fan-out, merged and de-duplicated
-//!   assemble        merge a pass's comments into the review file
+//!   run-pass        spawn one review pass and collect its report and token usage
+//!   run-fanout      combined or per-persona fan-out with Markdown reports
+//!   assemble        add metadata to the Markdown review
 //!   archive         snapshot a run into a timestamped subdirectory
 //!   usage           token accounting report over .usage.json sidecars
 

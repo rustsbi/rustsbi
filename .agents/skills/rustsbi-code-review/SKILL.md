@@ -43,7 +43,7 @@ do not pre-split it.
 
 Three personas. The guideline text lives in the repository — **never copy it into this skill**.
 
-| persona | review section | index |
+| persona | suggested review section | index |
 |---|---|---|
 | `maintainability` | `## Maintainability` | `docs/src/guidelines/for-maintainability/README.md` |
 | `development` | `## Correctness & Safety` | `docs/src/guidelines/for-development/README.md` |
@@ -117,10 +117,14 @@ RCR_CLI="${RCR_CLI:-$SKILL/scripts/rustsbi-review-cli/target/release/rustsbi-rev
    Save this metadata as `<output>.meta` for assembly and archiving.
    The same call without `--meta` writes the canonical review input to `<output>.input.md`.
 3. **Review — combined by default, persona fan-out on request.**
-   `"$RCR_CLI" run-fanout <output>.input.md <output>.comments.json --checks <output>.checks.json`
+   `"$RCR_CLI" run-fanout <output>.input.md <output>.review.md --checks <output>.checks.json`
    runs **combined**: one pass, every activated persona index in the same context.
    Add `--mode persona` for one isolated pass per persona, each with only its own
    L1 index (selective exposure) but the same whole change, run in parallel.
+   Both modes write `<output>.review.md`. The per-pass files are
+   `<output>.review.md.combined.md` in combined mode and
+   `<output>.review.md.<persona>.md` in persona mode. Persona mode joins the
+   passes without deduplicating their findings.
 
    Measured on `pr/220@354248d`: combined reproduced 8 of 8 ground-truth comments in
    its best run at 0.54M read tokens; persona fan-out reproduced 2 of 8 at 4.10M read
@@ -131,11 +135,11 @@ RCR_CLI="${RCR_CLI:-$SKILL/scripts/rustsbi-review-cli/target/release/rustsbi-rev
    eight separate comments for a single cross-cutting defect, which no reader can reassemble.
 
    For one persona, or a single-file target, call a pass directly:
-   `"$RCR_CLI" run-pass <output>.input.md <output>.comments.json --checks <output>.checks.json --persona development`
+   `"$RCR_CLI" run-pass <output>.input.md <output>.review.md --checks <output>.checks.json --persona development`
    composes the prompt in the fixed order
    (`pass_contract.md` → the activated personas' L1 `README.md` → checks report → review input),
    hands it to a headless agent on **stdin** (a command line is capped near 32k characters),
-   and validates the JSON array that comes back.
+   and saves the Markdown review body that comes back.
    Both review commands require a checks report with `review_allowed: true`
    before starting an agent. The report enters every pass's prompt so the
    reviewer can use the results without duplicating deterministic findings.
@@ -155,28 +159,28 @@ into the headless profile's `cordis.patch.yml`).
    `RCR_THINKING` to pick a thinking level. This is the backend the CI review
    workflow uses. A failed run is reported with pi's own error message.
    Both `run-pass` and `run-fanout` accept `--agent`; a custom agent name uses
-`RCR_AGENT_CMD` and must return the comment array on stdout.
+`RCR_AGENT_CMD` and must return the Markdown review body on stdout.
 It drives `claude -p --allowedTools Read,Write --permission-mode acceptEdits` by default;
    set `RCR_AGENT_CMD` for a different agent, and pass `--persona NAME` to narrow activation.
 
    Grant the pass Read/Write explicitly. An agent spawned with tools denied cannot return its
-   comments, and it stalls retrying instead of failing loudly.
+   review, and it stalls retrying instead of failing loudly.
 
    **Cost is measured, not self-reported.** Each pass writes
-   `<comments.json>.usage.json` from the agent CLI's own envelope
+   `<pass-review.md>.usage.json` from the agent CLI's own envelope
    (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `total_cost_usd`, API time),
-   and `run-fanout` sums the passes into one sidecar.
+   and `run-fanout` sums the passes into `<output>.review.md.usage.json`.
    `"$RCR_CLI" usage <path-or-glob>` prints the table with
    values scaled to `k` / `M` and two decimals; the sidecar keeps raw integers.
    A pass costs roughly 25k input tokens before the review input is even counted
    (system prompt and tool schema), so measure before adding passes.
 4. **Assemble, then archive.**
-   `"$RCR_CLI" assemble <output>.meta <output>.comments.json <output>`
-   groups by persona, sorts by file then line, drops exact duplicates,
-   writes the frontmatter, and leaves a `<!-- SUMMARY -->` placeholder.
+   `"$RCR_CLI" assemble <output>.meta <output>.review.md <output>`
+   adds run metadata as frontmatter and places the Markdown body below it.
+   Assembly preserves the body without sorting, deduplication, or a severity tally.
    Then `"$RCR_CLI" archive <output>` snapshots the report and its existing
-   `<output>.meta`, `.input.md`, `.checks.json`, `.checks.md`, `.comments.json`,
-   and comment usage/per-pass sidecars into `<run-dir>/<YYYYMMDD-HHMMSS>/`.
+   `<output>.meta`, `.input.md`, `.checks.json`, `.checks.md`, `.review.md`,
+   and review usage/per-pass sidecars into `<run-dir>/<YYYYMMDD-HHMMSS>/`.
    Other files and directories in the output's parent are excluded.
    The original artifacts stay in place; history accumulates in the stamps.
 
@@ -185,7 +189,15 @@ a pass is a reviewer whose input is the prompt from step 3, not another orchestr
 
 ## Output format
 
-```markdown
+The body is human-readable Markdown in both `diff` and `files` mode. A
+pass can use headings, lists, or prose and organize its findings by persona,
+file, or topic. Give each finding a location, readable severity, explanation,
+and proposed fix. GitHub posts the assembled review as one PR conversation
+comment, without inline comments.
+
+Example assembled review:
+
+````markdown
 ---
 date: 2026-10-30
 mode: diff
@@ -193,8 +205,6 @@ base: pr/412
 head: 1c1b069
 branch: refactor/dynamic-hart-state
 ---
-
-<!-- SUMMARY -->
 
 ## Maintainability
 
@@ -207,21 +217,18 @@ branch: refactor/dynamic-hart-state
 `descriptive-names` (nit) — `Be descriptive`: `n` is opaque at the point of use.
 
 **Fix.** Rename it to `hart_count`.
-```
+````
 
-A comment that cites a rule carries that rule's one-line gist after the severity,
-so a reader can check the basis without opening the guideline.
-Prose groundings (`Reachable panic`) are for defects no rule names.
-
-Sections appear in the fixed order Maintainability, Correctness & Safety, Documentation.
-Leave the `<!-- SUMMARY -->` placeholder untouched.
+When a finding cites a rule, include its one-line gist so the reader can
+check the basis without opening the guideline. Use a plain-language basis
+such as `Reachable panic` for defects no rule names.
 
 ## Backtest
 
 `diff pr/N` reads a historical PR through `gh`; set `RCR_GUIDELINES_ROOT` to the
 guidelines checkout, since a PR that old predates `docs/src/guidelines/` in its own tree.
 
-`cases/` holds the real review comments of a PR (the positive test set), and
-`"$RCR_CLI" score <case-file> <comments.json>` (Rust scoring, outside the
-pipeline) reports recall and precision against them. Neither is part of the
-pipeline above; they measure it.
+`cases/` holds the real review comments of a PR (the positive test set).
+Compare new Markdown reports with those cases by adjudicating the findings.
+The offline command `"$RCR_CLI" score <case-file> <legacy-comments.json>`
+reports recall and precision for legacy JSON input.

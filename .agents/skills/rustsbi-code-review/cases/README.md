@@ -41,9 +41,10 @@ tools) and ask for item-by-item verdicts:
   mention) / `WRONG` (false, or a misreading of the hardware contract).
 - the total: "reproduced X of N", against the bar of **half**.
 
-`rustsbi-review-cli score` stays for the later regression stage; its file+line tolerance is not a
-verdict, and on a cross-cutting defect it punishes a correct finding for landing on
-a different file than the human chose.
+For an older run with legacy JSON findings, the offline command
+`rustsbi-review-cli score CASE LEGACY-COMMENTS.json` compares locations with the
+historical anchors. Its file and line tolerance can miss a correct cross-cutting
+finding when the model reports it in a different file.
 
 ## Classifying the ground truth
 
