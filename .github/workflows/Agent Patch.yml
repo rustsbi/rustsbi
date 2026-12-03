@@ -70,6 +70,9 @@ jobs:
         with:
           version: ${{ env.PI_VERSION }}
 
+      # The skill's firmware build check needs cargo objcopy.
+      - uses: ./.github/actions/setup-cargo-binutils
+
       - name: Build the agent CI CLI
         run: bash .github/scripts/build-agent-ci.sh
 

@@ -116,6 +116,9 @@ jobs:
         with:
           version: ${{ env.PI_VERSION }}
 
+      # The skill's firmware build check needs cargo objcopy.
+      - uses: ./agent-workflow/.github/actions/setup-cargo-binutils
+
       - name: Build the agent CI CLI
         run: bash "$AGENT_WORKFLOW_ROOT/.github/scripts/build-agent-ci.sh"
 
