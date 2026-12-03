@@ -8,7 +8,9 @@ name: CI / Agent / Review
 # "@<bot> review" on a pull request by someone with write access.
 # Secrets:   DEEPSEEK_API_KEY (required), AGENT_BOT_TOKEN (optional: a token of
 #            the review account; without it the review is posted as
-#            github-actions[bot]).
+#            github-actions[bot]), MODEL_ID (optional: the review model,
+#            default deepseek-chat), MODEL_BASE_URL (optional: routes the
+#            deepseek provider through another endpoint, default DeepSeek's).
 # Variables: AGENT_BOT_LOGIN (optional): the account the comment trigger
 #            listens for, default "rustsbi-agent".
 
@@ -29,10 +31,10 @@ on:
         options: ["combined", "persona"]
         default: combined
       model:
-        description: DeepSeek model for the review pass
-        type: choice
-        options: ["deepseek-chat", "deepseek-reasoner"]
-        default: deepseek-chat
+        description: Model id for the review pass; empty uses the MODEL_ID secret, then deepseek-chat
+        type: string
+        required: false
+        default: ""
       thinking:
         description: pi thinking level (off, minimal, low, medium, high); empty keeps the model default
         type: string
@@ -80,8 +82,9 @@ jobs:
     env:
       PR: ${{ inputs.pull_request || github.event.issue.number }}
       MODE: ${{ inputs.mode || 'combined' }}
-      MODEL: ${{ inputs.model || 'deepseek-chat' }}
+      MODEL: ${{ inputs.model || secrets.MODEL_ID || 'deepseek-chat' }}
       THINKING: ${{ inputs.thinking || '' }}
+      MODEL_BASE_URL: ${{ secrets.MODEL_BASE_URL }}
       GH_TOKEN: ${{ secrets.AGENT_BOT_TOKEN || github.token }}
       AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN || 'rustsbi-agent' }}
       AGENT_WORKFLOW_ROOT: ${{ github.workspace }}/agent-workflow

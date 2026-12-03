@@ -5,7 +5,8 @@
 # Usage: pi-run.sh <prompt-file> [<tools>]
 # Environment: PI_MODEL (provider/model), PI_THINKING (optional), RCR_PI_BIN
 # (optional), PI_EVENTS (optional path to keep the raw event stream),
-# DEEPSEEK_API_KEY (or the provider's own credential).
+# DEEPSEEK_API_KEY (or the provider's own credential), MODEL_BASE_URL
+# (optional; see pi-endpoint.sh).
 #
 # pi exits 0 even when the model call fails, so the event stream decides: an
 # assistant message with stopReason=error, or a retry loop that gave up,
@@ -27,6 +28,10 @@ args=(-p --mode json --no-session --no-skills --no-extensions --no-mcp
   --no-prompt-templates --no-themes --no-context-files
   --tools "$tools" --provider "$provider" --model "$model")
 [ -n "${PI_THINKING:-}" ] && args+=(--thinking "$PI_THINKING")
+
+# Route pi's deepseek provider through MODEL_BASE_URL when it is set.
+. "${BASH_SOURCE[0]%/*}/pi-endpoint.sh"
+pi_configure_endpoint
 
 "$pi" "${args[@]}" < "$prompt" > "$events"
 if jq -e 'select(.type == "message_end" and .message.role == "assistant"
