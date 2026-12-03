@@ -128,6 +128,90 @@ fn escape_raw_newlines(text: &str) -> String {
     out
 }
 
+/// Recover a JSON document in which the model left a quote inside a string
+/// literal unescaped, as in `"target_arch != "riscv32""`. Such a quote ends
+/// the string early and the parser fails at the token that follows it.
+///
+/// The repair uses the parser's own error position: a quote that the parser
+/// treated as a terminator, but that is followed by a character which cannot
+/// legally follow a terminator (anything but `,` `}` `]` `:` or whitespace),
+/// is content and gets escaped. Each round fixes one quote and re-parses, so
+/// several occurrences are handled; a bound keeps a hopeless document from
+/// spinning. Returns the first error when no repair helps.
+fn repair_unescaped_quotes(text: &str) -> Result<Value, serde_json::Error> {
+    let mut candidate = text.to_owned();
+    for _ in 0..64 {
+        match serde_json::from_str(&candidate) {
+            Ok(v) => return Ok(v),
+            Err(error) => {
+                let Some(offset) = error_offset(&candidate, &error) else {
+                    return Err(error);
+                };
+                let Some(fix) = find_early_terminator(&candidate, offset) else {
+                    return Err(error);
+                };
+                candidate.insert(fix, '\\');
+            }
+        }
+    }
+    serde_json::from_str(&candidate)
+}
+
+/// Byte offset of a serde_json error, computed from its line and column.
+fn error_offset(text: &str, error: &serde_json::Error) -> Option<usize> {
+    let line = error.line().checked_sub(1)?;
+    let column = error.column().checked_sub(1)?;
+    let start = text
+        .lines()
+        .nth(line)
+        .map(|l| l.as_ptr() as usize - text.as_ptr() as usize)?;
+    let line_text = text.get(start..)?;
+    let mut offset = 0;
+    for (i, _) in line_text.char_indices().take(column) {
+        offset = i + line_text[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    Some((start + offset).min(text.len()))
+}
+
+/// The latest `"` before `offset` that is inside a string and is followed by
+/// something other than a structural character. Scanning backwards keeps the
+/// first such quote in document order irrelevant; what matters is the one the
+/// parser actually tripped on, which is the last one before the error.
+fn find_early_terminator(text: &str, offset: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = offset;
+    let mut in_string = false;
+    let mut escaped = false;
+    // Walk from the start to know the quote state at every position.
+    let mut states = Vec::with_capacity(bytes.len());
+    for &b in bytes {
+        states.push(in_string);
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+        } else if b == b'"' {
+            in_string = true;
+        }
+    }
+    while i > 0 {
+        i -= 1;
+        if bytes[i] != b'"' || !states[i] || (i > 0 && bytes[i - 1] == b'\\') {
+            continue;
+        }
+        match bytes.get(i + 1) {
+            Some(b',') | Some(b'}') | Some(b']') | Some(b':') => continue,
+            Some(b) if b.is_ascii_whitespace() => continue,
+            _ => return Some(i),
+        }
+    }
+    None
+}
+
 /// A `std::process::Output` stand-in so pipe and file stdio paths share code.
 struct AgentOutput {
     status: std::process::ExitStatus,
@@ -691,17 +775,21 @@ pub fn pass_main(argv: &[String]) -> i32 {
     };
     let comments: Value = match serde_json::from_str(body) {
         Ok(v) => v,
-        // Models sometimes break a string literal across lines, which JSON
-        // forbids. Escape those newlines and retry before giving up.
-        Err(e) => match serde_json::from_str(&escape_raw_newlines(body)) {
+        // Models sometimes leave a quote inside a string unescaped, or break a
+        // string across lines; both are invalid JSON. Repair what the error
+        // position points at and retry before giving up.
+        Err(e) => match repair_unescaped_quotes(body) {
             Ok(v) => v,
-            Err(_) => {
-                let _ = std::fs::write(format!("{}.raw", dest), &answer);
-                die(&format!(
-                    "error: invalid JSON: {}; raw output in {}.raw",
-                    e, dest
-                ));
-            }
+            Err(_) => match serde_json::from_str(&escape_raw_newlines(body)) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = std::fs::write(format!("{}.raw", dest), &answer);
+                    die(&format!(
+                        "error: invalid JSON: {}; raw output in {}.raw",
+                        e, dest
+                    ));
+                }
+            },
         },
     };
 
@@ -737,6 +825,103 @@ pub fn pass_main(argv: &[String]) -> i32 {
         println!("{}: {} comments", dest, n);
     }
     0
+}
+
+#[cfg(test)]
+mod quote_repair_tests {
+    use super::repair_unescaped_quotes;
+
+    // The real output of the first firmware review, kept verbatim: the model
+    // wrote `target_arch != "riscv32"` inside a string. Regression guard for
+    // the exact shape that failed in CI.
+    #[test]
+    fn repairs_the_recorded_firmware_review_output() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/unescaped-quote-in-string.json");
+        let raw = std::fs::read_to_string(&path).expect("fixture");
+        assert!(serde_json::from_str::<serde_json::Value>(&raw).is_err());
+        let v = repair_unescaped_quotes(&raw).expect("the recorded output must repair");
+        let comments = v.as_array().expect("array");
+        assert_eq!(comments.len(), 1);
+        assert_eq!(
+            comments[0]["file"],
+            "firmware/prototyper/src/driver/platform/allwinner/v821/a27l2/device.rs"
+        );
+        assert_eq!(comments[0]["line"], 134);
+        let problem = comments[0]["problem"].as_str().expect("problem");
+        let q = char::from(34).to_string();
+        let needle = format!("target_arch != {q}riscv32{q}");
+        assert!(
+            problem.contains(&needle),
+            "quote kept verbatim: {}",
+            problem
+        );
+        assert!(problem.contains("A27L2Cache"));
+    }
+
+    // The shape from the first failed firmware review: the model wrote
+    // `target_arch != "riscv32"` inside a string without escaping the quotes.
+    #[test]
+    fn escapes_a_quote_that_ends_a_string_early() {
+        let raw = concat!(
+            "[{\"problem\":\"whenever target_arch != ",
+            "\"",
+            "riscv32",
+            "\"",
+            "; and `A27L2Cache`\",\"fix\":\"ok\"}]",
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(raw).is_err());
+        let v = repair_unescaped_quotes(raw).unwrap();
+        let expected = concat!(
+            "whenever target_arch != ",
+            "\"",
+            "riscv32",
+            "\"",
+            "; and `A27L2Cache`",
+        );
+        assert_eq!(v[0]["problem"], expected);
+        assert_eq!(v[0]["fix"], "ok");
+    }
+
+    // Limitation: the heuristic looks at what follows a quote, and a quote
+    // followed by whitespace is indistinguishable from a real terminator. Two
+    // unescaped quotes in one string therefore defeat it; the error is kept
+    // rather than guessed at. One occurrence, the shape seen in practice, is
+    // handled by the test above.
+    #[test]
+    fn two_occurrences_in_one_string_are_not_guessed() {
+        let raw = concat!(
+            "[{\"a\":\"x ",
+            "\"",
+            "1",
+            "\"",
+            " y ",
+            "\"",
+            "2",
+            "\"",
+            " z\"}]",
+        );
+        assert!(repair_unescaped_quotes(raw).is_err());
+    }
+
+    // A valid document is returned unchanged.
+    #[test]
+    fn valid_document_is_unchanged() {
+        // Escaped quotes in the input are left alone.
+        let expected = serde_json::json!([
+            {"a": concat!("say ", "\"", "hi", "\""), "b": 1},
+        ])
+        .to_string();
+        let v = repair_unescaped_quotes(&expected).unwrap();
+        assert_eq!(v[0]["a"], concat!("say ", "\"", "hi", "\""));
+        assert_eq!(v[0]["b"], 1);
+    }
+
+    // Hopeless input reports the original error instead of looping.
+    #[test]
+    fn gives_up_on_unrepairable_input() {
+        assert!(repair_unescaped_quotes("not json at all").is_err());
+    }
 }
 
 #[cfg(test)]
