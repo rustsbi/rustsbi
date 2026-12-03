@@ -86,12 +86,24 @@ fi
 # 3. Review input, one combined pass (or one pass per persona), assembled file.
 "$RCR_CLI" resolve-target --meta "$raw" > "$out/review.meta"
 "$RCR_CLI" resolve-target "$raw" "$out/review.md"
+fanout_args=(run-fanout "$out/review.md.input.md" "$out/review.comments.json"
+  --checks "$out/review.md.checks.json" --agent pi)
 if [ "$mode" = "persona" ]; then
-  "$RCR_CLI" run-fanout "$out/review.md.input.md" "$out/review.comments.json" \
-    --checks "$out/review.md.checks.json" --mode persona --agent pi
+  fanout_args+=(--mode persona)
+fi
+
+# Bound the whole model phase so the workflow can still upload diagnostics.
+model_timeout=15m
+echo "Starting model review (timeout: $model_timeout)"
+if timeout --kill-after=10s "$model_timeout" "$RCR_CLI" "${fanout_args[@]}"; then
+  :
 else
-  "$RCR_CLI" run-fanout "$out/review.md.input.md" "$out/review.comments.json" \
-    --checks "$out/review.md.checks.json" --agent pi
+  status=$?
+  case "$status" in
+    124) echo "::error::Model review timed out after $model_timeout" >&2 ;;
+    137) echo "::error::Model review was killed (timeout: $model_timeout)" >&2 ;;
+  esac
+  exit "$status"
 fi
 "$RCR_CLI" assemble "$out/review.meta" "$out/review.comments.json" "$out/review.md"
 "$RCR_CLI" usage "$out/review.comments.json.usage.json" | tee "$out/usage.txt"
