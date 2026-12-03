@@ -7,7 +7,9 @@ name: CI / Agent / Issue
 #
 # Secrets: DEEPSEEK_API_KEY (required), AGENT_ISSUE_TOKEN (optional: a token
 # with issues: write for the account that should open the issue; without it
-# the issue is opened by github-actions[bot]).
+# the issue is opened by github-actions[bot]), MODEL_ID (optional: the
+# triage model, default deepseek-chat), MODEL_BASE_URL (optional: routes the
+# deepseek provider through another endpoint, default DeepSeek's).
 
 on:
   workflow_run:
@@ -21,10 +23,10 @@ on:
         required: true
         type: number
       model:
-        description: DeepSeek model for the triage
-        type: choice
-        options: ["deepseek-chat", "deepseek-reasoner"]
-        default: deepseek-chat
+        description: Model id for the triage; empty uses the MODEL_ID secret, then deepseek-chat
+        type: string
+        required: false
+        default: ""
       thinking:
         description: pi thinking level (off, minimal, low, medium, high); empty keeps the model default
         type: string
@@ -52,8 +54,9 @@ jobs:
     timeout-minutes: 30
     env:
       RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
-      PI_MODEL: deepseek/${{ inputs.model || 'deepseek-chat' }}
+      PI_MODEL: deepseek/${{ inputs.model || secrets.MODEL_ID || 'deepseek-chat' }}
       PI_THINKING: ${{ inputs.thinking || '' }}
+      MODEL_BASE_URL: ${{ secrets.MODEL_BASE_URL }}
       GH_TOKEN: ${{ secrets.AGENT_ISSUE_TOKEN || github.token }}
       AGENT_WORKFLOW_ROOT: ${{ github.workspace }}/agent-workflow
     steps:
