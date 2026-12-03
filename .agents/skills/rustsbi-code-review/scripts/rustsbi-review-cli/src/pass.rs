@@ -96,6 +96,38 @@ fn extract_json(text: &str) -> Option<&str> {
     Some(&text[start..=end])
 }
 
+/// Escape line breaks that appear inside JSON string literals. A line break
+/// outside a string is structural whitespace and is left alone; one inside a
+/// string is invalid JSON and becomes the two characters `\n`.
+fn escape_raw_newlines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            if ch == '\n' {
+                out.push_str("\\n");
+                continue;
+            }
+            if ch == '\r' {
+                out.push_str("\\r");
+                continue;
+            }
+        } else if ch == '"' {
+            in_string = true;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// A `std::process::Output` stand-in so pipe and file stdio paths share code.
 struct AgentOutput {
     status: std::process::ExitStatus,
@@ -659,13 +691,18 @@ pub fn pass_main(argv: &[String]) -> i32 {
     };
     let comments: Value = match serde_json::from_str(body) {
         Ok(v) => v,
-        Err(e) => {
-            let _ = std::fs::write(format!("{}.raw", dest), &answer);
-            die(&format!(
-                "error: invalid JSON: {}; raw output in {}.raw",
-                e, dest
-            ));
-        }
+        // Models sometimes break a string literal across lines, which JSON
+        // forbids. Escape those newlines and retry before giving up.
+        Err(e) => match serde_json::from_str(&escape_raw_newlines(body)) {
+            Ok(v) => v,
+            Err(_) => {
+                let _ = std::fs::write(format!("{}.raw", dest), &answer);
+                die(&format!(
+                    "error: invalid JSON: {}; raw output in {}.raw",
+                    e, dest
+                ));
+            }
+        },
     };
 
     let n = comments.as_array().map(|a| a.len()).unwrap_or(0);
@@ -700,6 +737,48 @@ pub fn pass_main(argv: &[String]) -> i32 {
         println!("{}: {} comments", dest, n);
     }
     0
+}
+
+#[cfg(test)]
+mod newline_tests {
+    use super::escape_raw_newlines;
+
+    // Raw line break inside a string; structural newlines between members.
+    #[test]
+    fn escapes_line_breaks_only_inside_strings() {
+        // Build the document at run time: no escape sequences in the source.
+        // esc is the JSON escape for a line break (backslash + n).
+        let esc = format!("{}n", "\\");
+        let text = |s: &str| s.replace("<BR>", &esc);
+        let expected = serde_json::json!([
+            {"problem": text("line one<BR>line two"), "fix": "ok"},
+            {"x": text(&format!("a<BR>{}quoted", "\"")), "y": "b"},
+            {"z": text("line three<BR>line four")},
+        ])
+        .to_string();
+        let raw = expected.replace(&esc, "\n");
+        assert!(serde_json::from_str::<serde_json::Value>(&raw).is_err());
+        let fixed = escape_raw_newlines(&raw);
+        assert_eq!(fixed, expected);
+        assert!(serde_json::from_str::<serde_json::Value>(&fixed).is_ok());
+    }
+
+    // Already-escaped newline: nothing to do.
+    #[test]
+    fn keeps_valid_json_unchanged() {
+        let raw = r#"[{"a":"b","c":"d\n"}]"#;
+        assert_eq!(escape_raw_newlines(raw), raw);
+    }
+
+    // An escaped quote does not end the string, so the newline after it is
+    // still inside the string and must be escaped.
+    #[test]
+    fn an_escaped_quote_does_not_end_the_string() {
+        let raw = [r#"[{"a":"say \"hi\""#, "\n", r#"next"}]"#].concat();
+        let fixed = escape_raw_newlines(&raw);
+        assert!(fixed.contains(r#"\nnext"#));
+        assert!(serde_json::from_str::<serde_json::Value>(&fixed).is_ok());
+    }
 }
 
 #[cfg(test)]
