@@ -28,11 +28,8 @@ state the concrete input or interleaving that would trigger it.
 
 ## Coverage
 
-Large inputs arrive as slices. Review **every file in your slice**.
-A file you did not open is a file you did not review:
-do not stop once a few findings are in hand,
-and do not treat an unread file as clean.
-Say nothing about files outside the slice.
+Review **every file in the review input**. Keep going after the first few
+findings. Use surrounding code as context and limit findings to the target.
 
 ## Report the defect first
 
@@ -46,37 +43,24 @@ When the hardening trade-off costs you a real finding, drop the nit.
 
 ## Output
 
-Output **only** a JSON array. No prose before or after. No markdown fence.
+Return only the review body as human-readable Markdown, without frontmatter or
+a severity tally. Use headings, bullets, or short paragraphs wherever they help
+the reader. You may group findings by persona, file, or topic. The review has no
+required headings, field names, ordering, or machine-readable schema.
 
-```json
-[{"file":"firmware/runtime/src/hart/context.rs","line":42,"persona":"development",
-  "grounding":"justify-unsafe-use","rule_gist":"Justify every use of `unsafe`","severity":"major",
-  "problem":"...","fix":"...","diff":"the few relevant lines"}]
-```
+For each finding, make the location, severity, problem, and proposed fix easy
+to find. For code, give the path and the relevant post-change line or range in
+`diff` mode, or the file line or range in `files` mode. For a commit message,
+identify the commit by SHA and say the finding concerns its message. Quote the
+relevant code or diff when it helps explain the defect.
 
-Fields:
+Explain what goes wrong and under which conditions. Make the severity clear in
+plain language or with a label such as critical (must fix), major (should fix),
+minor, or nit. Propose a concrete change the author can make.
 
-- `persona` — `maintainability` | `development` | `documentation`.
-- `grounding` — what the comment rests on. Decide it in this order:
-  1. **Search the persona index above for a rule that names this defect.**
-     The one-line gists are the cheapest test. When one matches, set `grounding` to that
-     rule's **short-name** — a lowercase kebab identifier (`justify-unsafe-use`) — and copy
-     the gist verbatim into `rule_gist`.
-  2. Only when no rule in the persona's index names the defect, set `grounding` to a short
-     plain-language description (`Off by one`, `Reachable panic`).
+Search the applicable persona index for a rule that names the defect. If one
+fits, cite its short-name and its one-line gist so the reader can check the basis
+of the finding. Otherwise explain the basis in plain language, such as
+“Reachable panic.”
 
-  A defect that a rule covers but is reported as prose loses the standard it rests on:
-  write prose only after checking the index, not instead of checking it.
-  Never the bare word `bug`, never a coined hyphenated pseudo-rule.
-- `rule_gist` — required with a short-name: that rule's one-line gist, copied verbatim from
-  the index (for example `Be consistent`). Omit it for a prose grounding.
-- `severity` — `critical` (must fix) | `major` (should fix) | `minor` | `nit`.
-- `problem` / `fix` — both required. Every comment proposes a remedy.
-  They are rendered as Markdown: wrap identifiers, paths, types and literals in backticks.
-- `line` — the post-change line in the diff (`diff` mode) or the file line (`files` mode).
-  Required for a finding about code.
-- For a finding about a **commit message**, set `file` to `commit <sha> message`, omit `line`,
-  and ground it in a commit-hygiene rule (`refactor-then-feature`).
-- `diff` — the few relevant changed lines, copied verbatim from the review input.
-
-If you find nothing, output `[]`.
+If you find nothing, say so in a short sentence.

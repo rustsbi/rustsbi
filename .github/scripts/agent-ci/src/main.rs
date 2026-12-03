@@ -173,7 +173,7 @@ fn run() -> Result<()> {
     let command = args.next().unwrap_or_default();
     let keys: &[&str] = match command.as_str() {
         "review" => &[
-            "pr", "meta", "comments", "report", "checks", "out", "model", "mode",
+            "pr", "meta", "report", "checks", "out", "model", "mode",
         ],
         "blocked" => &["pr", "checks", "report", "out"],
         "issue-prompt" => &["run", "template", "log", "labels", "out"],

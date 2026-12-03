@@ -87,15 +87,6 @@ fn strip_noise(text: &str) -> String {
         .join("\n")
 }
 
-fn extract_json(text: &str) -> Option<&str> {
-    let start = text.find('[')?;
-    let end = text.rfind(']')?;
-    if end < start {
-        return None;
-    }
-    Some(&text[start..=end])
-}
-
 /// A `std::process::Output` stand-in so pipe and file stdio paths share code.
 struct AgentOutput {
     status: std::process::ExitStatus,
@@ -630,7 +621,7 @@ pub fn pass_main(argv: &[String]) -> i32 {
         }
     }
     if rest.len() != 2 {
-        die("usage: run-pass <review-input> <comments.json> --checks <checks.json> [--persona NAME ...]");
+        die("usage: run-pass <review-input> <review.md> --checks <checks.json> [--persona NAME ...]");
     }
     let (input_path, dest) = (&rest[0], &rest[1]);
     let checks_path = checks_path
@@ -647,33 +638,10 @@ pub fn pass_main(argv: &[String]) -> i32 {
     let prompt = build_prompt(input_path, &personas, &checks);
     let (answer, usage) = run_agent(&prompt, &agent);
 
-    let body = match extract_json(&answer) {
-        Some(b) => b,
-        None => {
-            let _ = std::fs::write(format!("{}.raw", dest), &answer);
-            die(&format!(
-                "error: the pass returned no JSON array; raw output in {}.raw",
-                dest
-            ));
-        }
-    };
-    let comments: Value = match serde_json::from_str(body) {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = std::fs::write(format!("{}.raw", dest), &answer);
-            die(&format!(
-                "error: invalid JSON: {}; raw output in {}.raw",
-                e, dest
-            ));
-        }
-    };
-
-    let n = comments.as_array().map(|a| a.len()).unwrap_or(0);
-    std::fs::write(
-        dest,
-        serde_json::to_string_pretty(&comments).unwrap() + "\n",
-    )
-    .unwrap_or_else(|e| die(&format!("error: write {}: {}", dest, e)));
+    if answer.trim().is_empty() {
+        die("error: the pass returned no review text");
+    }
+    std::fs::write(dest, &answer).unwrap_or_else(|e| die(&format!("error: write {}: {}", dest, e)));
 
     if let Some(mut u) = usage {
         u["personas"] = json!(personas
@@ -688,16 +656,15 @@ pub fn pass_main(argv: &[String]) -> i32 {
         let tokens = &u["usage"];
         let cost = u["total_cost_usd"].as_f64().unwrap_or(0.0);
         println!(
-            "{}: {} comments  |  in={} out={} cache_read={} cost=${:.4}",
+            "{}: review written  |  in={} out={} cache_read={} cost=${:.4}",
             dest,
-            n,
             py_num(tokens.get("input_tokens")),
             py_num(tokens.get("output_tokens")),
             py_num(tokens.get("cache_read_input_tokens")),
             cost,
         );
     } else {
-        println!("{}: {} comments", dest, n);
+        println!("{}: review written", dest);
     }
     0
 }

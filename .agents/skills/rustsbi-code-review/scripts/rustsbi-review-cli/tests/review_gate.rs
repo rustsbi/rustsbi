@@ -17,7 +17,7 @@ fn review_commands_reject_missing_or_blocked_checks_before_reading_input() {
             let mut process = Command::new(CLI);
             process
                 .current_dir(dir.path())
-                .args([command, "missing-input.md", "comments.json"]);
+                .args([command, "missing-input.md", "review.md"]);
             if with_report {
                 process.arg("--checks").arg(&report);
             }
@@ -29,7 +29,7 @@ fn review_commands_reject_missing_or_blocked_checks_before_reading_input() {
                 !error.contains("missing-input"),
                 "input was read before the gate: {error}"
             );
-            assert!(!dir.path().join("comments.json").exists());
+            assert!(!dir.path().join("review.md").exists());
         }
     }
 }
@@ -41,11 +41,7 @@ fn combined_review_pass_receives_advisory_results() {
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::write(
-        root.join("pass_contract.md"),
-        "Return a JSON comment array.\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("pass_contract.md"), "Write a Markdown review.\n").unwrap();
     for persona in ["maintainability", "development", "documentation"] {
         let path = root.join(format!("guidelines/for-{persona}"));
         std::fs::create_dir_all(&path).unwrap();
@@ -60,7 +56,7 @@ fn combined_review_pass_receives_advisory_results() {
     let agent = root.join("claude");
     std::fs::write(
         &agent,
-        "#!/bin/sh\ncat > \"$PROMPT_CAPTURE\"\nprintf '%s\\n' '{\"result\":\"[]\"}'\n",
+        "#!/bin/sh\ncat > \"$PROMPT_CAPTURE\"\nprintf '%s\\n' '{\"result\":\"No findings.\"}'\n",
     )
     .unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -74,7 +70,7 @@ fn combined_review_pass_receives_advisory_results() {
         .args([
             "run-fanout",
             "input.md",
-            "comments.json",
+            "review.md",
             "--checks",
             "checks.json",
         ])
@@ -92,13 +88,14 @@ fn combined_review_pass_receives_advisory_results() {
     let prompt = std::fs::read_to_string(root.join("prompt.txt")).unwrap();
     assert!(prompt.contains("clippy-example"));
     assert!(prompt.contains("example advisory finding"));
-    let comments: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("comments.json")).unwrap()).unwrap();
-    assert_eq!(comments, serde_json::json!([]));
+    assert_eq!(
+        std::fs::read_to_string(root.join("review.md")).unwrap(),
+        "No findings."
+    );
     let custom = root.join("custom-agent");
     std::fs::write(
         &custom,
-        "#!/bin/sh\ncat > \"$PROMPT_CAPTURE\"\nprintf '%s\\n' '[]'\n",
+        "#!/bin/sh\ncat > \"$PROMPT_CAPTURE\"\nprintf '%s\\n' 'No findings.'\n",
     )
     .unwrap();
     std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -107,7 +104,7 @@ fn combined_review_pass_receives_advisory_results() {
         .args([
             "run-fanout",
             "input.md",
-            "custom-comments.json",
+            "custom-review.md",
             "--checks",
             "checks.json",
             "--agent",

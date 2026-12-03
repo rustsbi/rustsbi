@@ -2,7 +2,7 @@ name: CI / Agent / Review
 
 # Agent review of a pull request: the rustsbi-code-review skill runs its
 # deterministic checks, then one pi pass (DeepSeek) reviews the change against
-# docs/src/guidelines, and the result is posted back to the pull request.
+# docs/src/guidelines, and a Markdown summary is posted to the pull request.
 #
 # Triggers: the Actions tab (any pull request number), or a comment
 # "@<bot> review" on a pull request by someone with write access.

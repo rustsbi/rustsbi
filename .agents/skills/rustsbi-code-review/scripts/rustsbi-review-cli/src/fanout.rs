@@ -2,8 +2,8 @@
 //!
 //! combined (default): one pass, every activated persona index in context.
 //! persona: one pass per persona (selective exposure), run in parallel.
-//! Passes run as child `run-pass` processes; the merged list is
-//! de-duplicated and token usage summed into <comments.json>.usage.json.
+//! Passes run as child `run-pass` processes. Their Markdown is collected in
+//! pass order, and token usage is summed into <review.md>.usage.json.
 
 use crate::util::die;
 use serde_json::{json, Value};
@@ -95,7 +95,7 @@ pub fn fanout_main(argv: &[String]) -> i32 {
         }
     }
     if rest.len() != 2 {
-        die("usage: run-fanout <review-input> <comments.json> --checks <checks.json> [--mode combined|persona] [--persona NAME ...] [--agent NAME]");
+        die("usage: run-fanout <review-input> <review.md> --checks <checks.json> [--mode combined|persona] [--persona NAME ...] [--agent NAME]");
     }
     if mode != "combined" && mode != "persona" {
         die("error: --mode must be combined or persona");
@@ -114,11 +114,11 @@ pub fn fanout_main(argv: &[String]) -> i32 {
     // (label, dest, personas-for-this-pass)
     let mut jobs: Vec<(String, String, Vec<String>)> = Vec::new();
     if mode == "combined" {
-        let dest = format!("{}.combined.json", out);
+        let dest = format!("{}.combined.md", out);
         jobs.push((personas.join(","), dest, personas.clone()));
     } else {
         for name in &personas {
-            let dest = format!("{}.{}.json", out, name);
+            let dest = format!("{}.{}.md", out, name);
             jobs.push((name.clone(), dest, vec![name.clone()]));
         }
     }
@@ -128,7 +128,7 @@ pub fn fanout_main(argv: &[String]) -> i32 {
         .map(|(_, dest, ps)| spawn_pass(src, dest, ps, &checks_path, &agent))
         .collect();
 
-    let mut merged: Vec<Value> = Vec::new();
+    let mut reports = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     let mut passes: Vec<Value> = Vec::new();
     let mut totals = json!({
@@ -160,15 +160,14 @@ pub fn fanout_main(argv: &[String]) -> i32 {
             failed.push((name.clone(), tail));
             continue;
         }
-        let got: Value = std::fs::read_to_string(&o.dest)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or(Value::Array(vec![]));
-        let n = got.as_array().map(|a| a.len()).unwrap_or(0);
-        println!("  {}: {} comments", name, n);
-        if let Some(arr) = got.as_array().cloned() {
-            merged.extend(arr);
-        }
+        let report = std::fs::read_to_string(&o.dest)
+            .unwrap_or_else(|e| die(&format!("error: read {}: {}", o.dest, e)));
+        println!("  {}: review written", name);
+        reports.push(if mode == "persona" {
+            format!("## {}\n\n{}", name, report.trim_end())
+        } else {
+            report
+        });
         let upath = format!("{}.usage.json", o.dest);
         if let Ok(text) = std::fs::read_to_string(&upath) {
             if let Ok(u) = serde_json::from_str::<Value>(&text) {
@@ -197,29 +196,8 @@ pub fn fanout_main(argv: &[String]) -> i32 {
         eprintln!("pass {} failed: {}", name, err);
     }
 
-    // De-duplicate on (file, line, grounding, problem[:80]).
-    let mut seen: Vec<(Value, Value, Value, String)> = Vec::new();
-    let mut unique: Vec<Value> = Vec::new();
-    for c in &merged {
-        let problem = c["problem"].as_str().unwrap_or("");
-        let head: String = problem.chars().take(80).collect();
-        let key = (
-            c.get("file").cloned().unwrap_or(Value::Null),
-            c.get("line").cloned().unwrap_or(Value::Null),
-            c.get("grounding").cloned().unwrap_or(Value::Null),
-            head,
-        );
-        if !seen.contains(&key) {
-            seen.push(key);
-            unique.push(c.clone());
-        }
-    }
-
-    std::fs::write(
-        out,
-        serde_json::to_string_pretty(&Value::Array(unique.clone())).unwrap() + "\n",
-    )
-    .unwrap_or_else(|e| die(&format!("error: write {}: {}", out, e)));
+    std::fs::write(out, reports.join("\n\n"))
+        .unwrap_or_else(|e| die(&format!("error: write {}: {}", out, e)));
 
     if !passes.is_empty() {
         let sidecar = json!({"mode": mode, "passes": passes, "totals": totals});
@@ -238,12 +216,11 @@ pub fn fanout_main(argv: &[String]) -> i32 {
     }
 
     println!(
-        "{}: {} comments from {} pass(es), mode={} ({} duplicates merged)",
+        "{}: {} of {} passes complete, mode={}",
         out,
-        unique.len(),
+        reports.len(),
         jobs.len(),
-        mode,
-        merged.len() - unique.len()
+        mode
     );
     if !failed.is_empty() {
         return 1;

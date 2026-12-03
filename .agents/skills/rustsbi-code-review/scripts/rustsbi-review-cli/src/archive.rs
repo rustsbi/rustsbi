@@ -29,8 +29,8 @@ fn archive(output: &Path) -> Result<(PathBuf, usize)> {
         ".input.md",
         ".checks.json",
         ".checks.md",
-        ".comments.json",
-        ".comments.json.usage.json",
+        ".review.md",
+        ".review.md.usage.json",
     ]
     .into_iter()
     .map(str::to_string)
@@ -38,8 +38,8 @@ fn archive(output: &Path) -> Result<(PathBuf, usize)> {
     for persona in
         std::iter::once("combined").chain(crate::skillenv::PERSONAS.iter().map(|(name, _)| *name))
     {
-        suffixes.push(format!(".comments.json.{persona}.json"));
-        suffixes.push(format!(".comments.json.{persona}.json.usage.json"));
+        suffixes.push(format!(".review.md.{persona}.md"));
+        suffixes.push(format!(".review.md.{persona}.md.usage.json"));
     }
 
     // Select known files before creating the archive. Do not traverse the
@@ -106,12 +106,12 @@ mod tests {
             "review.md.input.md",
             "review.md.checks.json",
             "review.md.checks.md",
-            "review.md.comments.json",
-            "review.md.comments.json.usage.json",
-            "review.md.comments.json.combined.json",
-            "review.md.comments.json.combined.json.usage.json",
-            "review.md.comments.json.development.json",
-            "review.md.comments.json.development.json.usage.json",
+            "review.md.review.md",
+            "review.md.review.md.usage.json",
+            "review.md.review.md.combined.md",
+            "review.md.review.md.combined.md.usage.json",
+            "review.md.review.md.development.md",
+            "review.md.review.md.development.md.usage.json",
         ];
         for name in files {
             std::fs::write(repo.path().join(name), name)?;
@@ -119,9 +119,9 @@ mod tests {
         for name in [
             "Cargo.toml",
             "other-review.md",
-            "other-review.md.comments.json",
+            "other-review.md.review.md",
             "review.md.backup",
-            "review.md.comments.json.unrelated.json",
+            "review.md.review.md.unrelated.md",
         ] {
             std::fs::write(repo.path().join(name), "unrelated")?;
         }

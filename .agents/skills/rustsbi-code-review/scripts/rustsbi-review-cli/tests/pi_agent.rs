@@ -13,18 +13,14 @@ const SESSION: &str = concat!(
     // A tool-narrating message whose text contains brackets must not leak
     // into the answer.
     "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Reading [the] index first.\"}],\"usage\":{\"input\":10,\"output\":5,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":15,\"cost\":{\"total\":0}},\"stopReason\":\"toolUse\"}}\n",
-    "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"[{\\\"file\\\":\\\"a.rs\\\",\\\"line\\\":1,\\\"persona\\\":\\\"development\\\",\\\"title\\\":\\\"x\\\",\\\"body\\\":\\\"y\\\"}]\"}],\"provider\":\"deepseek\",\"model\":\"deepseek-chat\",\"usage\":{\"input\":120,\"output\":30,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":150,\"cost\":{\"total\":0.001}},\"stopReason\":\"stop\"}}\n",
+    "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"### `a.rs:1`\\n\\nA literal \\\"quote\\\" and [brackets].\\n\\n```diff\\n+x\\n```\"}],\"provider\":\"deepseek\",\"model\":\"deepseek-chat\",\"usage\":{\"input\":120,\"output\":30,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":150,\"cost\":{\"total\":0.001}},\"stopReason\":\"stop\"}}\n",
     "{\"type\":\"agent_end\",\"messages\":[]}\n",
 );
 
 fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::write(
-        root.join("pass_contract.md"),
-        "Return a JSON comment array.\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("pass_contract.md"), "Write a Markdown review.\n").unwrap();
     for persona in ["maintainability", "development", "documentation"] {
         let path = root.join(format!("guidelines/for-{persona}"));
         std::fs::create_dir_all(&path).unwrap();
@@ -73,7 +69,7 @@ fn pi_pass_runs_print_mode_read_only_and_records_usage() {
         .args([
             "run-pass",
             "input.md",
-            "comments.json",
+            "review.md",
             "--checks",
             "checks.json",
             "--agent",
@@ -118,12 +114,12 @@ fn pi_pass_runs_print_mode_read_only_and_records_usage() {
     );
     let stdin = std::fs::read_to_string(root.join("stdin.txt")).unwrap();
     assert!(stdin.contains("# REVIEW INPUT"));
-    let comments: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("comments.json")).unwrap()).unwrap();
-    assert_eq!(comments[0]["file"], "a.rs");
+    assert_eq!(
+        std::fs::read_to_string(root.join("review.md")).unwrap(),
+        "### `a.rs:1`\n\nA literal \"quote\" and [brackets].\n\n```diff\n+x\n```"
+    );
     let usage: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("comments.json.usage.json")).unwrap())
-            .unwrap();
+        serde_json::from_slice(&std::fs::read(root.join("review.md.usage.json")).unwrap()).unwrap();
     assert_eq!(usage["agent"], "pi");
     assert_eq!(usage["usage"]["input_tokens"], 130);
     assert_eq!(usage["usage"]["output_tokens"], 35);
@@ -145,7 +141,7 @@ fn pi_pass_fails_loudly_on_an_error_stop() {
         .args([
             "run-pass",
             "input.md",
-            "comments.json",
+            "review.md",
             "--checks",
             "checks.json",
             "--agent",
@@ -161,5 +157,5 @@ fn pi_pass_fails_loudly_on_an_error_stop() {
     assert_eq!(output.status.code(), Some(2));
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("401 invalid api key"), "{error}");
-    assert!(!root.join("comments.json").exists());
+    assert!(!root.join("review.md").exists());
 }

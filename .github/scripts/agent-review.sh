@@ -83,10 +83,10 @@ if [ "$checks_rc" -eq 1 ] || [ "$checks_rc" -eq 2 ]; then
   exit "$checks_rc"
 fi
 
-# 3. Review input, one combined pass (or one pass per persona), assembled file.
+# 3. Review input, one combined pass (or one pass per persona), assembled report.
 "$RCR_CLI" resolve-target --meta "$raw" > "$out/review.meta"
 "$RCR_CLI" resolve-target "$raw" "$out/review.md"
-fanout_args=(run-fanout "$out/review.md.input.md" "$out/review.comments.json"
+fanout_args=(run-fanout "$out/review.md.input.md" "$out/review.md.review.md"
   --checks "$out/review.md.checks.json" --agent pi)
 if [ "$mode" = "persona" ]; then
   fanout_args+=(--mode persona)
@@ -105,13 +105,12 @@ else
   esac
   exit "$status"
 fi
-"$RCR_CLI" assemble "$out/review.meta" "$out/review.comments.json" "$out/review.md"
-"$RCR_CLI" usage "$out/review.comments.json.usage.json" | tee "$out/usage.txt"
+"$RCR_CLI" assemble "$out/review.meta" "$out/review.md.review.md" "$out/review.md"
+"$RCR_CLI" usage "$out/review.md.review.md.usage.json" | tee "$out/usage.txt"
 
-# 4. Post: a summary comment that is edited in place on every run, plus one
-#    review carrying the comments that anchor to changed lines.
+# 4. Post one Markdown summary, updating it on subsequent runs.
 "$AGENT_CLI" review \
-  --pr "$out/pr.json" --meta "$out/review.meta" --comments "$out/review.comments.json" \
-  --report "$out/review.md" --checks "$out/review.md.checks.json" \
+  --pr "$out/pr.json" --meta "$out/review.meta" \
+  --report "$out/review.md.review.md" --checks "$out/review.md.checks.json" \
   --model "$model" --mode "$mode" --out "$out/post.json"
-jq -r '.summary_comment_url, .review_url // empty' "$out/post.json"
+jq -r '.summary_comment_url' "$out/post.json"

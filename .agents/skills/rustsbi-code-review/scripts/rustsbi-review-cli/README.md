@@ -8,9 +8,9 @@ one subcommand per pipeline stage.
 |---|---|
 | `checks` | scope → convention → build → lint → test → report |
 | `resolve-target` | build the canonical review input (`--meta` for metadata) |
-| `run-pass` | compose the pass prompt, spawn the agent, collect comments + usage |
-| `run-fanout` | combined or per-persona passes, merge + dedup, sum usage |
-| `assemble` | merge comments into the review file |
+| `run-pass` | compose the pass prompt, spawn the agent, collect Markdown and usage |
+| `run-fanout` | collect Markdown in combined or per-persona mode and sum usage |
+| `assemble` | add metadata frontmatter to the Markdown review body |
 | `archive` | snapshot a run into a timestamped subdirectory |
 | `usage` | token accounting table over `.usage.json` sidecars |
 
@@ -19,6 +19,13 @@ review; advisory findings remain available to the model. `run-pass` and
 `run-fanout` require `--checks <output>.checks.json`, validate its verdict,
 and include its results in each review prompt. For checks-only requests,
 run `checks` and return its exit code and report paths without a model pass.
+
+Both `diff` and `files` targets use the same Markdown review pipeline. Pass
+`<output>.review.md` as the destination for `run-pass` or `run-fanout`. Fan-out
+saves each pass with the suffix `.combined.md` or `.<persona>.md` appended to
+that destination. Run `assemble <output>.meta <output>.review.md <output>`
+to produce the final report. The pipeline preserves the findings without
+deduplication or a severity tally.
 
 ## Build
 
@@ -43,4 +50,6 @@ walking up from the binary), `RCR_GUIDELINES_ROOT`, `RCR_REPO`, `RCR_MODEL`,
 
 ## Scoring
 
-`rustsbi-review-cli score CASE COMMENTS.json` compares generated comments with historical anchors.
+`rustsbi-review-cli score CASE LEGACY-COMMENTS.json` is an offline tool for
+comparing legacy JSON findings with historical anchors. Adjudicate new Markdown
+reviews against the cases directly.
