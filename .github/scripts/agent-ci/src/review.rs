@@ -85,8 +85,8 @@ pub(crate) fn run(command: &str, args: &Args) -> Result<()> {
     let base = meta.get("base").context("review metadata has no base")?;
     let head = meta.get("head").context("review metadata has no head")?;
 
-    let (url, model, mode) = (required(&pr, "url")?, args.get("model"), args.get("mode"));
-    let summary = format!("## Agent review of {title}\n\nReviewed \x60{}..{}\x60 ({url}) against \x60docs/src/guidelines\x60 with \x60{model}\x60 via pi ({mode} mode). This comment is replaced on every run.\n\nDeterministic checks (convention, build, lint, test on the affected packages): **{state}**.", short(base, 12), short(head, 12));
+    let (url, mode) = (required(&pr, "url")?, args.get("mode"));
+    let summary = format!("## Agent review of {title}\n\nReviewed \x60{}..{}\x60 ({url}) against \x60docs/src/guidelines\x60 via pi ({mode} mode). This comment is replaced on every run.\n\nDeterministic checks (convention, build, lint, test on the affected packages): **{state}**.", short(base, 12), short(head, 12));
     let report = fs::read_to_string(args.get("report"))?;
     let trigger = env::var("AGENT_BOT_LOGIN").unwrap_or_else(|_| "rustsbi-agent".to_owned());
     let body = format!("{}\n\n---\nPosted by the agent review workflow. Re-run it from the Actions tab or with a comment \x60@{trigger} review\x60.\n", review_body(&report, &summary));

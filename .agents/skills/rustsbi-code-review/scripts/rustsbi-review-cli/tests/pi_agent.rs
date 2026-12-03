@@ -123,7 +123,7 @@ fn pi_pass_runs_print_mode_read_only_and_records_usage() {
     assert_eq!(usage["agent"], "pi");
     assert_eq!(usage["usage"]["input_tokens"], 130);
     assert_eq!(usage["usage"]["output_tokens"], 35);
-    assert_eq!(usage["model"]["model"], "deepseek-chat");
+    assert_eq!(usage["provider"], "deepseek");
     assert_eq!(usage["personas"].as_array().unwrap().len(), 3);
 }
 
