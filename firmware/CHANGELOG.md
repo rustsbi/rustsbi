@@ -153,6 +153,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Access supervisor RAM through volatile byte transfers under one shared transfer lock.
 - Gate `mstatus`/`vsstatus` `SDT` on `menvcfg.DTE`/`henvcfg.DTE` and `SPELP`/`MPELP` on `Zicfilp` (`FWFT` `LANDING_PAD`) support during Runtime trap redirection, avoiding false double traps and `mstatus[24:23]` (`VS`) corruption on cores without `Ssdbltrp`/`Zicfilp` such as T-Head C9xx (RVV 0.7.1).
 - Emit `\r\n` in Prototyper M-mode `println!` so serial terminals without LF-to-CRLF mapping render line breaks cleanly.
 - Align `BOOT_LOCK` and `BOOT_READY` to separate 64-byte cache lines and use a test-and-test-and-set pre-check in startup assembly to avoid false sharing and atomic contention on high-core-count SMP boots.
