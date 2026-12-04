@@ -70,7 +70,7 @@ case "$BOOT_MODE" in
 esac
 
 # Asterinas is pinned to v0.19.0. Bump both the commit and the image together,
-# then refresh the cache key in .github/workflows/asterinas.yml.
+# then refresh the cache key in `.github/workflows/Boot Asterinas.yml`.
 readonly ASTERINAS_URL="${ASTERINAS_URL:-https://github.com/asterinas/asterinas.git}"
 readonly ASTERINAS_COMMIT="${ASTERINAS_COMMIT:-6da091ce419013c8cb0a982c992de274e3e26132}"
 

@@ -1,4 +1,4 @@
-name: CI / Environment / Docker
+name: Environment / Docker
 
 on:
   workflow_dispatch:

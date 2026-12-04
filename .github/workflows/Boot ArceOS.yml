@@ -1,4 +1,4 @@
-name: Compat / Kernel / ArceOS
+name: Boot / ArceOS
 
 on:
   pull_request:
@@ -6,7 +6,7 @@ on:
     paths:
       - ".cargo/**"
       - ".github/scripts/prototyper-arceos-boot.sh"
-      - ".github/workflows/arceos.yml"
+      - ".github/workflows/Boot ArceOS.yml"
       - ".github/scripts/ci-uboot.sh"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -21,7 +21,7 @@ on:
     paths:
       - ".cargo/**"
       - ".github/scripts/prototyper-arceos-boot.sh"
-      - ".github/workflows/arceos.yml"
+      - ".github/workflows/Boot ArceOS.yml"
       - ".github/scripts/ci-uboot.sh"
       - "Cargo.lock"
       - "Cargo.toml"

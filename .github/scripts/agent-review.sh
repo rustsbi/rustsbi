@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the rustsbi-code-review skill on a checked-out pull request head and post
-# the result back to the pull request. Driven by the "CI / Agent / Review"
+# the result back to the pull request. Driven by the "Agent / Review"
 # workflow; the deterministic checks and the review passes come from the skill,
 # this script only wires them to GitHub.
 #

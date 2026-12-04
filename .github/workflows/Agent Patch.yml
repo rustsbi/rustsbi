@@ -1,4 +1,4 @@
-name: CI / Agent / Patch
+name: Agent / Patch
 
 # Draft a patch for an issue and open it as a draft pull request: pi (DeepSeek)
 # edits a checkout of main following docs/src/guidelines, the deterministic

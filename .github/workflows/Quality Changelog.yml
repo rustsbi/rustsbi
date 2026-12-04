@@ -1,4 +1,4 @@
-name: CI / Contribution / Changelog
+name: Quality / Changelog
 
 on:
   push:

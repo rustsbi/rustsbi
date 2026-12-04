@@ -252,7 +252,7 @@ pub fn check(request_path: &Path, output: &Path) -> Result<u8> {
                     .success())
         {
             errors.push(format!(
-                "{changelog} must be included and present in the index (Changelog.yml)"
+                "{changelog} must be included and present in the index (Quality Changelog.yml)"
             ));
         }
     }

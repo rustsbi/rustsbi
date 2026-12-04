@@ -1,4 +1,4 @@
-name: CI / Firmware
+name: Firmware
 
 on:
   pull_request:
@@ -49,7 +49,7 @@ jobs:
   docker:
     needs: [changes, mbench]
     if: needs.changes.outputs.firmware == 'true'
-    uses: ./.github/workflows/docker.yml
+    uses: "./.github/workflows/Environment Docker.yml"
     with:
       mbench_sha: ${{ needs.mbench.outputs.sha }}
 

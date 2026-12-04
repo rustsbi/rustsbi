@@ -1,4 +1,4 @@
-name: Compat / Linux / openRuyi
+name: Boot / openRuyi
 
 on:
   pull_request:
@@ -7,7 +7,7 @@ on:
       - ".cargo/**"
       - ".github/scripts/prototyper-openruyi-boot.sh"
       - ".github/scripts/prototyper-openruyi-server-workstation-boot.sh"
-      - ".github/workflows/openruyi.yml"
+      - ".github/workflows/Boot openRuyi.yml"
       - ".github/scripts/ci-uboot.sh"
       - ".github/scripts/ci-edk2.sh"
       - "Cargo.lock"
@@ -24,7 +24,7 @@ on:
       - ".cargo/**"
       - ".github/scripts/prototyper-openruyi-boot.sh"
       - ".github/scripts/prototyper-openruyi-server-workstation-boot.sh"
-      - ".github/workflows/openruyi.yml"
+      - ".github/workflows/Boot openRuyi.yml"
       - ".github/scripts/ci-uboot.sh"
       - ".github/scripts/ci-edk2.sh"
       - "Cargo.lock"

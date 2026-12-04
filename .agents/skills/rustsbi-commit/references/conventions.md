@@ -30,14 +30,14 @@ The separate 100-character limit applies to every full line, including the
 prefix and DCO trailers. A short subject can still produce an overlong header.
 Do not wrap an identity trailer into invalid syntax to fit the width.
 
-The selected checkout's `.github/workflows/DCO.yml` is authoritative for its
+The selected checkout's `.github/workflows/Quality DCO.yml` is authoritative for its
 CI check. At the implementation baseline `7fef2fe`, it parses final trailers
 with `git interpret-trailers --parse` and accepts a sign-off matching author
 **or** committer (case-insensitive). This checker uses the same criterion for
 an ordinary prospective commit and reads effective identities through Git.
 It does not infer legal DCO certification from the presence of a string.
 
-`.github/workflows/Changelog.yml` requires a changed, retained CHANGELOG when
+`.github/workflows/Quality Changelog.yml` requires a changed, retained CHANGELOG when
 the diff touches `library/{sbi-rt,sbi-spec,sbi-testing,rustsbi,macros}/`.
 Review the content as well: stage the module's relevant entry, not a fabricated
 or unrelated changelog edit. CI/skill-only changes do not need a library entry.

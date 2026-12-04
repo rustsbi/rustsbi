@@ -4,7 +4,7 @@ use crate::{Options, Plan, Result, Step, read_toml};
 use std::{collections::BTreeSet, path::Path, process::Command};
 
 const LIBRARY: &str = ".github/workflows/Library.yml";
-const PROTOTYPER: &str = ".github/workflows/prototyper.yml";
+const PROTOTYPER: &str = ".github/workflows/Firmware.yml";
 const RV64: &str = "riscv64imac-unknown-none-elf";
 const RV32: &str = "riscv32imac-unknown-none-elf";
 const FIRMWARE: &str = "riscv64gc-unknown-none-elf";
@@ -158,30 +158,10 @@ impl Builder {
                 ],
                 LIBRARY,
             );
-            for feature in ["", "log"] {
-                let mut args = vec![
-                    "build",
-                    "--locked",
-                    "-p",
-                    "sbi-testing",
-                    "--target",
-                    target,
-                    "--verbose",
-                ];
-                if !feature.is_empty() {
-                    args.extend(["--features", feature]);
-                }
-                let label = if feature.is_empty() {
-                    "default"
-                } else {
-                    feature
-                };
-                self.cargo(&format!("sbi-testing-{target}-{label}"), &args, LIBRARY);
-            }
         }
         self.cargo(
-            "test-rustsbi",
-            &["test", "--locked", "-p", "rustsbi", "--verbose"],
+            "test-libraries",
+            &["test", "--locked", "--verbose"],
             LIBRARY,
         );
         self.cargo(
@@ -197,13 +177,6 @@ impl Builder {
             ],
             LIBRARY,
         );
-        for package in ["riscv-aia", "sbi-spec", "rpmi", "penglai", "sbi-rt"] {
-            self.cargo(
-                &format!("test-{package}"),
-                &["test", "--locked", "-p", package, "--verbose"],
-                LIBRARY,
-            );
-        }
     }
 
     fn prototyper(&mut self) {
