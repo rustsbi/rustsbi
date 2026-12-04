@@ -71,6 +71,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Store Prototyper per-hart feature records in atomic fields instead of a spin mutex to eliminate cross-hart lock contention during SBI IPI and RFENCE target checks.
 - Use XLEN-sized sentinel values in trap register tests.
 - Keep per-hart Sstc detection in Runtime's timer service.
 - Save integer return context and original trap metadata before Rust dispatch.
@@ -153,6 +154,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Replace Prototyper's mutex-backed per-hart RFENCE queue with a lock-free atomic bitmap inbox and per-source published request to prevent spin-lock starvation and multi-core lockups when more than 16 harts broadcast remote fences concurrently.
 - Gate `mstatus`/`vsstatus` `SDT` on `menvcfg.DTE`/`henvcfg.DTE` and `SPELP`/`MPELP` on `Zicfilp` (`FWFT` `LANDING_PAD`) support during Runtime trap redirection, avoiding false double traps and `mstatus[24:23]` (`VS`) corruption on cores without `Ssdbltrp`/`Zicfilp` such as T-Head C9xx (RVV 0.7.1).
 - Emit `\r\n` in Prototyper M-mode `println!` so serial terminals without LF-to-CRLF mapping render line breaks cleanly.
 - Align `BOOT_LOCK` and `BOOT_READY` to separate 64-byte cache lines and use a test-and-test-and-set pre-check in startup assembly to avoid false sharing and atomic contention on high-core-count SMP boots.

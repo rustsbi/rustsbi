@@ -57,9 +57,26 @@ pub(super) fn validate_hart_mask(hart_mask: HartMask) -> Result<(), SbiRet> {
 /// Availability is checked as each hart is visited
 /// and can change concurrently with hart lifecycle calls.
 pub(super) fn active_target_harts(hart_mask: HartMask) -> impl Iterator<Item = HartId> {
-    HartId::all().filter(move |hart| {
-        hart_mask.has_bit(hart.as_usize())
-            && hart_privilege_checked(*hart)
-            && hart::can_receive_ipi(*hart)
-    })
+    HartId::all().filter(move |hart| is_active_target(hart_mask, *hart))
+}
+
+/// Iterates over enabled, IPI-capable target harts matching `hart_mask`,
+/// starting immediately after `origin` and wrapping around so `origin` is
+/// visited last.
+pub(super) fn active_target_harts_after(
+    hart_mask: HartMask,
+    origin: HartId,
+) -> impl Iterator<Item = HartId> {
+    let split = origin.index() + 1;
+    HartId::all()
+        .skip(split)
+        .chain(HartId::all().take(split))
+        .filter(move |hart| is_active_target(hart_mask, *hart))
+}
+
+#[inline]
+fn is_active_target(hart_mask: HartMask, hart: HartId) -> bool {
+    hart_mask.has_bit(hart.as_usize())
+        && hart_privilege_checked(hart)
+        && hart::can_receive_ipi(hart)
 }

@@ -1,64 +1,106 @@
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use riscv_csr_spec::standard::isa::values::status::Privilege;
 use runtime::{
     Error, FdtNode, Result, boot,
     hart::{self, HartId, PerHart, Xlen},
     timer,
 };
-use spin::{Mutex, Once};
+use spin::Once;
 
 use super::pmu;
+
+const fn encode_privileged_version(version: PrivilegedVersion) -> u8 {
+    match version {
+        PrivilegedVersion::Unknown => 0,
+        PrivilegedVersion::Version1_10 => 1,
+        PrivilegedVersion::Version1_11 => 2,
+        PrivilegedVersion::Version1_12 => 3,
+    }
+}
+
+const fn decode_privileged_version(bits: u8) -> PrivilegedVersion {
+    match bits {
+        1 => PrivilegedVersion::Version1_10,
+        2 => PrivilegedVersion::Version1_11,
+        3 => PrivilegedVersion::Version1_12,
+        _ => PrivilegedVersion::Unknown,
+    }
+}
+
+const fn encode_supervisor_xlen(xlen: Option<Xlen>) -> u8 {
+    match xlen {
+        None => 0,
+        Some(Xlen::X32) => 1,
+        Some(Xlen::X64) => 2,
+    }
+}
+
+const fn decode_supervisor_xlen(bits: u8) -> Option<Xlen> {
+    match bits {
+        1 => Some(Xlen::X32),
+        2 => Some(Xlen::X64),
+        _ => None,
+    }
+}
 
 /// SBI-related features and privilege state for one hart.
 #[derive(Default)]
 struct HartFeatures {
-    extensions: IsaExtensions,
-    hypervisor: bool,
-    privileged_version: PrivilegedVersion,
-    supervisor_xlen: Option<Xlen>,
-    privilege_checked: bool,
+    extensions: AtomicU8,
+    hypervisor: AtomicBool,
+    privileged_version: AtomicU8,
+    supervisor_xlen: AtomicU8,
+    privilege_checked: AtomicBool,
 }
 
 /// Per-hart feature records, published before platform discovery.
-static FEATURES: Once<PerHart<Mutex<HartFeatures>>> = Once::new();
+static FEATURES: Once<PerHart<HartFeatures>> = Once::new();
 
 /// Creates one feature record per enabled hart on the boot hart.
 ///
 /// The caller must run this after Runtime publishes the hart topology
 /// and before platform discovery seeds secondary harts' features.
 pub(crate) fn init() -> Result<()> {
-    FEATURES.try_call_once(|| PerHart::new(|_| Mutex::new(HartFeatures::default())))?;
+    FEATURES.try_call_once(|| PerHart::new(|_| HartFeatures::default()))?;
     Ok(())
 }
 
-fn features(hart: HartId) -> &'static Mutex<HartFeatures> {
+#[inline]
+fn features(hart: HartId) -> &'static HartFeatures {
     FEATURES
         .get()
         .expect("BUG: hart feature state used before initialization")
         .get(hart)
 }
 
+#[inline]
 pub(super) fn has_hypervisor(hart: HartId) -> bool {
-    features(hart).lock().hypervisor
+    features(hart).hypervisor.load(Ordering::Acquire)
 }
 
+#[inline]
 pub(crate) fn privileged_version(hart: HartId) -> PrivilegedVersion {
-    features(hart).lock().privileged_version
+    decode_privileged_version(features(hart).privileged_version.load(Ordering::Acquire))
 }
 
+#[inline]
 pub(crate) fn supervisor_xlen(hart: HartId) -> Option<Xlen> {
-    features(hart).lock().supervisor_xlen
+    decode_supervisor_xlen(features(hart).supervisor_xlen.load(Ordering::Acquire))
 }
 
+#[inline]
 pub(super) fn instruction_alignment(hart: HartId) -> usize {
-    if cfg!(target_feature = "c") || features(hart).lock().extensions.compressed {
+    let extensions = IsaExtensions::from_bits(features(hart).extensions.load(Ordering::Acquire));
+    if cfg!(target_feature = "c") || extensions.compressed {
         2
     } else {
         4
     }
 }
 
+#[inline]
 pub(crate) fn hart_privilege_checked(hart: HartId) -> bool {
-    features(hart).lock().privilege_checked
+    features(hart).privilege_checked.load(Ordering::Acquire)
 }
 
 pub(crate) fn enabled_harts() -> impl Iterator<Item = HartId> {
@@ -81,6 +123,59 @@ struct IsaExtensions {
 }
 
 impl IsaExtensions {
+    const COMPRESSED: u8 = 1 << 0;
+    const SMAIA: u8 = 1 << 1;
+    const ZKR: u8 = 1 << 2;
+    const SVADE: u8 = 1 << 3;
+    const SVADU: u8 = 1 << 4;
+    const SVPBMT: u8 = 1 << 5;
+    const ZICBOM: u8 = 1 << 6;
+    const ZICBOZ: u8 = 1 << 7;
+
+    const fn to_bits(self) -> u8 {
+        let mut bits = 0;
+        if self.compressed {
+            bits |= Self::COMPRESSED;
+        }
+        if self.smaia {
+            bits |= Self::SMAIA;
+        }
+        if self.zkr {
+            bits |= Self::ZKR;
+        }
+        if self.envcfg.svade {
+            bits |= Self::SVADE;
+        }
+        if self.envcfg.svadu {
+            bits |= Self::SVADU;
+        }
+        if self.envcfg.svpbmt {
+            bits |= Self::SVPBMT;
+        }
+        if self.envcfg.zicbom {
+            bits |= Self::ZICBOM;
+        }
+        if self.envcfg.zicboz {
+            bits |= Self::ZICBOZ;
+        }
+        bits
+    }
+
+    const fn from_bits(bits: u8) -> Self {
+        Self {
+            envcfg: boot::SupervisorEnvConfig {
+                zicbom: bits & Self::ZICBOM != 0,
+                zicboz: bits & Self::ZICBOZ != 0,
+                svpbmt: bits & Self::SVPBMT != 0,
+                svade: bits & Self::SVADE != 0,
+                svadu: bits & Self::SVADU != 0,
+            },
+            compressed: bits & Self::COMPRESSED != 0,
+            smaia: bits & Self::SMAIA != 0,
+            zkr: bits & Self::ZKR != 0,
+        }
+    }
+
     fn insert(&mut self, name: &str) {
         match name {
             "c" | "zca" => self.compressed = true,
@@ -137,7 +232,9 @@ pub(crate) fn install_extensions(hart: HartId, cpu: FdtNode<'_, '_>) {
             extensions.insert_legacy(component);
         }
     }
-    features(hart).lock().extensions = extensions;
+    features(hart)
+        .extensions
+        .store(extensions.to_bits(), Ordering::Release);
 }
 
 /// Publishes hardware features and initializes PMU state for the calling hart.
@@ -153,12 +250,14 @@ pub(crate) unsafe fn detect_hart_features(hart: HartId) -> Result<()> {
     let xlen = hart::supervisor_xlen();
     // SAFETY: Startup owns local counter state and supplies trap recovery.
     unsafe { pmu::init_current(hart)? };
-    {
-        let mut record = features(hart).lock();
-        record.hypervisor = has_h;
-        record.privileged_version = version;
-        record.supervisor_xlen = xlen;
-    }
+    let record = features(hart);
+    record.hypervisor.store(has_h, Ordering::Release);
+    record
+        .privileged_version
+        .store(encode_privileged_version(version), Ordering::Release);
+    record
+        .supervisor_xlen
+        .store(encode_supervisor_xlen(xlen), Ordering::Release);
     Ok(())
 }
 
@@ -170,7 +269,9 @@ pub fn check_next_stage_privilege(hart: HartId, next_mode: Privilege) -> Result<
         if !hart::supports_privilege(next_mode) {
             return Err(Error::NotSupported);
         }
-        features(hart).lock().privilege_checked = true;
+        features(hart)
+            .privilege_checked
+            .store(true, Ordering::Release);
     }
     Ok(())
 }
@@ -186,7 +287,7 @@ pub fn check_next_stage_privilege(hart: HartId, next_mode: Privilege) -> Result<
 /// 3. Keep lower-mode address spaces inactive. On a T-Head hart where MAEE will
 ///    be cleared, confirm that the implementation supports that use of `mxstatus`.
 pub(crate) unsafe fn configure_hart_environment(hart: HartId) -> Result<()> {
-    let extensions = features(hart).lock().extensions;
+    let extensions = IsaExtensions::from_bits(features(hart).extensions.load(Ordering::Acquire));
     // Standard Sv32 and Svpbmt page tables must not use T-Head MAEE.
     if cfg!(target_pointer_width = "32") || extensions.envcfg.svpbmt {
         // SAFETY: The caller owns the address-space transition and establishes
@@ -212,6 +313,7 @@ pub(crate) unsafe fn configure_hart_environment(hart: HartId) -> Result<()> {
     Ok(())
 }
 
+#[inline]
 pub(super) fn supervisor_envcfg(hart: HartId) -> boot::SupervisorEnvConfig {
-    features(hart).lock().extensions.envcfg
+    IsaExtensions::from_bits(features(hart).extensions.load(Ordering::Acquire)).envcfg
 }
