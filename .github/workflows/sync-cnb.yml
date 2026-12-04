@@ -1,0 +1,44 @@
+name: Sync main to CNB
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-main-to-cnb
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'rustsbi/rustsbi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the current main branch
+        uses: actions/checkout@v7
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push main to CNB
+        shell: bash
+        env:
+          CNB_SYNC_TOKEN: ${{ secrets.CNB_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CNB_SYNC_TOKEN" ]]; then
+            echo '::error::Set the CNB_SYNC_TOKEN repository secret to a CNB access token with code write permission.'
+            exit 1
+          fi
+
+          auth=$(printf 'cnb:%s' "$CNB_SYNC_TOKEN" | base64 -w 0)
+          printf '::add-mask::%s\n' "$auth"
+          CNB_AUTH_HEADER="Authorization: Basic $auth" \
+            git --config-env=http.https://cnb.cool/.extraHeader=CNB_AUTH_HEADER push \
+            https://cnb.cool/rustsbi/rustsbi.git HEAD:refs/heads/main
+          printf 'CNB main is at %s\n' "$(git rev-parse HEAD)"
