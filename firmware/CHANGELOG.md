@@ -73,6 +73,7 @@ All notable changes to this project will be documented in this file. See [conven
 ### Modified
 - Dispatch non-virtualized supervisor ecalls directly and reuse the saved supervisor XLEN.
 - Combine `mscratch` and `mstatus` reads and clears on Runtime trap entry.
+- Enter the supervisor resume address directly from non-retentive suspend, removing the resume check from ordinary SBI ecalls.
 - Use XLEN-sized sentinel values in trap register tests.
 - Keep per-hart Sstc detection in Runtime's timer service.
 - Save integer return context and original trap metadata before Rust dispatch.

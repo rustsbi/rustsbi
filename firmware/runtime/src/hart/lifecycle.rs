@@ -24,7 +24,6 @@ const STATE_STARTING: u8 = u8::MAX;
 struct HartStateCell {
     state: AtomicU8,
     stage: UnsafeCell<Option<NextStage>>,
-    transfer: UnsafeCell<Option<ControlTransfer>>,
 }
 
 impl HartStateCell {
@@ -32,7 +31,6 @@ impl HartStateCell {
         Self {
             state: AtomicU8::new(STATE_STOPPED),
             stage: UnsafeCell::new(None),
-            transfer: UnsafeCell::new(None),
         }
     }
 }
@@ -76,12 +74,6 @@ pub enum StartOutcome {
     Accepted,
     /// The hart was not stopped and could not be reserved.
     AlreadyRunning,
-}
-
-/// A machine control transfer staged by a successful non-retentive resume.
-pub(crate) enum ControlTransfer {
-    /// A lower-privilege stage entered from the ecall return path.
-    NonRetentiveResume(NextStage),
 }
 
 /// Stages the initial boot handoff for the current hart.
@@ -281,7 +273,6 @@ pub fn begin_nonretentive_resume(resume_addr: usize, opaque: usize) -> Result<Re
     Ok(ResumeTicket {
         cell,
         stage: NextStage::supervisor(resume_addr, opaque),
-        committed: false,
         _local: core::marker::PhantomData,
     })
 }
@@ -290,39 +281,42 @@ pub fn begin_nonretentive_resume(resume_addr: usize, opaque: usize) -> Result<Re
 pub struct ResumeTicket {
     cell: &'static HartStateCell,
     stage: NextStage,
-    committed: bool,
     // A reservation must be completed or dropped on the hart that created it.
     _local: core::marker::PhantomData<*mut ()>,
 }
 
 impl ResumeTicket {
-    /// Publishes the resume entry for this hart's return from the suspend ecall.
-    pub fn commit(mut self) {
-        // SAFETY:
-        // 1. The ticket owns the cell while it is resume-pending.
-        // 2. The same hart's ecall return path consumes the marker.
-        unsafe {
-            *self.cell.transfer.get() = Some(ControlTransfer::NonRetentiveResume(self.stage));
-        }
-        self.cell.state.store(STATE_STARTED, Ordering::Release);
-        self.committed = true;
+    /// Completes the reservation and enters the S-mode resume address.
+    ///
+    /// The firmware policy validates the resume address before reserving it.
+    /// Like stopping a hart, this consumes the current call chain without
+    /// running its destructors. Release firmware locks before resuming.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the current hart is outside the Runtime trap context.
+    pub fn resume(self) -> ! {
+        irq::with_local_disabled(move |_| {
+            assert!(
+                crate::recovery::is_ready(),
+                "non-retentive resume requires Runtime trap state"
+            );
+            let stage = self.stage;
+            self.cell.state.store(STATE_STARTED, Ordering::Release);
+            // The reservation is complete. Suppress its rollback on drop.
+            core::mem::forget(self);
+            // SAFETY: The hart-local ticket comes from the initialized
+            // lifecycle. Recovery checks the live trap state, and this
+            // scope keeps MIE clear until the handoff.
+            unsafe { crate::boot::resume_supervisor(stage) }
+        })
     }
 }
 
 impl Drop for ResumeTicket {
     fn drop(&mut self) {
-        if !self.committed {
-            self.cell.state.store(STATE_SUSPENDED, Ordering::Release);
-        }
+        self.cell.state.store(STATE_SUSPENDED, Ordering::Release);
     }
-}
-
-/// Takes the one-shot machine control transfer marker for the dispatch hart.
-pub(crate) fn take_control_transfer(hart: HartId) -> Option<ControlTransfer> {
-    assert_eq!(hart, current_hart());
-    // SAFETY: The identity belongs to the calling hart, which consumes only
-    // its own marker in the M-mode ecall return path.
-    unsafe { (*cell(hart).transfer.get()).take() }
 }
 
 #[inline]

@@ -94,8 +94,7 @@ impl SbiHsm {
         };
 
         crate::sbi::pmu::reset_current();
-        ticket.commit();
-        SbiRet::success(0)
+        ticket.resume()
     }
 }
 

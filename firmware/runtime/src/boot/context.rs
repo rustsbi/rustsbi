@@ -395,7 +395,7 @@ pub(crate) unsafe fn prepare_supervisor() {
     }
 }
 
-/// Programs the initial boot handoff in the current hart's CSRs.
+/// Programs a boot or non-retentive resume handoff in the current hart's CSRs.
 ///
 /// Trap handoffs update the saved frame restored by trap entry instead.
 ///
@@ -418,6 +418,7 @@ pub(super) unsafe fn stage_next_mode(start_addr: usize, next_mode: Privilege) {
         unsafe {
             let mut high = high.into_write();
             high.set(Mstatush::MPV, false);
+            high.set(Mstatush::MPELP, false);
             Mstatush::write(high);
         }
     }
@@ -426,7 +427,10 @@ pub(super) unsafe fn stage_next_mode(start_addr: usize, next_mode: Privilege) {
         let mut status = Mstatus::read().into_write();
         set_return_mode(&mut status, next_mode);
         #[cfg(target_pointer_width = "64")]
-        status.set(Mstatus::MPV, false);
+        {
+            status.set(Mstatus::MPV, false);
+            status.set(Mstatus::MPELP, false);
+        }
         Mstatus::write(status);
         Mepc::write(Address::from_bits(start_addr));
     }

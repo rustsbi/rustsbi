@@ -28,7 +28,6 @@ pub(super) fn sbi_ecall(frame: &mut TrapFrame, xlen: Xlen) {
     } else {
         args
     };
-    let hart = hart::current_hart();
     // SAFETY: The firmware's `sbi_policy` symbol has the declared ABI and
     // handles ecalls only after its policy state has been initialized.
     let ret = unsafe { __rustsbi_runtime_handle_ecall(regs.a7, regs.a6, args) };
@@ -37,11 +36,6 @@ pub(super) fn sbi_ecall(frame: &mut TrapFrame, xlen: Xlen) {
         Xlen::X64 => (ret.error, ret.value),
     };
     frame.advance_pc(4, xlen);
-
-    if let Some(hart::ControlTransfer::NonRetentiveResume(next)) = hart::take_control_transfer(hart)
-    {
-        enter_next_stage(frame, next);
-    }
 }
 
 /// Converts an RV32 SBI call's arguments to the RV64 policy's register widths.
