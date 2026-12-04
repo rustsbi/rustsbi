@@ -1,6 +1,5 @@
 # Console substrings that mark a failed QEMU boot even when QEMU exits
-# successfully. Read by `xtask/src/prototyper/qemu.rs` and
-# `.github/scripts/prototyper-miralis-boot.sh`.
+# successfully. Read by `xtask/src/prototyper/qemu.rs`.
 panicked
 FAILED
 SystemFailure

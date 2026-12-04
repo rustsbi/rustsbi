@@ -149,6 +149,7 @@ All notable changes to this project will be documented in this file. See [conven
 - fix(prototyper): validate DBCN console shared memory range
 
 ### Removed
+- Remove downstream system boot CI jobs except for openRuyi, Asterinas, and ArceOS.
 - Remove Prototyper's fast-trap integration and unavailable NACL/SSE adapters.
 
 

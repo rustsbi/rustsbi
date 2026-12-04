@@ -17,7 +17,6 @@ jobs:
       pull-requests: read
     outputs:
       firmware: ${{ github.event_name == 'pull_request' || steps.paths.outputs.firmware == 'true' }}
-      miralis: ${{ (github.base_ref || github.ref_name) == 'main' && steps.paths.outputs.miralis == 'true' }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'push'
@@ -31,23 +30,11 @@ jobs:
               - '**'
               - '!**/*.md'
               - '!LICENSE'
-            miralis:
-              - '.cargo/**'
-              - '.github/scripts/prototyper-miralis-boot.sh'
-              - '.github/workflows/{miralis,prototyper}.yml'
-              - '.gitmodules'
-              - 'Cargo.lock'
-              - 'Cargo.toml'
-              - 'rust-toolchain.toml'
-              - 'xtask/**'
-              - 'library/**'
-              - 'firmware/{prototyper,runtime}/**'
-              - 'firmware/mbench'
 
   mbench:
     name: Resolve mbench/main
     needs: changes
-    if: needs.changes.outputs.firmware == 'true' || needs.changes.outputs.miralis == 'true'
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.checkout.outputs.commit }}
@@ -63,13 +50,6 @@ jobs:
     needs: [changes, mbench]
     if: needs.changes.outputs.firmware == 'true'
     uses: ./.github/workflows/docker.yml
-    with:
-      mbench_sha: ${{ needs.mbench.outputs.sha }}
-
-  miralis:
-    needs: [changes, mbench]
-    if: needs.changes.outputs.miralis == 'true'
-    uses: ./.github/workflows/miralis.yml
     with:
       mbench_sha: ${{ needs.mbench.outputs.sha }}
 
