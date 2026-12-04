@@ -1,6 +1,6 @@
 //! Optional hardware wakeup for harts that have not entered firmware.
 
-use crate::{Error, Result, ipi};
+use crate::{Error, Result, instruction::{O, W, fence}, ipi};
 use alloc::boxed::Box;
 use spin::Once;
 
@@ -29,10 +29,13 @@ pub fn wakeup_installed() -> bool {
 }
 
 pub(super) fn wake(hart: HartId) -> Result<()> {
-    if let Some(device) = WAKEUP.get()
-        && device.wake(hart)?
-    {
-        return Ok(());
+    if let Some(device) = WAKEUP.get() {
+        // The woken hart reads the lifecycle state first, so the caller's
+        // reservation must reach memory before the wake request leaves.
+        fence(W, O);
+        if device.wake(hart)? {
+            return Ok(());
+        }
     }
     ipi::get().ok_or(Error::IoError)?.send_hardware_ipi(hart)
 }
