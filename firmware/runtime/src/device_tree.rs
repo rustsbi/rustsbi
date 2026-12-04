@@ -13,6 +13,7 @@ use fdt::{Fdt, node::FdtNode};
 
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 mod firmware;
+mod handoff;
 mod patch;
 mod sunxi_rtc_v203;
 
@@ -44,13 +45,14 @@ impl DeviceTreeHandoff {
     ///
     /// # Safety
     ///
-    /// The entry address must point to a readable FDT. The loader must provide
-    /// exclusive writable storage covering its initial `totalsize` plus 1024
-    /// bytes, live until the next stage finishes using it. This method checks
-    /// address arithmetic; it cannot establish the allocation's actual capacity.
+    /// Call only before `prepare_traps()` installs trap state. The entry
+    /// address must point to a readable FDT. The loader must provide exclusive
+    /// writable storage covering its initial `totalsize` plus 1024 bytes, live
+    /// until the next stage finishes using it. This method checks address
+    /// arithmetic; it cannot establish the allocation's actual capacity.
     pub unsafe fn incoming_destination(&self) -> Result<PhysAddrRange> {
         // SAFETY: the caller guarantees the incoming FDT's readable span.
-        let size = unsafe { fdt_source(self.address)? }.len();
+        let size = unsafe { handoff::fdt_source(self.address)? }.len();
         let capacity = size
             .checked_add(RUSTSBI_FDT_PADDING)
             .ok_or(Error::Overflow)?;
@@ -60,11 +62,13 @@ impl DeviceTreeHandoff {
 
 /// The platform description supplied by the previous stage.
 ///
-/// Construction validates the complete FDT at the firmware-entry trust seam.
-/// The value is not clonable, so only its owner can create temporary tree
-/// views or derive physical-memory access from it.
+/// Construction validates the complete FDT at the firmware-entry trust seam
+/// and copies it into owned storage, so later views never read the entry
+/// memory. The value is not clonable, so only its owner can create temporary
+/// tree views or derive physical-memory access from it.
 pub struct PlatformDescription {
     source: PhysAddrRange,
+    owned_source: Vec<u8>,
     parser_copy: Option<Vec<u8>>,
     destination: PhysAddrRange,
     memory_registry: Option<MemoryRegistry>,
@@ -342,14 +346,16 @@ impl<'tree> PlatformView<'tree> {
 impl PlatformDescription {
     /// Builds a description from an entry-point FDT address.
     ///
-    /// Trees with NOP tokens require an initialized heap for the parser copy.
+    /// Requires an initialized heap: the validated source is copied into owned
+    /// storage with room for the next-stage edits, and trees with NOP tokens
+    /// also need a parser copy.
     ///
     /// # Safety
     ///
-    /// `address` must point to a readable FDT, unchanged until this description
-    /// is consumed. `destination` must have exclusive writable backing storage
-    /// that remains live until the next stage finishes using it. Source and
-    /// destination may overlap; all source views end before any write occurs.
+    /// `address` must point to a readable FDT, unchanged until this call
+    /// returns. `destination` must have exclusive writable backing storage that
+    /// remains live until the next stage finishes using it. It may overlap the
+    /// source, which is no longer read once the copy is complete.
     /// The destination must not overlap any other live allocation or object.
     /// For firmware use, the RAM, reservation and device ranges must match the
     /// actual hardware from which access will be granted.
@@ -360,13 +366,22 @@ impl PlatformDescription {
         u32::try_from(destination.size()).map_err(|_| Error::Overflow)?;
         // SAFETY: the caller of this function provides the pointer validity
         // and lifetime guarantees documented above.
-        let source = unsafe { fdt_source(address)? };
-        let parser_copy = patch::parser_copy_if_needed(source)?;
-        let fdt =
-            Fdt::new(parser_copy.as_deref().unwrap_or(source)).map_err(|_| Error::InvalidArgs)?;
+        let source = unsafe { handoff::fdt_source(address)? };
+        // The next-stage edits grow the buffer, and the firmware heap cannot
+        // grow an allocation in place, so reserve the loader's padding now.
+        let capacity = source
+            .len()
+            .checked_add(RUSTSBI_FDT_PADDING)
+            .ok_or(Error::Overflow)?;
+        let mut owned_source = Vec::with_capacity(capacity);
+        owned_source.extend_from_slice(source);
+        let parser_copy = patch::parser_copy_if_needed(&owned_source)?;
+        let fdt = Fdt::new(parser_copy.as_deref().unwrap_or(&owned_source))
+            .map_err(|_| Error::InvalidArgs)?;
         fdt.find_node("/").ok_or(Error::InvalidArgs)?;
         Ok(Self {
-            source: PhysAddrRange::from_start_len(address, source.len())?,
+            source: PhysAddrRange::from_start_len(address, owned_source.len())?,
+            owned_source,
             parser_copy,
             destination,
             memory_registry: None,
@@ -409,18 +424,11 @@ impl PlatformDescription {
     }
 
     fn source(&self) -> &[u8] {
-        // SAFETY: from_raw validated this exact span. The caller keeps it
-        // readable and immutable until this description is consumed.
-        unsafe {
-            core::slice::from_raw_parts(
-                self.source.start().as_usize() as *const u8,
-                self.source.size(),
-            )
-        }
+        &self.owned_source
     }
 
     fn parser_source(&self) -> &[u8] {
-        self.parser_copy.as_deref().unwrap_or_else(|| self.source())
+        self.parser_copy.as_deref().unwrap_or(self.source())
     }
 
     /// Inspects the device tree through a temporary root-node view.
@@ -455,11 +463,12 @@ impl PlatformDescription {
 
     /// Writes the device tree passed to the next stage.
     ///
-    /// Adds the firmware reservation and hides selected nodes, then copies the
-    /// result into the destination supplied at construction. Even without edits,
-    /// a distinct destination receives the source tree. `totalsize` includes the
-    /// destination capacity and unused space is zeroed. Insufficient capacity
-    /// returns an error before any destination bytes are written.
+    /// Adds the firmware reservation and hides selected nodes in the owned
+    /// copy, then copies the result into the destination supplied at
+    /// construction. Even without edits, a distinct destination receives the
+    /// source tree. `totalsize` includes the destination capacity and unused
+    /// space is zeroed. Insufficient capacity returns an error before any
+    /// destination bytes are written.
     fn write_handoff_tree(
         self,
         firmware_reservation: Option<PhysAddrRange>,
@@ -476,7 +485,7 @@ impl PlatformDescription {
             })
             .transpose()?;
         let mut rewritten =
-            patch::prepare_next_stage(self.source(), reservation, hidden_node_paths)?;
+            patch::prepare_next_stage(self.owned_source, reservation, hidden_node_paths)?;
         if rewritten.len() > capacity {
             return Err(Error::NotEnoughResources);
         }
@@ -484,19 +493,8 @@ impl PlatformDescription {
         patch::set_total_size(&mut rewritten, capacity)?;
         // SAFETY: construction guarantees exclusive writable storage covering
         // `capacity` bytes. All tree views have ended, and consuming `self`
-        // prevents further inspection. The checked output is a separate buffer.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                rewritten.as_ptr(),
-                destination.as_usize() as *mut u8,
-                rewritten.len(),
-            );
-            core::ptr::write_bytes(
-                (destination.as_usize() as *mut u8).add(rewritten.len()),
-                0,
-                capacity - rewritten.len(),
-            );
-        }
+        // prevents further inspection. The checked output fits the capacity.
+        unsafe { handoff::write_dtb(destination, &rewritten, capacity) };
         Ok(destination)
     }
 
@@ -617,25 +615,6 @@ fn validate_destination(
     Ok(())
 }
 
-/// Returns the complete FDT byte range described by an entry-point address.
-///
-/// # Safety
-///
-/// The caller must ensure that `address` is non-null and that the fixed FDT
-/// header plus the memory declared by its `totalsize` field are readable and
-/// unchanged for the returned slice's lifetime.
-unsafe fn fdt_source<'a>(address: PhysAddr) -> Result<&'a [u8]> {
-    if address.as_usize() == 0 {
-        return Err(Error::InvalidArgs);
-    }
-    // SAFETY: the caller guarantees that the address points to a readable FDT
-    // header and complete declared span.
-    let fdt = unsafe { Fdt::from_ptr(address.as_usize() as *const u8) }
-        .map_err(|_| Error::InvalidArgs)?;
-    // SAFETY: the same caller guarantee covers the complete declared span.
-    Ok(unsafe { core::slice::from_raw_parts(address.as_usize() as *const u8, fdt.total_size()) })
-}
-
 /// Returns whether a Platform Description node is available for use.
 pub fn node_is_enabled(node: FdtNode<'_, '_>) -> bool {
     status_is_enabled(node.property("status").map(|status| status.value))
@@ -730,6 +709,30 @@ mod tests {
         let destination = PhysAddrRange::from_start_len(address, source.len()).unwrap();
         unsafe { PlatformDescription::from_raw(address, destination) }
             .expect("a 4-byte-aligned FDT is valid");
+    }
+
+    #[test]
+    fn description_reads_only_its_owned_source() {
+        let mut source_storage = [0u64; 9];
+        minimal_fdt(&mut source_storage, 0);
+        let original = source_storage;
+        let source_address = PhysAddr::new(source_storage.as_mut_ptr() as usize);
+        let mut target_storage = [0u64; 9];
+        let destination = test_destination(&mut target_storage, 0, 72);
+
+        // SAFETY: the source and the destination are separate live 72-byte
+        // allocations, accessed only through the description.
+        let description =
+            unsafe { PlatformDescription::from_raw(source_address, destination).unwrap() };
+        // The entry storage is released once construction has copied it.
+        source_storage.fill(0xff);
+
+        assert_eq!(
+            description.storage_range(),
+            PhysAddrRange::from_start_len(source_address, 72).unwrap()
+        );
+        description.write_handoff_tree(None, &[]).unwrap();
+        assert_eq!(target_storage, original);
     }
 
     #[test]

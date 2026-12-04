@@ -70,8 +70,11 @@ pub(super) fn set_total_size(output: &mut [u8], capacity: usize) -> Result<()> {
 }
 
 /// Returns a validated DTB with the requested next-stage edits.
+///
+/// The edits are applied to `source` in place. They grow the buffer, so spare
+/// capacity in `source` avoids a reallocation.
 pub(super) fn prepare_next_stage(
-    source: &[u8],
+    mut source: Vec<u8>,
     firmware_reservation: Option<Reservation>,
     hidden_node_paths: &[&str],
 ) -> Result<Vec<u8>> {
@@ -82,7 +85,7 @@ pub(super) fn prepare_next_stage(
         return Err(Error::InvalidArgs);
     }
 
-    let layout = Layout::parse(source)?;
+    let layout = Layout::parse(&source)?;
     let reservation_name =
         firmware_reservation.map(|reservation| format!("mmode_resv1@{:x}", reservation.address()));
     let edits = plan::plan_edits(
@@ -91,32 +94,66 @@ pub(super) fn prepare_next_stage(
         hidden_node_paths,
         reservation_name.as_deref(),
     )?;
-    let mut structure = layout.structure.to_vec();
-    nop_nodes(&mut structure, &edits.hidden_nodes)?;
+    let reservation = match (firmware_reservation, reservation_name.as_deref()) {
+        (Some(reservation), Some(name)) => Some(firmware_reservation_edit(
+            &layout,
+            &edits,
+            reservation,
+            name,
+        )?),
+        _ => None,
+    };
+    let structure_offset = layout.structure_offset;
+    let structure_end = structure_offset + layout.structure.len();
+    let strings_offset = layout.strings_offset;
+    let total_size = layout.total_size;
+    source.truncate(total_size);
+    nop_nodes(
+        &mut source[structure_offset..structure_end],
+        &edits.hidden_nodes,
+    )?;
+    let Some((offset, insertion, strings)) = reservation else {
+        return Ok(source);
+    };
 
-    if let (Some(reservation), Some(name)) = (firmware_reservation, reservation_name.as_deref()) {
-        add_firmware_reservation(&layout, &edits, &structure, reservation, name)
-    } else {
-        let mut output = source[..layout.total_size].to_vec();
-        let end = layout
-            .structure_offset
-            .checked_add(structure.len())
-            .ok_or(Error::Overflow)?;
-        output
-            .get_mut(layout.structure_offset..end)
-            .ok_or(Error::InvalidArgs)?
-            .copy_from_slice(&structure);
-        Ok(output)
-    }
+    // The insertion moves the rest of the tree right. The string table that
+    // follows replaces the moved one and extends it.
+    let at = structure_offset + offset;
+    let strings_start = strings_offset + insertion.len();
+    let new_size = strings_start
+        .checked_add(strings.len())
+        .ok_or(Error::Overflow)?
+        .next_multiple_of(4)
+        .max(
+            total_size
+                .checked_add(insertion.len())
+                .ok_or(Error::Overflow)?,
+        );
+    source.resize(new_size, 0);
+    source.copy_within(at..total_size, at + insertion.len());
+    source[at..at + insertion.len()].copy_from_slice(&insertion);
+    source[strings_start..strings_start + strings.len()].copy_from_slice(&strings);
+    writer::write_header_field(&mut source, format::TOTAL_SIZE_OFFSET, new_size)?;
+    writer::write_header_field(&mut source, format::STRINGS_OFFSET_OFFSET, strings_start)?;
+    writer::write_header_field(&mut source, format::STRINGS_SIZE_OFFSET, strings.len())?;
+    writer::write_header_field(
+        &mut source,
+        format::STRUCTURE_SIZE_OFFSET,
+        structure_end - structure_offset + insertion.len(),
+    )?;
+    Ok(source)
 }
 
-fn add_firmware_reservation(
+/// Builds the firmware reservation as a `no-map` child of `/reserved-memory`.
+///
+/// Returns the offset of the insertion point in the structure block, the
+/// tokens to insert, and the extended string table.
+fn firmware_reservation_edit(
     layout: &Layout<'_>,
     edits: &EditPlan,
-    structure: &[u8],
     reservation: Reservation,
     child_name: &str,
-) -> Result<Vec<u8>> {
+) -> Result<(usize, Vec<u8>, Vec<u8>)> {
     if let Some(reserved) = edits.reserved_memory.as_ref()
         && (!reserved.accepts_firmware_child
             || reserved.cells != edits.root_cells
@@ -172,15 +209,7 @@ fn add_firmware_reservation(
         (edits.root_end, parent)
     };
 
-    let structure_size = structure
-        .len()
-        .checked_add(insertion.len())
-        .ok_or(Error::Overflow)?;
-    let mut rewritten = Vec::with_capacity(structure_size);
-    rewritten.extend_from_slice(&structure[..insertion_offset]);
-    rewritten.extend_from_slice(&insertion);
-    rewritten.extend_from_slice(&structure[insertion_offset..]);
-    writer::rebuild(layout, &rewritten, &strings)
+    Ok((insertion_offset, insertion, strings))
 }
 
 fn nop_nodes(structure: &mut [u8], spans: &[core::ops::Range<usize>]) -> Result<()> {

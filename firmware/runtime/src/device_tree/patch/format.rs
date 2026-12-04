@@ -40,6 +40,7 @@ pub(in crate::device_tree) struct Layout<'a> {
     pub(in crate::device_tree) reservations: &'a [u8],
     pub(in crate::device_tree::patch) structure_offset: usize,
     pub(in crate::device_tree) structure: &'a [u8],
+    pub(in crate::device_tree::patch) strings_offset: usize,
     pub(in crate::device_tree::patch) strings: &'a [u8],
 }
 
@@ -94,6 +95,7 @@ impl<'a> Layout<'a> {
             reservations,
             structure_offset,
             structure,
+            strings_offset,
             strings,
         })
     }

@@ -190,7 +190,8 @@ impl BootInfo {
         };
         // SAFETY:
         // 1. The loader or linked FDT describes this board's RAM, reservations
-        //    and MMIO. Its source stays readable and unchanged until handoff consumes it.
+        //    and MMIO. Its source stays readable and unchanged until `claim`
+        //    has copied it.
         // 2. The destination is exclusively writable and remains live until
         //    the next stage finishes using it.
         // 3. `BOOT_LOCK` serializes candidate claims until the boot owner is selected.
