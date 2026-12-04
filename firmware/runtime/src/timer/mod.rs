@@ -5,7 +5,7 @@ mod sstc;
 mod tick;
 
 use csr::{
-    Clear, Set, Write,
+    Clear, Read, Set, Write,
     standard::isa::privileged::machine::{Mie, Mip},
 };
 
@@ -108,6 +108,15 @@ pub fn init_hart() -> Result<()> {
     let timer = TIMER.get().ok_or(Error::NotReady)?;
     let hart = HartId::current()?;
     let state = timer.harts.get(hart);
+    // A reset comparator can already assert MTIP before any deadline is armed.
+    if let Some(device) = &timer.device {
+        irq::with_local_disabled(|_| {
+            if !Mie::read().get(Mie::MTIE) && Mip::read().get(Mip::MTIP) {
+                // A failed cleanup leaves MTIE masked and Sstc usable.
+                let _ = device.set_compare(hart, u64::MAX);
+            }
+        });
+    }
     Tick::get(&state.tick)?;
     let slot = &state.sstc;
     let sstc = match slot.get() {
