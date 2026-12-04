@@ -71,6 +71,12 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Copy the validated DTB source into Rust-owned storage when the platform
+  description is claimed, apply the next-stage DTB edits in place in that
+  storage, read `DynamicInfo` and write the DTB destination through volatile
+  access, and move the raw DTB source read and destination write into a
+  dedicated Runtime handoff module so post-`prepare_traps()` parsing and
+  patching no longer depend on allocation-external non-volatile slices.
 - Use XLEN-sized sentinel values in trap register tests.
 - Keep per-hart Sstc detection in Runtime's timer service.
 - Save integer return context and original trap metadata before Rust dispatch.

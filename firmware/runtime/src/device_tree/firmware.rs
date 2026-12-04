@@ -11,14 +11,16 @@ impl DeviceTreeHandoff {
     /// Claims the selected boot device tree.
     ///
     /// The selected address may be the entry argument itself or an FDT linked
-    /// inside the current firmware image.
-    /// An FDT containing interior NOPs requires an initialized allocator.
+    /// inside the current firmware image. The validated tree is copied into
+    /// owned storage, which requires an initialized allocator.
     ///
     /// # Safety
     ///
-    /// 1. Keep the selected FDT readable and unchanged until this description
-    ///    is consumed. Its RAM, reserved memory and device ranges must match the
-    ///    hardware because they authorize subsequent RAM and MMIO accesses.
+    /// Call only before `prepare_traps()` installs trap state.
+    ///
+    /// 1. Keep the selected FDT readable and unchanged until `claim` returns.
+    ///    Its RAM, reserved memory and device ranges must match the hardware
+    ///    because they authorize subsequent RAM and MMIO accesses.
     /// 2. Provide exclusively writable `destination` storage that remains live
     ///    until the next stage finishes using it. It may overlap the selected
     ///    FDT. Exclude other live objects and external accesses while the

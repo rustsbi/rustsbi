@@ -44,8 +44,10 @@ impl DynamicInfo {
         if words.is_null() || !words.is_aligned() || address.checked_add(2 * word_size).is_none() {
             return Err(ReadError::Address(address));
         }
-        // SAFETY: The caller supplies the two header words at this aligned address.
-        let [magic, version] = unsafe { words.cast::<[usize; 2]>().read() };
+        // SAFETY: The caller supplies the two header words at this aligned
+        // address. The record lies outside every Rust allocation, and secondary
+        // harts read it after trap installation, so every access is volatile.
+        let [magic, version] = unsafe { words.cast::<[usize; 2]>().read_volatile() };
         if magic != 0x4942_534f {
             return Err(ReadError::Magic(magic));
         }
@@ -57,10 +59,10 @@ impl DynamicInfo {
         let storage = PhysAddrRange::from_start_len(PhysAddr::new(address), word_count * word_size)
             .map_err(|_| ReadError::Address(address))?;
         // SAFETY: Both supported versions provide next_addr and next_mode after the header.
-        let [next_addr, next_mode] = unsafe { words.add(2).cast::<[usize; 2]>().read() };
+        let [next_addr, next_mode] = unsafe { words.add(2).cast::<[usize; 2]>().read_volatile() };
         let boot_hart = if version == 2 {
             // SAFETY: Only v2 defines a sixth word, following the options word.
-            let hart = unsafe { words.add(5).read() };
+            let hart = unsafe { words.add(5).read_volatile() };
             (hart != usize::MAX).then_some(hart)
         } else {
             None
