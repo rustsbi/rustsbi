@@ -32,7 +32,6 @@ pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo) -> Result<(), Er
     } else {
         args
     };
-    let hart = hart::current_hart();
     // SAFETY: The firmware's `sbi_policy` symbol has the declared ABI and
     // handles ecalls only after its policy state has been initialized.
     let ret = unsafe { __rustsbi_runtime_handle_ecall(regs.a7, regs.a6, args) };
@@ -42,8 +41,7 @@ pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo) -> Result<(), Er
     };
     frame.advance_pc(4, xlen);
 
-    if let Some(hart::ControlTransfer::NonRetentiveResume(next)) = hart::take_control_transfer(hart)
-    {
+    if let Some(hart::ControlTransfer::NonRetentiveResume(next)) = hart::take_control_transfer() {
         enter_next_stage(frame, next);
     }
     Ok(())
