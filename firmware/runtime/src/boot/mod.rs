@@ -1,8 +1,8 @@
 //! Firmware startup, hart stacks, and initial privilege transitions.
 //!
 //! Runtime's [`entry`](crate::entry) macro uses the startup and stack helpers.
-//! Trap handling shares the supervisor-context setup for hart starts and
-//! resumes.
+//! Trap handling shares the supervisor-context setup for hart starts.
+//! Non-retentive resume uses the boot handoff to enter a fresh context.
 
 mod context;
 mod stack;
@@ -198,6 +198,23 @@ fn finish_boot_rust() -> ! {
             // other state is a firmware bug.
             HartEvent::None => unreachable!("boot-stage hart is neither start nor park"),
         }
+    }
+}
+
+/// Re-enters the supervisor payload after a non-retentive suspend.
+///
+/// # Safety
+///
+/// The caller must own the outgoing M-mode trap context with MIE and MPRV
+/// clear. Runtime traps and the hart stack must be initialized. The caller
+/// must validate the supervisor entry and permit the current stack to be
+/// discarded without running destructors.
+pub(crate) unsafe fn resume_supervisor(next: NextStage) -> ! {
+    let hart_id = hart::current_hart().as_usize();
+    // SAFETY: The caller owns the outgoing context and validated the entry.
+    unsafe {
+        context::stage_next_mode(next.start_addr, next.next_mode);
+        enter_stage(hart_id, next.opaque)
     }
 }
 
