@@ -1,116 +1,110 @@
 #!/usr/bin/env bash
-# Run the rustsbi-code-review skill on a checked-out pull request head and post
-# the result back to the pull request. Driven by the "CI / Agent / Review"
-# workflow; the deterministic checks and the review passes come from the skill,
-# this script only wires them to GitHub.
-#
-# Usage: agent-review.sh <pull-request-number> <mode> <model> [<thinking>]
-#
-# Environment:
-#   GH_TOKEN, GITHUB_REPOSITORY   GitHub access; the token needs pull-requests: write
-#   DEEPSEEK_API_KEY              model credential for pi
-#   MODEL_BASE_URL             optional; routes pi's deepseek provider through
-#                                 another endpoint
-#   RCR_PI_BIN                    optional path to the pi binary
-#   RCR_CLI                       optional path to a built rustsbi-review-cli
-#   PI_VERSION                    optional, printed for the record
+# Run the main branch's review tooling with the PR checkout as the working directory.
 set -euo pipefail
 
-pr=$1
-mode=$2
-model=$3
-thinking=${4:-}
-
-# The posting script comes from the workflow's own checkout, which may be newer
-# than the pull request head checked out here.
-root="${AGENT_WORKFLOW_ROOT:-$(git rev-parse --show-toplevel)}"
-skill="$(git rev-parse --show-toplevel)/.agents/skills/rustsbi-code-review"
-# The nested checkout of the workflow's scripts must not count as a dirty tree.
-echo "agent-workflow/" >> "$(git rev-parse --show-toplevel)/.git/info/exclude"
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+export RCR_SKILL_HOME="$root/.agents/skills/rustsbi-code-review"
+export RCR_GUIDELINES_ROOT="$root/docs/src/guidelines"
 out="$RUNNER_TEMP/agent-review"
-rm -rf "$out"
+checks="$out/review.md.checks.json"
 mkdir -p "$out"
 
-[ -n "${DEEPSEEK_API_KEY:-}" ] || { echo "::error::DEEPSEEK_API_KEY is not set"; exit 1; }
-case "$mode" in combined|persona) ;; *) echo "::error::unknown mode: $mode"; exit 1 ;; esac
-[[ "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || { echo "::error::unexpected model name"; exit 1; }
-export RCR_MODEL="deepseek/$model"
-[ -n "$thinking" ] && export RCR_THINKING="$thinking"
-
-# Route pi's deepseek provider through MODEL_BASE_URL when it is set.
-. "$root/.github/scripts/pi-endpoint.sh"
-pi_configure_endpoint || exit 1
-AGENT_CLI="$(bash "$root/.github/scripts/build-agent-ci.sh" --path)"
-export GH_TOKEN
-export RCR_PI_BIN="${RCR_PI_BIN:-pi}"
-
-# Resolve the CLI the same way the skill does: a caller-provided binary wins,
-# otherwise build the release binary inside the skill checkout.
-if [ -z "${RCR_CLI:-}" ]; then
-  RCR_CLI="$skill/scripts/rustsbi-review-cli/target/release/rustsbi-review-cli"
-  if [ ! -x "$RCR_CLI" ]; then
-    cargo build --release --locked \
-      --manifest-path "$skill/scripts/rustsbi-review-cli/Cargo.toml"
+resolve_pr() {
+  gh pr view "$1" --repo "$GITHUB_REPOSITORY" --json number,title,url,baseRefName,headRefOid > "$out/pr.json"
+  local base_ref
+  base_ref=$(jq -er .baseRefName "$out/pr.json")
+  head_oid=$(jq -er .headRefOid "$out/pr.json")
+  if [ "$(git rev-parse HEAD)" != "$head_oid" ]; then
+    echo "::error::The checked-out commit is no longer the pull request head"
+    exit 1
   fi
+  # The PR can target a branch other than main, where the review policy lives.
+  git fetch --no-tags origin "+refs/heads/$base_ref:refs/remotes/origin/$base_ref"
+  base_oid=$(git merge-base "refs/remotes/origin/$base_ref" HEAD)
+}
+
+case "$1" in
+  prepare)
+    resolve_pr "$2"
+    printf '%s %s\n' "$head_oid" "$base_oid" > "$out/target"
+    exit 0
+    ;;
+  checks)
+    read -r head_oid base_oid < "$out/target"
+    status=0
+    "$RCR_CLI" checks "diff $base_oid $out/review.md" "$out/review.md" || status=$?
+    printf '%s\n' "$status" > "$out/checks-exit"
+    exit "$status"
+    ;;
+  review)
+    pr=$2
+    mode=$3
+    model=$4
+    thinking=${5:-}
+    ;;
+  *) exit 2 ;;
+esac
+
+resolve_pr "$pr"
+if [ "$(< "$out/target")" != "$head_oid $base_oid" ]; then
+  echo "::error::The pull request changed after the checks ran"
+  exit 1
 fi
-echo "pi: $("$RCR_PI_BIN" --version 2>&1 | head -1); mode: $mode; thinking: ${thinking:-default}"
 
-# 1. Target metadata. The workflow checked out refs/pull/N/head; the base is
-#    the pull request's target branch, fetched here so the merge-base resolves.
-gh pr view "$pr" --json number,title,url,baseRefName,headRefName,headRefOid,author \
-  > "$out/pr.json"
-base_ref="$(jq -r .baseRefName "$out/pr.json")"
-head_oid="$(jq -r .headRefOid "$out/pr.json")"
-git fetch --no-tags origin "+refs/heads/$base_ref:refs/remotes/origin/$base_ref"
-[ "$(git rev-parse HEAD)" = "$head_oid" ] \
-  || { echo "::error::checkout HEAD $(git rev-parse HEAD) is not the pull request head $head_oid"; exit 1; }
-# The CLI derives its sidecars from the output path: review.md.checks.json,
-# review.md.checks.md, review.md.input.md.
-raw="diff origin/$base_ref $out/review.md"
+post() {
+  # Model review can take several minutes. Check the head once more before writing.
+  local current_head
+  current_head=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+  if [ "$current_head" != "$head_oid" ]; then
+    echo "::error::The pull request head changed before publication"
+    return 1
+  fi
+  "$AGENT_CLI" "$@" --pr "$out/pr.json" --checks "$checks" --out "$out/post.json"
+  jq -r '.summary_comment_url' "$out/post.json"
+}
 
-# 2. Deterministic gate: convention, build, lint and test on the affected
-#    packages. Exit 0 permits review, 1 blocks it, 2 means the checks did not
-#    complete. The reports are posted either way.
-set +e
-"$RCR_CLI" checks "$raw" "$out/review.md"
-checks_rc=$?
-set -e
-echo "checks: exit $checks_rc"
-if [ "$checks_rc" -eq 1 ] || [ "$checks_rc" -eq 2 ]; then
-  "$AGENT_CLI" blocked \
-    --pr "$out/pr.json" --checks "$out/review.md.checks.json" --report "$out/review.md.checks.md" \
-    --out "$out/post.json"
-  exit "$checks_rc"
+checks_rc=2
+if [ -f "$out/checks-exit" ]; then
+  checks_rc=$(< "$out/checks-exit")
+fi
+if [ "$checks_rc" != 0 ] || ! jq -e '.schema == 1 and .review_allowed == true' "$checks" > /dev/null; then
+  post blocked --report "$out/review.md.checks.md"
+  exit 0 # The checks job already reports gate failures.
 fi
 
-# 3. Review input, one combined pass (or one pass per persona), assembled report.
+prepare_model() {
+  if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
+    echo "::error::DEEPSEEK_API_KEY is not set"
+    return 1
+  fi
+  case "$mode" in combined|persona) ;; *) echo "::error::unknown review mode"; return 1 ;; esac
+  [[ "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || { echo "::error::unexpected model name"; return 1; }
+  export RCR_MODEL="deepseek/$model"
+  if [ -n "$thinking" ]; then
+    export RCR_THINKING="$thinking"
+  fi
+  . "$root/.github/scripts/pi-endpoint.sh"
+  pi_configure_endpoint
+}
+
+raw="diff $base_oid $out/review.md"
 "$RCR_CLI" resolve-target --meta "$raw" > "$out/review.meta"
 "$RCR_CLI" resolve-target "$raw" "$out/review.md"
-fanout_args=(run-fanout "$out/review.md.input.md" "$out/review.md.review.md"
-  --checks "$out/review.md.checks.json" --agent pi)
+fanout_args=(run-fanout "$out/review.md.input.md" "$out/review.md.review.md" --checks "$checks" --agent pi)
 if [ "$mode" = "persona" ]; then
   fanout_args+=(--mode persona)
 fi
 
-# Bound the whole model phase so the workflow can still upload diagnostics.
-model_timeout=15m
-echo "Starting model review (timeout: $model_timeout)"
-if timeout --kill-after=10s "$model_timeout" "$RCR_CLI" "${fanout_args[@]}"; then
-  :
+# Keep the check verdict visible even if the model cannot produce a review.
+model_rc=0
+if prepare_model && env -u GH_TOKEN timeout --kill-after=10s 15m "$RCR_CLI" "${fanout_args[@]}"; then
+  "$RCR_CLI" assemble "$out/review.meta" "$out/review.md.review.md" "$out/review.md"
+  if ! "$RCR_CLI" usage "$out/review.md.review.md.usage.json" | tee "$out/usage.txt"; then
+    echo "::warning::Model usage report is unavailable"
+  fi
 else
-  status=$?
-  case "$status" in
-    124) echo "::error::Model review timed out after $model_timeout" >&2 ;;
-    137) echo "::error::Model review was killed (timeout: $model_timeout)" >&2 ;;
-  esac
-  exit "$status"
+  model_rc=$?
+  echo "::error::Model review did not complete (exit $model_rc)"
 fi
-"$RCR_CLI" assemble "$out/review.meta" "$out/review.md.review.md" "$out/review.md"
-"$RCR_CLI" usage "$out/review.md.review.md.usage.json" | tee "$out/usage.txt"
-
-# 4. Post one Markdown summary, updating it on subsequent runs.
-"$AGENT_CLI" review \
-  --pr "$out/pr.json" --meta "$out/review.meta" \
-  --report "$out/review.md.review.md" --checks "$out/review.md.checks.json" \
-  --mode "$mode" --out "$out/post.json"
-jq -r '.summary_comment_url' "$out/post.json"
+post review --meta "$out/review.meta" --report "$out/review.md" --mode "$mode"
+exit "$model_rc"

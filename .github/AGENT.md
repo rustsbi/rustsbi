@@ -15,20 +15,22 @@ the Actions tab.
 
 ## Review
 
-The workflow checks out the pull request head (the commits the author pushed,
-not the merge commit), fetches the base branch, and runs the skill pipeline:
-`checks` (convention, build, lint and test on the affected packages), then
-`run-fanout --agent pi` with `RCR_MODEL=deepseek/<model>`, `assemble`, and
-finally `rustsbi-agent-ci review`. The workflow uses the combined pass by
-default. The skill also supports one pass per persona. Both modes write a
-`.review.md` body for `assemble` and save per-pass Markdown with the suffix
-`.combined.md` or `.<persona>.md`.
+Start manual reviews from `main`. The workflow builds both CLIs and loads the
+review prompts and guidelines from the same `main` commit that started the
+run. It checks the PR head against the merge base with the PR's target branch.
+
+The checks job runs convention, build, lint and test on the affected packages
+without model or bot credentials. A separate job downloads the check reports
+and verifies that the PR still matches the checked snapshot. If the gate allows
+review, pi reads the check results and the PR diff and writes Markdown. The
+workflow defaults to a combined pass and can also run one pass per persona.
 
 - The pass runs pi in print mode with only read tools, no skills, extensions or
   context files, so the reviewed code is data and nothing in the checkout can
   redirect it.
-- When the checks block the review (compile failure, timeout, dirty tree), the
-  workflow says so in the conversation comment and attaches the checks report.
+- When the checks block review, the workflow posts the Markdown checks report.
+  If the model fails to generate a review, the comment still gives the check
+  verdict. The workflow keeps the JSON reports in its artifacts.
 - The workflow posts the assembled Markdown in the pull request conversation.
   Locations, individual severities, and proposed fixes appear in the body. The
   workflow posts no inline comments and does not tally severities or deduplicate
