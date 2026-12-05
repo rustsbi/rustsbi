@@ -79,14 +79,9 @@ macro_rules! trap_vector {
                 store!( "t4", "28", "sp"),
                 store!( "t5", "29", "sp"),
                 store!( "t6", "30", "sp"),
-                "csrr t0, {scratch}",
-                store!("t0", "1", "sp"),
                 "csrr t0, {epc_csr}",
                 store!("t0", "{epc}", "sp"),
                 store!("t0", "{original_epc}", "sp"),
-                "csrr t0, {status_csr}",
-                store!("t0", "{status}", "sp"),
-                store!("t0", "{original_status}", "sp"),
                 "csrr t0, {cause_csr}",
                 store!("t0", "{cause}", "sp"),
                 "csrr t0, {tval_csr}",
@@ -110,16 +105,20 @@ macro_rules! trap_vector {
                 store!("t1", "{instruction}", "sp"),
                 "li t0, {hypervisor}",
                 store!("t0", "{hypervisor_offset}", "sp"),
-                // Clear MPRV before Rust runs so nested probes use M-mode accesses.
-                "li t0, {clear_status}",
-                "csrc {status_csr}, t0",
+                // A trap after clearing MDT must extend the current Runtime stack.
+                "csrrw t0, {scratch}, zero",
+                store!("t0", "1", "sp"),
+                // Save the original status and clear MPRV for Runtime accesses.
+                "li t1, {clear_status}",
+                "csrrc t0, {status_csr}, t1",
+                store!("t0", "{status}", "sp"),
+                store!("t0", "{original_status}", "sp"),
                 $(
                     concat!(".if ", $save_high),
                     "li t0, {mdt_high}",
                     "csrc {status_high_csr}, t0",
                     ".endif",
                 )?
-                "csrw {scratch}, zero",
                 "mv a0, sp",
                 "call {dispatch}",
                 // Restore return state from the frame; nested traps may change live CSRs.
