@@ -19,7 +19,7 @@ use csr::{
 use super::{
     Error, FaultSnapshot, emulate,
     frame::{GeneralRegs, SavedTrap, TrapFrame, TrapInfo},
-    handlers, redirect,
+    handlers, redirect, sse,
 };
 
 /// Reads `mcause`, `mepc`, and `mtval` from the current hart.
@@ -51,7 +51,8 @@ pub(super) unsafe extern "C" fn trap_dispatch(saved: &mut SavedTrap) {
         && let Some(xlen) = info.xlen(Privilege::Supervisor)
     {
         record_exception(Exception::SupervisorEcall);
-        handlers::sbi_ecall(frame, xlen);
+        handlers::sbi_ecall(frame, info, xlen);
+        sse::deliver(frame, info);
         return;
     }
     match info.cause() {
@@ -65,6 +66,7 @@ pub(super) unsafe extern "C" fn trap_dispatch(saved: &mut SavedTrap) {
                     Ok(())
                 }
                 Interrupt::MachineExternal => handlers::external_interrupt(frame, &irq),
+                Interrupt::CounterOverflow if crate::sse::pmu_overflow() => Ok(()),
                 _ => fatal(&frame.general, info, None),
             };
             if let Err(error) = result {
@@ -73,6 +75,9 @@ pub(super) unsafe extern "C" fn trap_dispatch(saved: &mut SavedTrap) {
         }
         TrapCause::Exception(exception) => {
             if exception == Exception::DoubleTrap && !info.virtualized() {
+                if sse::double_trap(frame, info) {
+                    return;
+                }
                 // Ssdbltrp implements mtval2 even on harts without H.
                 let info = TrapInfo {
                     tval2: Mtval2::read().bits(),
@@ -98,6 +103,7 @@ pub(super) unsafe extern "C" fn trap_dispatch(saved: &mut SavedTrap) {
             unsafe { handle_lower_exception(frame, info, exception, privilege) };
         }
     }
+    sse::deliver(frame, info);
 }
 
 /// Handles a lower-mode exception or forwards it to the appropriate supervisor.

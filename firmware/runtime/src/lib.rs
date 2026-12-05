@@ -38,6 +38,7 @@ cfg_select! {
         pub mod pmu;
         mod recovery;
         pub mod soc;
+        pub mod sse;
         pub mod timer;
     }
     _ => {}
