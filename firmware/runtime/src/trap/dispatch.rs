@@ -45,6 +45,15 @@ pub fn current_fault_snapshot() -> FaultSnapshot {
 pub(super) unsafe extern "C" fn trap_dispatch(saved: &mut SavedTrap) {
     let frame = &mut saved.frame;
     let info = &saved.info;
+    // The hardware uses this exception code only for S-mode or HS-mode ecalls.
+    if info.cause == Exception::SupervisorEcall.code()
+        && !info.virtualized()
+        && let Some(xlen) = info.xlen(Privilege::Supervisor)
+    {
+        record_exception(Exception::SupervisorEcall);
+        handlers::sbi_ecall(frame, xlen);
+        return;
+    }
     match info.cause() {
         TrapCause::Interrupt(interrupt) => {
             // SAFETY: Runtime entry keeps MIE clear throughout interrupt dispatch.
@@ -103,15 +112,12 @@ unsafe fn handle_lower_exception(
     exception: Exception,
     privilege: SupervisorPrivilege,
 ) {
-    if let Some(counters) = events::get() {
-        counters.record(exception);
-    }
+    record_exception(exception);
     // Guests always forward to HS or VS; their ecalls never invoke machine SBI.
     let result = if info.virtualized() {
         Err(Error::Unsupported)
     } else {
         match exception {
-            Exception::SupervisorEcall => handlers::sbi_ecall(frame, info),
             Exception::IllegalInstruction => emulate::emulate_time_read(frame, info),
             Exception::LoadMisaligned => emulate::emulate_load(frame, info),
             Exception::StoreMisaligned => emulate::emulate_store(frame, info),
@@ -131,6 +137,12 @@ unsafe fn handle_lower_exception(
         {
             fatal(&frame.general, info, Some(error));
         }
+    }
+}
+
+fn record_exception(exception: Exception) {
+    if let Some(counters) = events::get() {
+        counters.record(exception);
     }
 }
 
