@@ -87,51 +87,47 @@ pub use time::*;
 ///
 /// # Safety
 ///
-/// Every function in this module executes an `ecall`. The current hart and execution environment
-/// must route that instruction to an SBI implementation supporting the selected extension and
-/// function. The extension and function IDs, together with every argument, must satisfy that
-/// function's SBI specification. In particular, addresses, lengths, and shared-memory buffers
-/// must be valid for the requested operation and remain accessible for its duration.
-///
-/// The SBI handler must follow the standard calling convention: `a7` and `a6` select the extension
-/// and function, `a0` through `a5` carry arguments, `a0` and `a1` receive the error and result, and
-/// registers not declared as outputs are preserved as required by that convention. These wrappers
-/// do not validate function-specific argument constraints or interpret the returned value beyond
-/// constructing [`SbiRet`].
+/// The caller must follow the RISC-V SBI specification's calling convention (§3) and the
+/// function-specific requirements of the selected extension. Shared-memory physical address
+/// ranges must satisfy §3.2.
 pub mod raw {
     use sbi_spec::binary::SbiRet;
 
     /// Raw SBI call with 0 parameters.
+    ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety contract documented on this module.
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_0(eid: usize, fid: usize) -> SbiRet {
         super::binary::sbi_call_0(eid, fid)
     }
 
     /// Raw SBI call with 1 parameter.
+    ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety contract documented on this module.
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_1(eid: usize, fid: usize, arg0: usize) -> SbiRet {
         super::binary::sbi_call_1(eid, fid, arg0)
     }
 
     /// Raw SBI call with 2 parameters.
+    ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety contract documented on this module.
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_2(eid: usize, fid: usize, arg0: usize, arg1: usize) -> SbiRet {
         super::binary::sbi_call_2(eid, fid, arg0, arg1)
     }
 
     /// Raw SBI call with 3 parameters.
+    ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety contract documented on this module.
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_3(
         eid: usize,
@@ -144,9 +140,10 @@ pub mod raw {
     }
 
     /// Raw SBI call with 4 parameters.
+    ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety contract documented on this module.
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_4(
         eid: usize,
@@ -160,9 +157,10 @@ pub mod raw {
     }
 
     /// Raw SBI call with 5 parameters.
+    ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety contract documented on this module.
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_5(
         eid: usize,
@@ -177,9 +175,10 @@ pub mod raw {
     }
 
     /// Raw SBI call with 6 parameters.
+    ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety contract documented on this module.
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_6(
         eid: usize,
