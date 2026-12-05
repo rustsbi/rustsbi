@@ -1,9 +1,9 @@
 //! Access to programmable machine event selectors.
 
 use super::{HpmCounter, Mhpmevent};
-use crate::{AccessError, Write};
+use crate::{AccessError, Read, Write};
 #[cfg(target_pointer_width = "32")]
-use {super::Mhpmeventh, crate::Read};
+use super::Mhpmeventh;
 
 // Each CSR instruction requires a register number known at compile time.
 macro_rules! match_hpm_counter {
@@ -21,6 +21,16 @@ macro_rules! match_hpm_counter {
             _ => unreachable!("HpmCounter guarantees an index in 3..=31"),
         }
     };
+}
+
+/// Reads the native word of a programmable machine event selector.
+///
+/// # Safety
+/// Establish the [machine-trap recovery ABI](crate::recovery).
+#[inline]
+pub unsafe fn try_read_mhpmevent(counter: HpmCounter) -> Result<usize, AccessError> {
+    // SAFETY: The caller establishes recovery for this side-effect-free read.
+    match_hpm_counter!(counter, N => unsafe { Mhpmevent::<N>::try_read() })
 }
 
 /// Writes the native word of a programmable machine event selector.
