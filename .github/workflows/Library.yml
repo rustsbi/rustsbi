@@ -1,4 +1,4 @@
-name: CI / Library
+name: Library
 
 on:
   push:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   fmt:
-    name: Rustfmt all packages
+    name: Check Rustfmt for all packages
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -51,59 +51,6 @@ jobs:
         run: |
           cargo build --locked -p rustsbi --target ${{ matrix.TARGET }} --verbose --features "machine, forward"
 
-  test-rustsbi:
-    name: Test rustsbi
-    needs: fmt
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run tests (no default features)
-        run: |
-          cargo test --locked -p rustsbi --verbose
-      - name: Run tests (machine)
-        run: |
-          cargo test --locked -p rustsbi --verbose --features "machine"
-      # The `forward` feature requires RISC-V, so it is covered by the target checks below.
-
-  test-sbi-spec:
-    name: Test sbi-spec
-    needs: fmt
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run tests
-        run: cargo test --locked -p sbi-spec --verbose
-
-  test-rpmi:
-    name: Test rpmi
-    needs: fmt
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run tests
-        run: cargo test --locked -p rpmi --verbose
-
-  test-penglai:
-    name: Test `penglai` crate
-    needs: fmt
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run tests
-        run: cargo test --locked -p penglai --verbose
-
   build-sbi-rt:
     name: Build sbi-rt
     needs: fmt
@@ -120,8 +67,22 @@ jobs:
         run: |
           cargo build --locked --target ${{ matrix.TARGET }} --verbose -p sbi-rt
 
-  test-sbi-rt:
-    name: Test sbi-rt
+  test-rustsbi:
+    name: Test rustsbi
+    needs: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run tests (machine)
+        run: |
+          cargo test --locked -p rustsbi --verbose --features "machine"
+      # The `forward` feature requires RISC-V, so it is covered by the target checks below.
+
+  test-libraries:
+    name: Test libraries on the host
     needs: fmt
     runs-on: ubuntu-latest
     steps:
@@ -130,7 +91,7 @@ jobs:
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run tests
-        run: cargo test --locked -p sbi-rt --verbose
+        run: cargo test --locked --verbose
 
   library-compatibility:
     name: Libraries (${{ matrix.policy }})

@@ -1,4 +1,4 @@
-name: CI / Agent / Review
+name: Agent / Review
 
 # Agent review of a pull request: the rustsbi-code-review skill runs its
 # deterministic checks, then one pi pass (DeepSeek) reviews the change against

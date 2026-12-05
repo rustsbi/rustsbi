@@ -1,4 +1,4 @@
-name: Compat / Kernel / Asterinas
+name: Boot / Asterinas
 
 on:
   pull_request:
@@ -6,7 +6,7 @@ on:
     paths:
       - ".cargo/**"
       - ".github/scripts/prototyper-asterinas-boot.sh"
-      - ".github/workflows/asterinas.yml"
+      - ".github/workflows/Boot Asterinas.yml"
       - ".github/scripts/ci-uboot.sh"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -21,7 +21,7 @@ on:
     paths:
       - ".cargo/**"
       - ".github/scripts/prototyper-asterinas-boot.sh"
-      - ".github/workflows/asterinas.yml"
+      - ".github/workflows/Boot Asterinas.yml"
       - ".github/scripts/ci-uboot.sh"
       - "Cargo.lock"
       - "Cargo.toml"

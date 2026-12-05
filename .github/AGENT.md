@@ -9,9 +9,9 @@ the Actions tab.
 
 | Workflow | Trigger | Writes | Needs |
 |---|---|---|---|
-| CI / Agent / Review | Actions tab (pull request number), or a comment `@<bot> review` on a pull request | one Markdown comment in the pull request conversation | `DEEPSEEK_API_KEY`, optional `AGENT_BOT_TOKEN` |
-| CI / Agent / Issue | a failed run of CI / Library or CI / Firmware on `main`, or the Actions tab (run id) | one issue per workflow and failed-job set, a comment when it fails again | `DEEPSEEK_API_KEY`, optional `AGENT_ISSUE_TOKEN` |
-| CI / Agent / Patch | Actions tab (issue number) | a branch, a draft pull request | `DEEPSEEK_API_KEY`, `AGENT_PATCH_TOKEN` |
+| Agent / Review | Actions tab (pull request number), or a comment `@<bot> review` on a pull request | one Markdown comment in the pull request conversation | `DEEPSEEK_API_KEY`, optional `AGENT_BOT_TOKEN` |
+| Agent / Issue | a failed run of Library or Firmware on `main`, or the Actions tab (run id) | one issue per workflow and failed-job set, a comment when it fails again | `DEEPSEEK_API_KEY`, optional `AGENT_ISSUE_TOKEN` |
+| Agent / Patch | Actions tab (issue number) | a branch, a draft pull request | `DEEPSEEK_API_KEY`, `AGENT_PATCH_TOKEN` |
 
 ## Review
 

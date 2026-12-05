@@ -1,11 +1,11 @@
-name: CI / Environment / Cache maintenance
+name: Environment / Cache maintenance
 
 on:
   push:
     branches: ["main"]
     paths:
       - ".github/scripts/cleanup-nonmain-caches.sh"
-      - ".github/workflows/cache-maintenance.yml"
+      - ".github/workflows/Environment Cache maintenance.yml"
   schedule:
     # Leave the previous cache pool enough time to become active; this also
     # removes private entries created before main-only writes were deployed.

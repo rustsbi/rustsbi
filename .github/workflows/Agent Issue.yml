@@ -1,4 +1,4 @@
-name: CI / Agent / Issue
+name: Agent / Issue
 
 # A failed run of a core workflow on main becomes an issue with a proposed
 # fix: pi (DeepSeek) reads the failed log and the code at that commit and
@@ -13,7 +13,7 @@ name: CI / Agent / Issue
 
 on:
   workflow_run:
-    workflows: ["CI / Library", "CI / Firmware"]
+    workflows: ["Library", "Firmware"]
     types: [completed]
     branches: ["main"]
   workflow_dispatch:

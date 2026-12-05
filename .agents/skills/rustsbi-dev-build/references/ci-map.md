@@ -2,18 +2,18 @@
 
 # CI coverage
 
-The recipes follow `Library.yml` and `prototyper.yml` at firmware revision
-`c13891d08ddd6acbaaa40b21fcb0a40b983b39aa`.
-When those jobs or xtask interfaces change, compare the current workflow before
-changing the corresponding recipe in `scripts/rustsbi-build-cli/src/plan.rs`.
+The recipes were originally derived from the library and firmware workflows at
+revision `c13891d08ddd6acbaaa40b21fcb0a40b983b39aa`.
+When jobs or xtask interfaces change, compare the current `Library.yml` or
+`Firmware.yml` before changing the recipe in `scripts/rustsbi-build-cli/src/plan.rs`.
 Each planned step records its source workflow.
 
 | Suite | Repository source and behavior |
 |---|---|
 | `build` | `Cargo.toml` host default members, then `cargo prototyper build dynamic` |
-| `library` | `Library.yml`: fmt; rustsbi default/machine/forward/machine+forward on RV32 and RV64; sbi-rt and sbi-testing default/log target builds; rustsbi default/machine and riscv-aia/sbi-spec/rpmi/penglai/sbi-rt host tests |
-| `prototyper` | `prototyper.yml/rust-clippy-analyze`: fmt, xtask tests, generated dynamic firmware inputs, Prototyper/runtime-macro/runtime host tests, Clippy for firmware/test/bench target triples |
-| `qemu` | `prototyper.yml/qemu-boot-tests`: dynamic and jump firmware, both kernels, then six payload/dynamic/jump × test/bench boots using xtask and `.github/scripts/prototyper-qemu-boot.sh` |
+| `library` | `Library.yml`: fmt; rustsbi default/machine/forward/machine+forward on RV32 and RV64; sbi-rt target builds; default workspace member tests and rustsbi host tests with the machine feature |
+| `prototyper` | `Firmware.yml/rust-clippy-analyze`: fmt, xtask tests, generated dynamic firmware inputs, Prototyper/runtime-macro/runtime host tests, Clippy for firmware/test/bench target triples |
+| `qemu` | `Firmware.yml/qemu-boot-tests`: dynamic and jump firmware, both kernels, then six payload/dynamic/jump × test/bench boots using xtask |
 | `pack` | `cargo prototyper test --pack --no-run` and `bench --pack --no-run`; require both nonempty ITBs |
 | `all` | Union of library, prototyper, qemu and pack, sharing prerequisite builds |
 

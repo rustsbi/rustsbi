@@ -1,12 +1,12 @@
-name: Compat / Linux / OpenWrt
+name: Boot / ArceOS
 
 on:
   pull_request:
     branches: ["main"]
     paths:
       - ".cargo/**"
-      - ".github/scripts/prototyper-openwrt-boot.sh"
-      - ".github/workflows/openwrt.yml"
+      - ".github/scripts/prototyper-arceos-boot.sh"
+      - ".github/workflows/Boot ArceOS.yml"
       - ".github/scripts/ci-uboot.sh"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -20,8 +20,8 @@ on:
     branches: ["main"]
     paths:
       - ".cargo/**"
-      - ".github/scripts/prototyper-openwrt-boot.sh"
-      - ".github/workflows/openwrt.yml"
+      - ".github/scripts/prototyper-arceos-boot.sh"
+      - ".github/workflows/Boot ArceOS.yml"
       - ".github/scripts/ci-uboot.sh"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -40,10 +40,10 @@ permissions:
   contents: read
 
 jobs:
-  openwrt-boot:
-    name: Boot OpenWrt 25.12.5 (${{ matrix.boot-path }})
-    runs-on: ubuntu-26.04
-    timeout-minutes: 45
+  arceos-boot:
+    name: Boot ArceOS (${{ matrix.boot-path }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -60,20 +60,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bc \
             bison \
-            build-essential \
-            cpio \
-            e2fsprogs \
             flex \
             gcc-riscv64-linux-gnu \
-            git \
-            libgnutls28-dev \
+            libc6-dev-riscv64-cross \
             libssl-dev \
-            mtools \
-            python3-dev \
-            python3-setuptools \
-            qemu-system-riscv \
-            swig \
-            util-linux
+            qemu-system-misc
           qemu-system-riscv64 --version
 
           source .github/scripts/ci-uboot.sh
@@ -83,30 +74,45 @@ jobs:
       - name: Install required cargo
         uses: ./.github/actions/setup-cargo-binutils
 
+      # The payload is a pinned revision, so the key changes only when the pin
+      # does; bump the trailing revision after editing its build recipe.
+      - name: Cache ArceOS build
+        uses: ./.github/actions/ci-cache
+        with:
+          path: .cache/arceos
+          key: arceos-8d2e6f97efc4-v1
+
       - name: Cache U-Boot build
         if: matrix.boot-path == 'u-boot'
         uses: ./.github/actions/ci-cache
         with:
-          path: .cache/ci-uboot/builds/spl-2026.07
-          key: uboot-build-ubuntu-26.04-${{ runner.arch }}-2026.07-spl-2026.07-${{ env.CI_UBOOT_TOOLCHAIN_ID }}-${{ hashFiles('.github/scripts/ci-uboot.sh') }}
+          path: .cache/ci-uboot/builds/arceos-smode
+          key: uboot-build-ubuntu-24.04-${{ runner.arch }}-2024.04-arceos-smode-${{ env.CI_UBOOT_TOOLCHAIN_ID }}-${{ hashFiles('.github/scripts/ci-uboot.sh') }}
 
       - name: Build RustSBI Prototyper
-        run: cargo prototyper build
+        run: |
+          cargo prototyper build
+          cargo prototyper build jump
 
-      - name: Boot OpenWrt
-        run: .github/scripts/prototyper-openwrt-boot.sh "${{ matrix.boot-path }}"
+      - name: Boot ArceOS
+        run: .github/scripts/prototyper-arceos-boot.sh "${{ matrix.boot-path }}"
+
+      - name: Save ArceOS build
+        uses: ./.github/actions/ci-cache-save
+        with:
+          path: .cache/arceos
+          key: arceos-8d2e6f97efc4-v1
 
       - name: Save U-Boot build
         if: matrix.boot-path == 'u-boot'
         uses: ./.github/actions/ci-cache-save
         with:
-          path: .cache/ci-uboot/builds/spl-2026.07
-          key: uboot-build-ubuntu-26.04-${{ runner.arch }}-2026.07-spl-2026.07-${{ env.CI_UBOOT_TOOLCHAIN_ID }}-${{ hashFiles('.github/scripts/ci-uboot.sh') }}
+          path: .cache/ci-uboot/builds/arceos-smode
+          key: uboot-build-ubuntu-24.04-${{ runner.arch }}-2024.04-arceos-smode-${{ env.CI_UBOOT_TOOLCHAIN_ID }}-${{ hashFiles('.github/scripts/ci-uboot.sh') }}
 
-      - name: Upload OpenWrt serial log
+      - name: Upload ArceOS log
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: openwrt-serial-log-${{ matrix.boot-path }}
-          path: qemu-logs/prototyper-openwrt-${{ matrix.boot-path }}.log
-          if-no-files-found: warn
+          name: arceos-log-${{ matrix.boot-path }}
+          path: qemu-logs/prototyper-arceos-${{ matrix.boot-path }}.log

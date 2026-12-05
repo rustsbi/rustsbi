@@ -1,12 +1,12 @@
-name: Compat / Kernel / Redox
+name: Boot / Zephyr
 
 on:
   pull_request:
     branches: ["main"]
     paths:
       - ".cargo/**"
-      - ".github/scripts/prototyper-redox-boot.sh"
-      - ".github/workflows/redox.yml"
+      - ".github/scripts/prototyper-zephyr-boot.sh"
+      - ".github/workflows/Boot Zephyr.yml"
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
@@ -19,8 +19,8 @@ on:
     branches: ["main"]
     paths:
       - ".cargo/**"
-      - ".github/scripts/prototyper-redox-boot.sh"
-      - ".github/workflows/redox.yml"
+      - ".github/scripts/prototyper-zephyr-boot.sh"
+      - ".github/workflows/Boot Zephyr.yml"
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
@@ -38,10 +38,13 @@ permissions:
   contents: read
 
 jobs:
-  redox-boot:
-    name: Boot Redox OS
-    runs-on: ubuntu-26.04
-    timeout-minutes: 45
+  zephyr-boot:
+    name: Boot Zephyr (sbi)
+    # The board requests priv_spec=v1.12.0 and sv39; QEMU from Ubuntu 24.04
+    # provides both.
+    runs-on: ubuntu-24.04
+    # Each CI run prepares the Zephyr workspace and SDK before building the sample.
+    timeout-minutes: 60
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -50,27 +53,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bzip2 \
-            ca-certificates \
             curl \
-            qemu-system-riscv \
-            qemu-utils \
-            zstd
+            device-tree-compiler \
+            python3-venv \
+            qemu-system-misc
           qemu-system-riscv64 --version
 
-      - name: Install required cargo
+      - name: Install cargo-binutils
         uses: ./.github/actions/setup-cargo-binutils
 
       - name: Build RustSBI Prototyper
         run: cargo prototyper build
 
-      - name: Boot Redox OS
-        run: .github/scripts/prototyper-redox-boot.sh
+      - name: Boot Zephyr
+        run: .github/scripts/prototyper-zephyr-boot.sh
 
-      - name: Upload Redox logs
+      - name: Upload Zephyr log
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: redox-serial-logs
-          path: qemu-logs/
-          if-no-files-found: warn
+          name: zephyr-log
+          path: qemu-logs/prototyper-zephyr.log

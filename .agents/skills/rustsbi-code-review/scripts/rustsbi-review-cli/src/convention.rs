@@ -8,7 +8,7 @@ use crate::model::{CheckResult, Gate, Mode, ScopeInfo, Stage, Status};
 use crate::util::{first_line, must_run};
 use std::time::{Duration, Instant};
 
-/// Library directories that require a CHANGELOG.md update (from Changelog.yml).
+/// Library directories that require a CHANGELOG.md update (from Quality Changelog.yml).
 const CHANGELOG_DIRS: [&str; 5] = [
     "library/sbi-rt",
     "library/sbi-spec",
@@ -114,7 +114,7 @@ fn check_whitespace(scope: &ScopeInfo) -> CheckResult {
     .with_output(&out.stdout)
 }
 
-/// Verify Signed-off-by trailers match author or committer (mirrors DCO.yml).
+/// Verify Signed-off-by trailers match author or committer (mirrors Quality DCO.yml).
 fn check_dco(scope: &ScopeInfo) -> CheckResult {
     if scope.mode != Mode::Diff || scope.base.is_empty() {
         return not_applicable("dco", "not applicable (files mode)");
@@ -198,7 +198,7 @@ fn check_dco(scope: &ScopeInfo) -> CheckResult {
     )
 }
 
-/// Library changes must include a CHANGELOG.md update (mirrors Changelog.yml).
+/// Library changes must include a CHANGELOG.md update (mirrors Quality Changelog.yml).
 fn check_changelog(scope: &ScopeInfo) -> CheckResult {
     if scope.mode != Mode::Diff || scope.base.is_empty() {
         return not_applicable("changelog", "not applicable (files mode)");
