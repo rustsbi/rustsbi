@@ -60,7 +60,15 @@ cfg_select! {
 
 impl TrapFrame {
     pub(super) fn leave_virtualization(&mut self) {
-        self.upper_status_mut().set(UpperStatus::MPV, false);
+        self.set_virtualized(false);
+    }
+
+    pub(super) fn set_virtualized(&mut self, virtualized: bool) {
+        self.upper_status_mut().set(UpperStatus::MPV, virtualized);
+    }
+
+    pub(super) fn virtualized(&mut self) -> bool {
+        self.upper_status_mut().get(UpperStatus::MPV)
     }
 
     /// Takes the saved landing-pad expectation from `MPELP`.
@@ -72,6 +80,10 @@ impl TrapFrame {
         let previous = status.get(UpperStatus::MPELP);
         status.set(UpperStatus::MPELP, false);
         previous
+    }
+
+    pub(super) fn set_previous_landing_pad(&mut self, pending: bool) {
+        self.upper_status_mut().set(UpperStatus::MPELP, pending);
     }
 }
 

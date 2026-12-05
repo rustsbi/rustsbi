@@ -26,6 +26,7 @@ use rustsbi::spec::fwft::feature_type;
 use super::{
     Fault, dispatch,
     frame::{TrapFrame, TrapInfo},
+    sse,
 };
 
 /// Prepares the supervisor trap state and return PC for the interrupted hart.
@@ -107,6 +108,9 @@ pub(super) unsafe fn redirect_trap(
     }
 
     if menvcfg_dte && info.status.get(Mstatus::SDT) {
+        if sse::double_trap(frame, info) {
+            return Ok(());
+        }
         dispatch::fatal_double_trap(frame, info, exception, tval, instruction);
     }
     let cause = CauseValue::from_cause(TrapCause::Exception(exception), supervisor_xlen)

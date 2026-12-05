@@ -89,7 +89,11 @@ pub fn stop_current() -> Result<!> {
         let ipi = ipi::get().ok_or(Error::IoError)?;
         ipi.acknowledge(irq)?;
         ipi.enable_interrupt(irq);
-        let state = state::current();
+        let (hart, state) = state::current_with_id();
+        if state.get() != HartState::Started {
+            return Err(Error::InvalidState);
+        }
+        crate::sse::hart_stopping(hart, irq);
         state
             .try_mark_stopped(irq)
             .map_err(|_| Error::InvalidState)

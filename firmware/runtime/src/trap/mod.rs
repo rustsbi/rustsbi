@@ -19,6 +19,7 @@ cfg_select! {
         mod handlers;
         mod memory;
         mod redirect;
+        mod sse;
         pub use dispatch::current_fault_snapshot;
 
         use riscv_csr_spec::standard::isa::values::trap::Exception;

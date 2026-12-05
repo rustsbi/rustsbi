@@ -1,6 +1,6 @@
 //! SBI and machine interrupt handlers selected by trap dispatch.
-use super::frame::TrapFrame;
-use crate::rustsbi::SbiRet;
+use super::frame::{TrapFrame, TrapInfo};
+use crate::rustsbi::{SbiRet, spec::sse};
 use crate::{
     boot::{self, NextStage},
     hart::{self, HartEvent},
@@ -20,17 +20,26 @@ unsafe extern "Rust" {
     ) -> SbiRet;
 }
 
-pub(super) fn sbi_ecall(frame: &mut TrapFrame, xlen: Xlen) {
+pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen) {
     let regs = &mut frame.general;
+    let (extension, function) = (regs.a7, regs.a6);
     let args = [regs.a0, regs.a1, regs.a2, regs.a3, regs.a4, regs.a5];
     let args = if xlen != Xlen::NATIVE {
-        native_args_from_rv32(regs.a7, regs.a6, args)
+        native_args_from_rv32(extension, function, args)
     } else {
         args
     };
     // SAFETY: The firmware's `sbi_policy` symbol has the declared ABI and
     // handles ecalls only after its policy state has been initialized.
-    let ret = unsafe { __rustsbi_runtime_handle_ecall(regs.a7, regs.a6, args) };
+    let ret = unsafe { __rustsbi_runtime_handle_ecall(extension, function, args) };
+    if extension == sse::EID_SSE
+        && function == sse::COMPLETE
+        && crate::sse::take_completion_request()
+        && super::sse::complete(frame, info, xlen)
+    {
+        return;
+    }
+    let regs = &mut frame.general;
     (regs.a0, regs.a1) = match xlen {
         Xlen::X32 => (ret.error as i32 as usize, ret.value as i32 as usize),
         Xlen::X64 => (ret.error, ret.value),
