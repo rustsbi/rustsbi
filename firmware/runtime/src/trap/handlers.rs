@@ -1,8 +1,5 @@
 //! SBI and machine interrupt handlers selected by trap dispatch.
-use super::{
-    Error,
-    frame::{TrapFrame, TrapInfo},
-};
+use super::frame::TrapFrame;
 use crate::rustsbi::SbiRet;
 use crate::{
     boot::{self, NextStage},
@@ -11,7 +8,7 @@ use crate::{
     ipi::{self, Ipi},
     irq::LocalIrqDisabled,
 };
-use riscv_csr_spec::standard::isa::values::{status::Privilege, trap::Interrupt, xlen::Xlen};
+use riscv_csr_spec::standard::isa::values::{trap::Interrupt, xlen::Xlen};
 
 // The firmware supplies this symbol through `#[runtime::sbi_policy]`.
 // Both crates use the same Rust ABI and SBI types in the final firmware.
@@ -23,8 +20,7 @@ unsafe extern "Rust" {
     ) -> SbiRet;
 }
 
-pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo) -> Result<(), Error> {
-    let xlen = info.xlen(Privilege::Supervisor).ok_or(Error::Unsupported)?;
+pub(super) fn sbi_ecall(frame: &mut TrapFrame, xlen: Xlen) {
     let regs = &mut frame.general;
     let args = [regs.a0, regs.a1, regs.a2, regs.a3, regs.a4, regs.a5];
     let args = if xlen != Xlen::NATIVE {
@@ -46,7 +42,6 @@ pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo) -> Result<(), Er
     {
         enter_next_stage(frame, next);
     }
-    Ok(())
 }
 
 /// Converts an RV32 SBI call's arguments to the RV64 policy's register widths.
