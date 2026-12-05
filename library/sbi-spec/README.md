@@ -8,6 +8,11 @@
 
 This library implements the constants and structures defined in the [SBI Specification](https://github.com/riscv-non-isa/riscv-sbi-doc) using Rust.
 
+## Minimum supported Rust version
+
+- Stable Rust 1.88 or later.
+- Nightly Rust `nightly-2026-08-25` or later.
+
 ## Supported RISC-V SBI extensions
 
 Implementation status of the 3.0 specification by chapters:
@@ -35,6 +40,12 @@ Implementation status of the 3.0 specification by chapters:
 
 Although deprecated, legacy extensions are retained under `#[cfg(feature = "legacy")]` to ensure
 compatibility with older software.
+
+## Experimental `?` support
+
+On compatible nightly compilers, `?` can be applied to `Result<_, sbi_spec::binary::Error<T>>`
+in a function returning `SbiRet<T>`. An error is converted into the corresponding SBI response.
+For `Result<_, SbiRet<T>>`, `Err(response)` returns the supplied SBI response as-is.
 
 ## License & Copyright
 

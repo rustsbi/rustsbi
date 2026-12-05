@@ -28,8 +28,11 @@ pub unsafe fn read_hedeleg_bit(exception: Exception) -> Result<bool, crate::Acce
     }
     let word: usize;
     // SAFETY: The caller establishes that the primary delegation CSR is readable.
-    unsafe {
-        core::arch::asm!("csrr {}, {}", out(reg) word, const Hedeleg::NUMBER, options(nostack))
-    };
+    riscv_only!(
+        unsafe {
+            core::arch::asm!("csrr {}, {}", out(reg) word, const Hedeleg::NUMBER, options(nostack))
+        },
+        word
+    );
     Ok(word & (1 << code) != 0)
 }

@@ -76,14 +76,19 @@ impl Imsic {
         let identity = self.iid.number() as usize;
         let word = identity / usize::BITS as usize;
 
-        let bitmaps = (0..register_count).step_by(selector_stride).flat_map(|index| {
-            let enable = if index == word * selector_stride {
-                1usize << (identity % usize::BITS as usize)
-            } else {
-                0
-            };
-            [(ImsicRegister::Pending(index as u8), 0), (ImsicRegister::Enable(index as u8), enable)]
-        });
+        let bitmaps = (0..register_count)
+            .step_by(selector_stride)
+            .flat_map(|index| {
+                let enable = if index == word * selector_stride {
+                    1usize << (identity % usize::BITS as usize)
+                } else {
+                    0
+                };
+                [
+                    (ImsicRegister::Pending(index as u8), 0),
+                    (ImsicRegister::Enable(index as u8), enable),
+                ]
+            });
         let writes = [
             (ImsicRegister::Delivery, Eidelivery::DISABLED),
             (ImsicRegister::Threshold, Eithreshold::ALL),

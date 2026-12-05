@@ -3,8 +3,6 @@
 //! The [AX45MP-1C Processor Reference Manual](https://www.andestech.com/wp-content/uploads/AX45MP-1C-Rev.-5.0.0-Datasheet.pdf),
 //! §§7.6–7.7 and §16.12.14, defines the cache operations and their privilege requirements.
 
-use core::arch::asm;
-
 pub use riscv_csr_spec::vendor::andes::*;
 
 /// Issues `operation` for the cache line containing `address`.
@@ -21,19 +19,24 @@ pub use riscv_csr_spec::vendor::andes::*;
 ///    dirty bytes or writing them back preserves all live Rust values and references.
 #[inline(always)]
 pub unsafe fn maintain_line(address: usize, operation: CacheLineOperation) {
+    let command = operation as usize;
     // SAFETY: The caller owns the CCTL address/command pair and affected memory range.
-    unsafe {
-        asm!(
-            "fence",
-            "csrw {addr_csr}, {addr}",
-            "csrw {cmd_csr}, {cmd}",
-            addr_csr = const Ucctlbeginaddr::NUMBER,
-            cmd_csr = const Ucctlcommand::NUMBER,
-            addr = in(reg) address,
-            cmd = in(reg) operation as usize,
-            options(nostack),
-        );
-    }
+    riscv_only!(
+        unsafe {
+            core::arch::asm!(
+                "fence",
+                "csrw {addr_csr}, {addr}",
+                "csrw {cmd_csr}, {cmd}",
+                addr_csr = const Ucctlbeginaddr::NUMBER,
+                cmd_csr = const Ucctlcommand::NUMBER,
+                addr = in(reg) address,
+                cmd = in(reg) command,
+                options(nostack),
+            );
+        },
+        address,
+        command
+    )
 }
 
 /// Issues a writeback and invalidation of the entire L1 data cache.
@@ -47,13 +50,13 @@ pub unsafe fn maintain_line(address: usize, operation: CacheLineOperation) {
 #[inline(always)]
 pub unsafe fn write_back_and_invalidate_all() {
     // SAFETY: The caller owns the CCTL command port and permits whole-cache maintenance.
-    unsafe {
-        asm!(
+    riscv_only!(unsafe {
+        core::arch::asm!(
             "fence",
             "csrw {cmd_csr}, {cmd}",
             cmd_csr = const Ucctlcommand::NUMBER,
             cmd = in(reg) Ucctlcommand::L1D_WBINVAL_ALL,
             options(nostack),
         );
-    }
+    })
 }
