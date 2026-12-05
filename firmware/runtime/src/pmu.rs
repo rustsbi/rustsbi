@@ -2,13 +2,50 @@
 
 use csr::{
     Clear, Read, Set, Write,
-    standard::isa::privileged::machine::{
-        self, InhibitedCounters, Mcountinhibit, Mcycle, Minstret,
+    standard::isa::privileged::{
+        machine::{self, InhibitedCounters, Mcountinhibit, Mcycle, Minstret, Mip},
+        supervisor::Scountovf,
     },
 };
 pub use machine::{HardwareCounter, HpmCounter};
 
 use crate::{Error, Result};
+
+/// Reports whether the current hart implements the Sscofpmf overflow CSR.
+pub fn has_sscofpmf() -> bool {
+    crate::irq::with_local_disabled(|_| {
+        // SAFETY: Recovery is ready before accessing the optional CSR.
+        crate::recovery::is_ready() && unsafe { Scountovf::try_read() }.is_ok()
+    })
+}
+
+/// Clears the counter's Sscofpmf overflow flag if no overflow interrupt is pending.
+///
+/// # Safety
+/// Execute in M-mode with CSR recovery active and this counter inhibited.
+/// Coordinate other users of its event selector.
+pub unsafe fn clear_overflow_flag(counter: HpmCounter) -> Result<()> {
+    crate::irq::with_local_disabled(|_| {
+        if Mip::read().get(Mip::LCOFIP) {
+            return Ok(());
+        }
+        // SAFETY: The caller owns the inhibited selector. On RV32 the
+        // Sscofpmf overflow bit is in the selector's high word.
+        unsafe {
+            #[cfg(target_pointer_width = "32")]
+            {
+                let value = machine::try_read_mhpmeventh(counter)?;
+                machine::try_write_mhpmeventh(counter, value & !(1 << 31))?;
+            }
+            #[cfg(target_pointer_width = "64")]
+            {
+                let value = machine::try_read_mhpmevent(counter)?;
+                machine::try_write_mhpmevent(counter, value & !(1 << 63))?;
+            }
+        }
+        Ok(())
+    })
+}
 
 /// Programs the event selector for a hardware performance counter.
 ///
