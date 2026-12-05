@@ -134,6 +134,8 @@ pub(crate) fn reset_overflow_state() {
 /// PMU state for hardware and firmware performance counters.
 #[repr(C)]
 pub struct PmuState {
+    /// Whether this hart implements the standard overflow flags.
+    sscofpmf: Option<bool>,
     active_event: [usize; PMU_HARDWARE_COUNTER_MAX + PMU_FIRMWARE_COUNTER_MAX],
     /// Bitmap of active firmware counters, with one bit per counter.
     fw_counter_state: usize,
@@ -150,6 +152,7 @@ pub struct PmuState {
 impl PmuState {
     fn reset(&mut self, widths: [u8; PMU_HARDWARE_COUNTER_MAX]) {
         let mut next = Self::new(widths);
+        next.sscofpmf = Some(self.sscofpmf.unwrap_or_else(pmu::has_sscofpmf));
         next.event_config_failed = self.event_config_failed & next.mhpm_mask;
         *self = next;
     }
@@ -173,6 +176,7 @@ impl PmuState {
         }
 
         Self {
+            sscofpmf: None,
             active_event,
             fw_counter_state: 0,
             fw_counter: [0; PMU_FIRMWARE_COUNTER_MAX],
@@ -293,6 +297,31 @@ impl PmuState {
         }
         let fw_idx = counter_idx - self.hw_counters_num;
         self.fw_counter_state & (1 << fw_idx) != 0
+    }
+
+    fn start_hw_counter(
+        &self,
+        counter: HardwareCounter,
+        new_value: u64,
+        is_update_value: bool,
+        overflow_control: &dyn PmuOverflowControl,
+    ) -> Result<(), StartCounterErr> {
+        if !pmu::is_inhibited(counter) {
+            return Err(StartCounterErr::AlreadyStart);
+        }
+
+        if let HardwareCounter::Hpm(counter) = counter
+            && self.sscofpmf == Some(true)
+        {
+            // SAFETY: The SBI trap provides recovery and the PMU lock owns the inhibited selector.
+            unsafe { pmu::clear_overflow_flag(counter) }.map_err(StartCounterErr::Hardware)?;
+        }
+        if is_update_value {
+            write_mhpmcounter(counter, new_value);
+        }
+
+        overflow_control.prepare_start(counter);
+        set_counter_inhibited(counter, false).map_err(StartCounterErr::Hardware)
     }
 
     fn stop_hw_counter(
@@ -516,7 +545,7 @@ impl Pmu for SbiPmu {
                 pmu_state.start_fw_counter(counter_idx, initial_value, is_update_value)
             } else {
                 match pmu_state.hardware_counter(counter_idx) {
-                    Some(counter) => start_hardware_counter(
+                    Some(counter) => pmu_state.start_hw_counter(
                         counter,
                         initial_value,
                         is_update_value,
@@ -771,7 +800,8 @@ fn configure_counter(
             return Err(SbiRet::invalid_param());
         };
         if auto_start {
-            start_hardware_counter(counter, 0, clear_value, overflow_control)
+            pmu_state
+                .start_hw_counter(counter, 0, clear_value, overflow_control)
                 .map_err(|_| SbiRet::not_supported())?;
         } else if clear_value {
             write_mhpmcounter(counter, 0);
@@ -797,25 +827,6 @@ fn set_counter_inhibited(counter: HardwareCounter, inhibited: bool) -> Result<()
     // SAFETY: The PMU lock covers this hart and CYCLE_CONTROL serializes CY
     // updates with requests on harts that may share the cycle counter.
     unsafe { pmu::set_inhibited(counter, inhibited) }
-}
-
-fn start_hardware_counter(
-    counter: HardwareCounter,
-    new_value: u64,
-    is_update_value: bool,
-    overflow_control: &dyn PmuOverflowControl,
-) -> Result<(), StartCounterErr> {
-    if !pmu::is_inhibited(counter) {
-        return Err(StartCounterErr::AlreadyStart);
-    }
-
-    if is_update_value {
-        write_mhpmcounter(counter, new_value);
-    }
-
-    overflow_control.prepare_start(counter);
-
-    set_counter_inhibited(counter, false).map_err(StartCounterErr::Hardware)
 }
 
 /// Failure to stop a performance counter.
