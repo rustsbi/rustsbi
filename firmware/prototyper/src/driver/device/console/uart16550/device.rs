@@ -3,8 +3,7 @@
 use bitflags::bitflags;
 use core::mem::size_of;
 use runtime::{
-    Result,
-    console::ConsoleDevice,
+    console::{ConsoleDevice, Error, Result},
     memory::{MemoryRegistry, MmioRegion},
 };
 
@@ -48,11 +47,13 @@ pub(in crate::driver::device::console) struct U8RegisterAccess(MmioRegion);
 
 impl RegisterAccess for U8RegisterAccess {
     fn read(&self, register: Register) -> Result<u8> {
-        self.0.read(register.index())
+        self.0.read(register.index()).map_err(|_| Error::Failed)
     }
 
     fn write(&self, register: Register, value: u8) -> Result<()> {
-        self.0.write(register.index(), value)
+        self.0
+            .write(register.index(), value)
+            .map_err(|_| Error::Failed)
     }
 }
 
@@ -64,11 +65,13 @@ impl RegisterAccess for U32RegisterAccess {
         self.0
             .read::<u32>(register.index() * size_of::<u32>())
             .map(|value| value as u8)
+            .map_err(|_| Error::Failed)
     }
 
     fn write(&self, register: Register, value: u8) -> Result<()> {
         self.0
             .write(register.index() * size_of::<u32>(), u32::from(value))
+            .map_err(|_| Error::Failed)
     }
 }
 
@@ -82,7 +85,7 @@ impl Device<U8RegisterAccess> {
     pub(in crate::driver::device::console) fn init(
         description: DescU8,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let DescU8 { registers } = description;
         Ok(Self {
             registers: U8RegisterAccess(memory.acquire(registers)?),
@@ -95,7 +98,7 @@ impl Device<U32RegisterAccess> {
     pub(in crate::driver::device::console) fn init(
         description: DescU32,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let DescU32 { registers } = description;
         Ok(Self {
             registers: U32RegisterAccess(memory.acquire(registers)?),

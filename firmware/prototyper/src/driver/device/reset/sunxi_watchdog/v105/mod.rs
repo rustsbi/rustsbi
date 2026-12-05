@@ -11,7 +11,7 @@
 mod description;
 mod device;
 
-use runtime::{PlatformView, Result};
+use runtime::PlatformView;
 
 use crate::devicetree::is_compatible;
 
@@ -22,7 +22,7 @@ pub(in super::super) use device::V105Watchdog;
 const COMPATIBLE: &str = "allwinner,wdt-v105";
 
 /// Discovers the watchdog and its optional RTC reset gate.
-pub(in super::super) fn describe(platform: &PlatformView<'_>) -> Result<Option<Desc>> {
+pub(in super::super) fn describe(platform: &PlatformView<'_>) -> runtime::Result<Option<Desc>> {
     let registers = find(platform, |node, _| {
         if is_compatible(node, COMPATIBLE) {
             return primary_registers(platform, node).map(Some);

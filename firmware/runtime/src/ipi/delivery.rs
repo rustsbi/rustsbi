@@ -11,9 +11,8 @@
 //! The memory-ordering instructions are defined by the RISC-V ISA:
 //! <https://docs.riscv.org/reference/isa/unpriv/rv32.html>.
 
-use super::{Device, Ipi, IpiEvent};
+use super::{Device, Error, Ipi, IpiEvent, Result};
 use crate::{
-    Error, Result,
     hart::HartId,
     instruction::{O, W, fence},
     irq::LocalIrqDisabled,
@@ -26,14 +25,16 @@ use csr::{
 impl Ipi {
     /// Sends a firmware event to the target harts.
     ///
-    /// Returns [`Error::NotReady`] if the event has no registered handler.
+    /// Returns [`Error::Failed`] if the event has no registered handler or
+    /// a hardware signal fails.
+    ///
     /// Each target's event is published before the hardware is signalled.
     /// If a signal fails, later targets are not processed and the failed target's
     /// event may remain pending.
     /// A later IPI may deliver that event.
     pub fn send(&self, event: IpiEvent, targets: impl IntoIterator<Item = HartId>) -> Result<()> {
         if self.handler(event).is_none() {
-            return Err(Error::NotReady);
+            return Err(Error::Failed);
         }
         for hart in targets {
             self.post(hart, event);
@@ -76,11 +77,12 @@ impl Ipi {
     }
 
     /// Initializes this hart's IPI state after Runtime installs its trap entry.
-    pub(crate) fn init_hart(&self, irq: &LocalIrqDisabled) -> Result<()> {
+    pub(crate) fn init_hart(&self, irq: &LocalIrqDisabled) -> crate::Result<()> {
         if let Device::External { imsic, .. } = &self.device {
             imsic.init_hart(irq)?;
         }
-        self.acknowledge(irq).map(|_| ())
+        self.acknowledge(irq)?;
+        Ok(())
     }
 
     pub(crate) fn enable_interrupt(&self, _irq: &LocalIrqDisabled) {

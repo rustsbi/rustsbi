@@ -2,7 +2,7 @@
 
 use core::mem::{align_of, size_of};
 
-use runtime::{Error, FdtNode, PlatformView, Result, memory::RegRange};
+use runtime::{Error, FdtNode, PlatformView, memory::RegRange};
 
 use super::super::primary_registers;
 use crate::devicetree::is_compatible;
@@ -27,7 +27,7 @@ impl ActionDesc {
         platform: &'view PlatformView<'tree>,
         node: FdtNode<'view, 'tree>,
         parent: Option<FdtNode<'view, 'tree>>,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let provider = Self::resolve_provider(platform, node, parent)?;
         Self::validate_provider(provider)?;
 
@@ -54,7 +54,7 @@ impl ActionDesc {
         })
     }
 
-    fn value_and_mask(value: Option<u32>, mask: Option<u32>) -> Result<(u32, u32)> {
+    fn value_and_mask(value: Option<u32>, mask: Option<u32>) -> runtime::Result<(u32, u32)> {
         // If only one of `value` and `mask` is present,
         // use it as the value for a full-word write.
         match (value, mask) {
@@ -64,7 +64,7 @@ impl ActionDesc {
         }
     }
 
-    fn read_u32(node: FdtNode<'_, '_>, name: &str) -> Result<Option<u32>> {
+    fn read_u32(node: FdtNode<'_, '_>, name: &str) -> runtime::Result<Option<u32>> {
         node.property(name)
             .map(|property| {
                 let bytes = property.value.try_into().map_err(|_| Error::InvalidArgs)?;
@@ -77,7 +77,7 @@ impl ActionDesc {
         platform: &'view PlatformView<'tree>,
         node: FdtNode<'view, 'tree>,
         parent: Option<FdtNode<'view, 'tree>>,
-    ) -> Result<FdtNode<'view, 'tree>> {
+    ) -> runtime::Result<FdtNode<'view, 'tree>> {
         // Without `regmap`, the binding uses the parent node
         // as the syscon provider.
         match Self::read_u32(node, "regmap")? {
@@ -100,7 +100,7 @@ impl ActionDesc {
         }
     }
 
-    fn validate_provider(node: FdtNode<'_, '_>) -> Result<()> {
+    fn validate_provider(node: FdtNode<'_, '_>) -> runtime::Result<()> {
         // The driver supports only 32-bit little-endian syscon registers.
         if !is_compatible(node, "syscon")
             || Self::read_u32(node, "reg-io-width")?.is_some_and(|width| width != 4)

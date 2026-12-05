@@ -12,7 +12,7 @@
 mod description;
 mod device;
 
-use runtime::{PlatformView, Result};
+use runtime::PlatformView;
 
 use description::ActionDesc;
 pub(super) use description::Desc;
@@ -22,7 +22,7 @@ const POWEROFF_COMPATIBLE: &str = "syscon-poweroff";
 const REBOOT_COMPATIBLE: &str = "syscon-reboot";
 
 /// Discovers the highest-priority poweroff and reboot actions.
-pub(super) fn describe(platform: &PlatformView<'_>) -> Result<Option<Desc>> {
+pub(super) fn describe(platform: &PlatformView<'_>) -> runtime::Result<Option<Desc>> {
     let mut poweroff = None;
     let mut reboot = None;
     platform.try_for_each_enabled_node(|node, parent, _| {

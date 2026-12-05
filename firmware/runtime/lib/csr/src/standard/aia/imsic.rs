@@ -3,11 +3,11 @@
 //! The [IMSIC specification](https://docs.riscv.org/reference/aia/v1.0/IMSIC.html)
 //! defines the registers accessed through the `miselect` and `mireg` window.
 
-use core::arch::asm;
-
-use crate::{Read, Write};
 pub use riscv_csr_spec::standard::aia::imsic::*;
-use riscv_csr_spec::standard::isa::privileged::machine::{Mireg, Miselect};
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+use crate::standard::isa::privileged::machine::Mireg;
+use crate::standard::isa::privileged::machine::Miselect;
+use crate::{Read, Write};
 
 /// Writes registers in the current hart's machine interrupt file, in order.
 ///
@@ -32,7 +32,10 @@ pub unsafe fn write_machine_registers(
         // SAFETY: The caller owns this window and supplies an accessible register and value.
         unsafe {
             Miselect::write(selector);
-            asm!("csrw {}, {}", const Mireg::NUMBER, in(reg) value, options(nostack));
+            riscv_only!(
+                core::arch::asm!("csrw {}, {}", const Mireg::NUMBER, in(reg) value, options(nostack)),
+                value
+            )
         }
         Some(())
     });

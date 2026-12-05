@@ -1,12 +1,9 @@
 //! SiFive test finisher MMIO device.
 
-use core::{
-    convert::Infallible,
-    mem::{align_of, size_of},
-};
+use core::mem::{align_of, size_of};
 use runtime::{
-    Error, Result,
     memory::{MemoryRegistry, MmioRegion},
+    reset::{Error, Result},
 };
 
 use super::super::{ResetDevice, ResetReason, ResetRequest, ResetType};
@@ -70,11 +67,11 @@ impl SifiveTestDevice {
     pub(in crate::driver::device::reset) fn init(
         description: Desc,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let Desc { registers } = description;
         let registers = registers.subrange(0, SPAN)?;
         if !registers.start().is_aligned_to(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(runtime::Error::InvalidArgs);
         }
         Ok(Self {
             registers: memory.acquire(registers)?,
@@ -82,13 +79,13 @@ impl SifiveTestDevice {
     }
 
     /// Issues a finisher command and waits for reset or poweroff.
-    fn finish(&mut self, command: FinishCommand) -> Result<Infallible> {
+    fn finish(&mut self, command: FinishCommand) -> Result<!> {
         if self
             .registers
             .write(Register::Finish.offset(), command.0)
             .is_err()
         {
-            return Err(Error::IoError);
+            return Err(Error::Failed);
         }
         loop {
             runtime::instruction::wait_for_interrupt();
@@ -97,9 +94,9 @@ impl SifiveTestDevice {
 }
 
 impl ResetDevice for SifiveTestDevice {
-    fn system_reset(&mut self, request: ResetRequest) -> Result<Infallible> {
+    fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         let Some(command) = FinishCommand::for_request(request) else {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         };
         self.finish(command)
     }

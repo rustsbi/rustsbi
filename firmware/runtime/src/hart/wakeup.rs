@@ -34,5 +34,6 @@ pub(super) fn wake(hart: HartId) -> Result<()> {
     {
         return Ok(());
     }
-    ipi::get().ok_or(Error::IoError)?.send_hardware_ipi(hart)
+    ipi::get().ok_or(Error::IoError)?.send_hardware_ipi(hart)?;
+    Ok(())
 }

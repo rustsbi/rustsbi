@@ -85,7 +85,7 @@ pub(crate) fn init(
     let ipi = runtime_ipi::get().map(|_| SbiIpi);
     events::install(pmu.as_ref().map(|_| pmu::runtime_counters()));
 
-    let console = runtime_console::get().map(|_| SbiConsole::new(supervisor_memory));
+    let console = runtime_console::get().map_or(None, |_| Some(SbiConsole::new(supervisor_memory)));
     let ipi_available = ipi.is_some();
     let hsm = ipi_available.then(|| SbiHsm::new(hardware_wakeup, supervisor_memory));
     let dispatcher: &'static SbiDispatcher = Box::leak(Box::new(SbiDispatcher {

@@ -11,7 +11,7 @@ mod sunxi_watchdog;
 mod syscon;
 
 use runtime::{
-    Error, FdtNode, PlatformView, Result,
+    Error, FdtNode, PlatformView,
     memory::{MemoryRegistry, RegRange},
 };
 
@@ -25,7 +25,7 @@ pub(crate) use runtime::reset::{ResetDevice, ResetReason, ResetRequest, ResetTyp
 pub(crate) use selection::{Desc, describe};
 
 /// Initializes the selected device and transfers ownership to Runtime.
-pub(crate) fn init(description: Desc, memory: &mut MemoryRegistry) -> Result<()> {
+pub(crate) fn init(description: Desc, memory: &mut MemoryRegistry) -> runtime::Result<()> {
     match description {
         Desc::SifiveTest(desc) => runtime::reset::init(SifiveTestDevice::init(desc, memory)?),
         Desc::SpacemitP1(desc) => runtime::reset::init(P1Pmic::init(desc, memory)?),
@@ -36,6 +36,9 @@ pub(crate) fn init(description: Desc, memory: &mut MemoryRegistry) -> Result<()>
     }
 }
 
-fn primary_registers(platform: &PlatformView<'_>, node: FdtNode<'_, '_>) -> Result<RegRange> {
+fn primary_registers(
+    platform: &PlatformView<'_>,
+    node: FdtNode<'_, '_>,
+) -> runtime::Result<RegRange> {
     platform.device_register(node)?.ok_or(Error::InvalidArgs)
 }

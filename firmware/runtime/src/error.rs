@@ -3,6 +3,8 @@
 use core::fmt;
 use rustsbi::SbiRet;
 
+use crate::console;
+
 /// An error returned by a Runtime operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -60,6 +62,15 @@ impl fmt::Display for Error {
             Self::NotEnoughResources => "resource unavailable",
             Self::Overflow => "arithmetic overflow",
         })
+    }
+}
+
+impl From<console::Error> for Error {
+    fn from(error: console::Error) -> Self {
+        match error {
+            console::Error::Denied => Self::AccessDenied,
+            console::Error::Failed => Self::IoError,
+        }
     }
 }
 

@@ -3,6 +3,7 @@
 //! [FENCE](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#fence),
 //! [FENCE.I](https://docs.riscv.org/reference/isa/v20260120/unpriv/zifencei.html) and
 //! [WFI](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#wfi).
+//! The instruction wrappers panic on non-RISC-V targets.
 
 use core::{marker::PhantomData, ops::BitOr};
 
@@ -73,13 +74,20 @@ pub fn fence<P: AccessSet, S: AccessSet>(_: P, _: S) {
         assert!(P::BITS > 0 && P::BITS < 16);
         assert!(S::BITS > 0 && S::BITS < 16);
     }
-    // SAFETY: Both masks fit the FENCE immediate and fm is zero.
-    unsafe {
-        core::arch::asm!(
-            ".insn i 0x0f, 0, x0, x0, {sets}",
-            sets = const ((P::BITS as u16) << 4 | S::BITS as u16),
-            options(nostack, preserves_flags),
-        );
+    cfg_select! {
+        any(target_arch = "riscv32", target_arch = "riscv64") => {
+            // SAFETY: Both masks fit the FENCE immediate and fm is zero.
+            unsafe {
+                core::arch::asm!(
+                    ".insn i 0x0f, 0, x0, x0, {sets}",
+                    sets = const ((P::BITS as u16) << 4 | S::BITS as u16),
+                    options(nostack, preserves_flags),
+                );
+            }
+        }
+        _ => {
+            panic!("FENCE requires RISC-V")
+        }
     }
 }
 
@@ -88,8 +96,15 @@ pub fn fence<P: AccessSet, S: AccessSet>(_: P, _: S) {
 /// This instruction traps if the hart does not implement Zifencei.
 #[inline]
 pub fn fence_i() {
-    // SAFETY: FENCE.I synchronizes this hart's instruction fetches.
-    unsafe { arch::fence_i() };
+    cfg_select! {
+        any(target_arch = "riscv32", target_arch = "riscv64") => {
+            // SAFETY: FENCE.I synchronizes this hart's instruction fetches.
+            unsafe { arch::fence_i() };
+        }
+        _ => {
+            panic!("FENCE.I requires RISC-V")
+        }
+    }
 }
 
 /// Hints that the hart may stall until an interrupt needs servicing.
@@ -98,6 +113,13 @@ pub fn fence_i() {
 /// condition after it returns. Restricted execution may raise an exception.
 #[inline]
 pub fn wait_for_interrupt() {
-    // SAFETY: WFI only hints that this hart may stall.
-    unsafe { arch::wfi() };
+    cfg_select! {
+        any(target_arch = "riscv32", target_arch = "riscv64") => {
+            // SAFETY: WFI only hints that this hart may stall.
+            unsafe { arch::wfi() };
+        }
+        _ => {
+            panic!("WFI requires RISC-V")
+        }
+    }
 }

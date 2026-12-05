@@ -1,6 +1,6 @@
 [toolchain]
 profile = "minimal"
-channel = "nightly-2026-05-11"
+channel = "nightly-2026-08-25"
 components = ["rustfmt", "clippy", "llvm-tools-preview", "rust-src"]
 targets = [
     "riscv32imac-unknown-none-elf",

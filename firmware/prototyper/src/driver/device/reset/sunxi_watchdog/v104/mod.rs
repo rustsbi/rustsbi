@@ -12,7 +12,7 @@
 mod description;
 mod device;
 
-use runtime::{FdtNode, PlatformView, Result};
+use runtime::{FdtNode, PlatformView};
 
 use super::super::primary_registers;
 pub(in super::super) use description::Desc;
@@ -25,7 +25,7 @@ pub(in super::super) fn describe(
     platform: &PlatformView<'_>,
     node: FdtNode<'_, '_>,
     timebase_frequency_hz: Option<u32>,
-) -> Result<Option<Desc>> {
+) -> runtime::Result<Option<Desc>> {
     let Some(compatibles) = node.compatible() else {
         return Ok(None);
     };

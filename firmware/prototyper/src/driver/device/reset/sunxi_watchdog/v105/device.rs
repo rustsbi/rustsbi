@@ -1,13 +1,10 @@
 //! Sunxi V105 watchdog MMIO device.
 
-use core::{
-    convert::Infallible,
-    mem::{align_of, size_of},
-};
+use core::mem::{align_of, size_of};
 use runtime::{
-    Error, Result,
     instruction::{ALL, fence},
     memory::{MemoryRegistry, MmioRegion},
+    reset::{Error, Result},
 };
 
 use super::super::super::{ResetDevice, ResetReason, ResetRequest, ResetType};
@@ -37,21 +34,21 @@ impl V105Watchdog {
     pub(in crate::driver::device::reset) fn init(
         description: Desc,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let Desc {
             registers,
             reset_gate,
         } = description;
         let registers = registers.subrange(0, REGISTER_SPAN)?;
         if !registers.start().is_aligned_to(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(runtime::Error::InvalidArgs);
         }
         let registers = memory.acquire(registers)?;
         let reset_gate = reset_gate
             .map(|registers| {
                 let gate = registers.subrange(RESET_GATE_OFFSET, size_of::<u32>())?;
                 if !gate.start().is_aligned_to(align_of::<u32>()) {
-                    return Err(Error::InvalidArgs);
+                    return Err(runtime::Error::InvalidArgs);
                 }
                 memory.acquire(gate)
             })
@@ -62,7 +59,7 @@ impl V105Watchdog {
         })
     }
 
-    fn start_reset(&mut self) -> Result<()> {
+    fn start_reset(&mut self) -> runtime::Result<()> {
         fence(ALL, ALL);
         if let Some(gate) = &self.reset_gate {
             let value = u32::from_le(gate.read::<u32>(0)?) | RESET_GATE_ENABLE;
@@ -89,19 +86,20 @@ impl V105Watchdog {
 }
 
 impl ResetDevice for V105Watchdog {
-    fn system_reset(&mut self, request: ResetRequest) -> Result<Infallible> {
+    fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         // The watchdog can trigger a reset but cannot power off the system,
         // and it has no field for an SBI- or vendor-specific reason.
-        if !matches!(
-            (request.reset_type(), request.reset_reason()),
+        match (request.reset_type(), request.reset_reason()) {
             (
                 ResetType::ColdReboot | ResetType::WarmReboot,
                 ResetReason::NoReason | ResetReason::SystemFailure,
-            )
-        ) {
-            return Err(Error::InvalidArgs);
+            ) => {}
+            (ResetType::Shutdown, ResetReason::NoReason | ResetReason::SystemFailure) => {
+                return Err(Error::NotSupported);
+            }
+            _ => return Err(Error::InvalidParam),
         }
-        self.start_reset().map_err(|_| Error::IoError)?;
+        self.start_reset().map_err(|_| Error::Failed)?;
         loop {
             runtime::instruction::wait_for_interrupt();
         }

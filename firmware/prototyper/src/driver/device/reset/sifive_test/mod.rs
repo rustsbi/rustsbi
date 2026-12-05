@@ -8,7 +8,7 @@
 mod description;
 mod device;
 
-use runtime::{FdtNode, PlatformView, Result};
+use runtime::{FdtNode, PlatformView};
 
 use crate::devicetree::is_compatible;
 
@@ -17,7 +17,10 @@ pub(super) use description::Desc;
 pub(super) use device::SifiveTestDevice;
 
 /// Parses the SiFive test finisher without acquiring its MMIO region.
-pub(super) fn describe(platform: &PlatformView<'_>, node: FdtNode<'_, '_>) -> Result<Option<Desc>> {
+pub(super) fn describe(
+    platform: &PlatformView<'_>,
+    node: FdtNode<'_, '_>,
+) -> runtime::Result<Option<Desc>> {
     if !is_compatible(node, "sifive,test0") {
         return Ok(None);
     }

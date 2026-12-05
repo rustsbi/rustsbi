@@ -3,8 +3,7 @@
 use bitflags::bitflags;
 use core::mem::size_of;
 use runtime::{
-    Result,
-    console::ConsoleDevice,
+    console::{ConsoleDevice, Error, Result},
     memory::{MemoryRegistry, MmioRegion},
 };
 
@@ -73,7 +72,7 @@ impl Device {
     pub(in crate::driver::device::console) fn init(
         description: Desc,
         memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
+    ) -> runtime::Result<Self> {
         let Desc { registers } = description;
         let uart = Self {
             registers: memory.acquire(registers)?,
@@ -89,11 +88,13 @@ impl Device {
     }
 
     fn read_reg(&self, reg: Register) -> Result<u32> {
-        self.registers.read(reg.offset())
+        self.registers.read(reg.offset()).map_err(|_| Error::Failed)
     }
 
     fn write_reg(&self, reg: Register, value: u32) -> Result<()> {
-        self.registers.write(reg.offset(), value)
+        self.registers
+            .write(reg.offset(), value)
+            .map_err(|_| Error::Failed)
     }
 
     /// Reads one received byte, or `None` when the receive FIFO is empty.

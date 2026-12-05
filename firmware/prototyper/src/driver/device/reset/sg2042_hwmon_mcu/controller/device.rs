@@ -20,7 +20,7 @@ use bitflags::bitflags;
 use core::mem::{align_of, size_of};
 use core::time::Duration;
 use runtime::{
-    Error, Result,
+    Error,
     memory::{MemoryRegistry, MmioRegion},
     timer,
 };
@@ -90,7 +90,7 @@ impl Timebase {
         whole_seconds.saturating_add(fractional)
     }
 
-    fn elapsed(self, start: u64, duration: Duration) -> Result<bool> {
+    fn elapsed(self, start: u64, duration: Duration) -> runtime::Result<bool> {
         let now = timer::now()?.ok_or(Error::IoError)?;
         Ok(now.wrapping_sub(start) >= self.ticks_for(duration))
     }
@@ -109,7 +109,10 @@ pub(in super::super) struct DwI2cController {
 }
 
 impl DwI2cController {
-    pub(in super::super) fn init(description: Desc, memory: &mut MemoryRegistry) -> Result<Self> {
+    pub(in super::super) fn init(
+        description: Desc,
+        memory: &mut MemoryRegistry,
+    ) -> runtime::Result<Self> {
         let timebase = Timebase::new(
             description
                 .timebase_frequency_hz
@@ -127,16 +130,16 @@ impl DwI2cController {
     }
 
     #[inline]
-    fn read(&self, register: Register) -> Result<u32> {
+    fn read(&self, register: Register) -> runtime::Result<u32> {
         self.registers.read(register.offset())
     }
 
     #[inline]
-    fn write(&self, register: Register, value: u32) -> Result<()> {
+    fn write(&self, register: Register, value: u32) -> runtime::Result<()> {
         self.registers.write(register.offset(), value)
     }
 
-    fn disable(&self) -> Result<()> {
+    fn disable(&self) -> runtime::Result<()> {
         self.write(Register::Enable, 0)?;
         let start = timer::now()?.ok_or(Error::IoError)?;
         loop {
@@ -150,7 +153,7 @@ impl DwI2cController {
         }
     }
 
-    fn drain_rx_fifo(&self) -> Result<()> {
+    fn drain_rx_fifo(&self) -> runtime::Result<()> {
         let start = timer::now()?.ok_or(Error::IoError)?;
         while Status::from_bits_retain(self.read(Register::Status)?)
             .contains(Status::RX_FIFO_NOT_EMPTY)
@@ -164,7 +167,7 @@ impl DwI2cController {
         Ok(())
     }
 
-    fn prepare_target(&self, device: I2cAddress) -> Result<()> {
+    fn prepare_target(&self, device: I2cAddress) -> runtime::Result<()> {
         self.disable()?;
         let _ = self.read(Register::ClrTxAbrt)?;
         let _ = self.read(Register::ClrStopDet)?;
@@ -173,7 +176,7 @@ impl DwI2cController {
         self.write(Register::Enable, 1)
     }
 
-    fn wait_ready<F>(&self, mut done_fn: F) -> Result<()>
+    fn wait_ready<F>(&self, mut done_fn: F) -> runtime::Result<()>
     where
         F: FnMut(Status, RawIntrStat) -> bool,
     {
@@ -200,9 +203,9 @@ impl DwI2cController {
         device: I2cAddress,
         disable_policy: DisablePolicy,
         op_fn: F,
-    ) -> Result<T>
+    ) -> runtime::Result<T>
     where
-        F: FnOnce(&Self) -> Result<T>,
+        F: FnOnce(&Self) -> runtime::Result<T>,
     {
         self.prepare_target(device)?;
         match op_fn(self) {
@@ -223,7 +226,11 @@ impl DwI2cController {
     }
 
     /// Reads one byte from a device register.
-    pub(in super::super) fn read_register(&self, device: I2cAddress, register: u8) -> Result<u8> {
+    pub(in super::super) fn read_register(
+        &self,
+        device: I2cAddress,
+        register: u8,
+    ) -> runtime::Result<u8> {
         self.with_target(device, DisablePolicy::Strict, |ctrl| {
             ctrl.wait_ready(|status, _| status.contains(Status::TX_FIFO_EMPTY))?;
             ctrl.write(Register::DataCmd, u32::from(register))?;
@@ -239,7 +246,7 @@ impl DwI2cController {
         device: I2cAddress,
         register: u8,
         value: u8,
-    ) -> Result<()> {
+    ) -> runtime::Result<()> {
         // Once STOP_DET, TX_FIFO_EMPTY, and !MST_ACTIVITY confirm the write
         // has completed, tolerate a trailing disable timeout (e.g., if the
         // target MCU already begins poweroff/reboot).

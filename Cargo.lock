@@ -582,6 +582,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustversion"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
 name = "sbi-rt"
 version = "0.0.4"
 dependencies = [
@@ -593,6 +599,7 @@ name = "sbi-spec"
 version = "0.0.10"
 dependencies = [
  "bitflags",
+ "rustversion",
  "static_assertions",
 ]
 
