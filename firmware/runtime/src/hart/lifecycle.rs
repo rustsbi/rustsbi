@@ -5,7 +5,7 @@ use crate::{Error, Result, instruction, ipi, irq};
 use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use csr::standard::isa::values::status::Privilege;
 
 use super::HartId;
@@ -44,6 +44,9 @@ impl HartStateCell {
 unsafe impl Sync for HartStateCell {}
 
 static HART_STATES: Once<Box<[HartStateCell]>> = Once::new();
+// Each hart publishes and consumes only its own transfer. The count lets
+// ordinary ecalls skip the hart lookup while all transfer slots are empty.
+static PENDING_TRANSFERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Protocol-independent hart lifecycle state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -301,8 +304,12 @@ impl ResumeTicket {
         // SAFETY:
         // 1. The ticket owns the cell while it is resume-pending.
         // 2. The same hart's ecall return path consumes the marker.
-        unsafe {
-            *self.cell.transfer.get() = Some(ControlTransfer::NonRetentiveResume(self.stage));
+        let slot = unsafe { &mut *self.cell.transfer.get() };
+        if slot
+            .replace(ControlTransfer::NonRetentiveResume(self.stage))
+            .is_none()
+        {
+            PENDING_TRANSFERS.fetch_add(1, Ordering::Relaxed);
         }
         self.cell.state.store(STATE_STARTED, Ordering::Release);
         self.committed = true;
@@ -318,11 +325,17 @@ impl Drop for ResumeTicket {
 }
 
 /// Takes the one-shot machine control transfer marker for the dispatch hart.
-pub(crate) fn take_control_transfer(hart: HartId) -> Option<ControlTransfer> {
-    assert_eq!(hart, current_hart());
+pub(crate) fn take_control_transfer() -> Option<ControlTransfer> {
+    // The publishing hart sees its own increment. It does not read any
+    // other hart's transfer slot.
+    if PENDING_TRANSFERS.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
     // SAFETY: The identity belongs to the calling hart, which consumes only
     // its own marker in the M-mode ecall return path.
-    unsafe { (*cell(hart).transfer.get()).take() }
+    let transfer = unsafe { (*cell(current_hart()).transfer.get()).take() }?;
+    PENDING_TRANSFERS.fetch_sub(1, Ordering::Relaxed);
+    Some(transfer)
 }
 
 #[inline]
