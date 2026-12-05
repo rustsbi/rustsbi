@@ -36,16 +36,22 @@ pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo) -> Result<(), Er
     // SAFETY: The firmware's `sbi_policy` symbol has the declared ABI and
     // handles ecalls only after its policy state has been initialized.
     let ret = unsafe { __rustsbi_runtime_handle_ecall(regs.a7, regs.a6, args) };
+    match hart::take_control_transfer(hart) {
+        Some(hart::ControlTransfer::NonRetentiveResume(next)) => {
+            enter_next_stage(frame, next);
+            return Ok(());
+        }
+        Some(hart::ControlTransfer::CompleteSse) if super::sse::complete(frame, info, xlen) => {
+            return Ok(());
+        }
+        _ => {}
+    }
+    let regs = &mut frame.general;
     (regs.a0, regs.a1) = match xlen {
         Xlen::X32 => (ret.error as i32 as usize, ret.value as i32 as usize),
         Xlen::X64 => (ret.error, ret.value),
     };
     frame.advance_pc(4, xlen);
-
-    if let Some(hart::ControlTransfer::NonRetentiveResume(next)) = hart::take_control_transfer(hart)
-    {
-        enter_next_stage(frame, next);
-    }
     Ok(())
 }
 

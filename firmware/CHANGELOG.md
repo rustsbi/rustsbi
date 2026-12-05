@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Support SBI SSE software-injected events, S/HS double traps, and Sscofpmf PMU overflow events.
 - Add Milk-V Pioneer (Sophgo SG2042) board configuration (`milkv-pioneer.toml`) with xtask layout and linker-script tests.
 - Add a `#![forbid(unsafe_code)]` Synopsys DesignWare I2C controller driver and Sophgo SG2042 HWMON MCU SBI SRST reset backend.
 - Support T-Head C9xx PMU overflow interrupt control in Prototyper and enable default PMU support on Sophgo SG2042.

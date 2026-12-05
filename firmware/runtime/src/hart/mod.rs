@@ -11,15 +11,15 @@ mod set;
 mod topology;
 mod wakeup;
 
+pub use csr::standard::isa::values::xlen::Xlen;
 pub use features::{
     PrivilegedVersion, detect_performance_counters, detect_privileged_version, has_hypervisor,
     supervisor_xlen, supports_privilege,
 };
-pub use csr::standard::isa::values::xlen::Xlen;
 
 pub use wakeup::{HartWake, install_wakeup, wakeup_installed};
 
-pub(crate) use lifecycle::{ControlTransfer, take_control_transfer};
+pub(crate) use lifecycle::{ControlTransfer, request_sse_completion, take_control_transfer};
 pub(crate) use lifecycle::{HartEvent, current_hart, take_local_event};
 pub use lifecycle::{
     HartState, StartOutcome, can_receive_ipi, resume_current_retentive, stage_boot_handoff, start,

@@ -76,6 +76,10 @@ impl SbiHsm {
             if let Err(error) = self.check_entry(hart, resume_addr) {
                 return error;
             }
+            // Non-retentive suspend discards the context that SSE completion would restore.
+            if super::sse::has_running() {
+                return SbiRet::failed();
+            }
         }
         if hart::suspend_current().is_err() {
             return SbiRet::failed();

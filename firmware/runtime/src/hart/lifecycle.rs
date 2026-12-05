@@ -35,12 +35,21 @@ impl HartStateCell {
             transfer: UnsafeCell::new(None),
         }
     }
+
+    /// # Safety
+    /// The caller must own this hart's current ecall return path.
+    unsafe fn set_transfer(&self, transfer: ControlTransfer) {
+        // SAFETY: The owning hart is the only accessor of its pending transfer.
+        let pending = unsafe { &mut *self.transfer.get() };
+        debug_assert!(pending.is_none());
+        *pending = Some(transfer);
+    }
 }
 
 // SAFETY:
 // 1. State publication is atomic.
-// 2. Staged values are written only under a private reservation and consumed
-//    by the owning hart.
+// 2. The next stage is written under a private reservation and consumed by the owning hart.
+// 3. Only the owning hart accesses its pending ecall control transfer.
 unsafe impl Sync for HartStateCell {}
 
 static HART_STATES: Once<Box<[HartStateCell]>> = Once::new();
@@ -78,10 +87,19 @@ pub enum StartOutcome {
     AlreadyRunning,
 }
 
-/// A machine control transfer staged by a successful non-retentive resume.
+/// A control transfer requested by the current SBI call.
 pub(crate) enum ControlTransfer {
     /// A lower-privilege stage entered from the ecall return path.
     NonRetentiveResume(NextStage),
+    /// Complete the running supervisor software event, if any.
+    CompleteSse,
+}
+
+pub(crate) fn request_sse_completion() {
+    irq::with_local_disabled(|_| {
+        // SAFETY: The current ecall owns this hart's return path.
+        unsafe { cell(current_hart()).set_transfer(ControlTransfer::CompleteSse) };
+    });
 }
 
 /// Stages the initial boot handoff for the current hart.
@@ -211,9 +229,9 @@ pub fn stop_current() -> Result<core::convert::Infallible> {
         let ipi = ipi::get().ok_or(Error::IoError)?;
         ipi.acknowledge(irq)?;
         ipi.enable_interrupt(irq);
-        cell(current_hart())
-            .state
-            .store(STATE_STOPPED, Ordering::Release);
+        let hart = current_hart();
+        crate::sse::hart_stopping(hart, irq);
+        cell(hart).state.store(STATE_STOPPED, Ordering::Release);
         // SAFETY:
         // 1. This scope keeps machine interrupts disabled until the handoff.
         // 2. Stop retires the current call chain before reusing the hart stack.
@@ -298,12 +316,11 @@ pub struct ResumeTicket {
 impl ResumeTicket {
     /// Publishes the resume entry for this hart's return from the suspend ecall.
     pub fn commit(mut self) {
-        // SAFETY:
-        // 1. The ticket owns the cell while it is resume-pending.
-        // 2. The same hart's ecall return path consumes the marker.
+        // SAFETY: The ticket owns the current hart's return path while resume is pending.
         unsafe {
-            *self.cell.transfer.get() = Some(ControlTransfer::NonRetentiveResume(self.stage));
-        }
+            self.cell
+                .set_transfer(ControlTransfer::NonRetentiveResume(self.stage))
+        };
         self.cell.state.store(STATE_STARTED, Ordering::Release);
         self.committed = true;
     }
