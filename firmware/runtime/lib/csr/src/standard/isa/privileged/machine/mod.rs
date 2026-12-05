@@ -8,7 +8,7 @@ mod counter_timer;
 mod pmp;
 mod trap_setup;
 
-pub use counter_setup::try_write_mhpmevent;
+pub use counter_setup::{try_read_mhpmevent, try_write_mhpmevent};
 #[cfg(target_pointer_width = "32")]
 pub use counter_setup::{try_read_mhpmeventh, try_write_mhpmeventh};
 pub use counter_timer::{measure_stopped_mhpmcounter, write_mhpmcounter};
