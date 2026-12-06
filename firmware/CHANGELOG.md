@@ -166,6 +166,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Ignore inverted `riscv,event-to-mhpmcounters` ranges and ranges that reach the raw event space in RustSBI Prototyper; a malformed row can no longer shadow a valid counter mapping.
 - Report DBTR availability per hart and count slots that accept the requested control word.
 - Clear Sscofpmf overflow flags when starting hardware performance counters.
 - Clear pending, masked machine timer interrupts during hart initialization when a platform comparator is available.

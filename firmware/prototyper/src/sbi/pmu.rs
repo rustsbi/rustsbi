@@ -46,6 +46,8 @@ const PMU_HARDWARE_COUNTER_MAX: usize = 32;
 const PMU_FIRMWARE_COUNTER_MAX: usize = 16;
 /// Marker value for inactive/invalid event indices.
 const PMU_EVENT_IDX_INVALID: usize = usize::MAX;
+/// First event index in the raw hardware event range.
+const RAW_EVENT_BASE: u32 = (event_type::HARDWARE_RAW << 16) as u32;
 
 /// Per-hart PMU records, published before platform discovery.
 static PMU_STATES: Once<PerHart<Mutex<PmuState>>> = Once::new();
@@ -404,6 +406,16 @@ impl EventMappings {
     }
 
     fn insert_event_to_mhpmcounter(&mut self, event_to_counter: EventToCounterMap) {
+        if event_to_counter.event_start_idx > event_to_counter.event_end_idx
+            || event_to_counter.event_end_idx >= RAW_EVENT_BASE
+        {
+            error!(
+                "Ignoring event-to-mhpmcounters range {:?}: not a general or cache event range, please check the device tree file",
+                event_to_counter
+            );
+            return;
+        }
+
         for event_to_mhpmcounter in &self.event_to_mhpmcounter {
             if event_to_mhpmcounter.is_overlap(&event_to_counter) {
                 error!(
