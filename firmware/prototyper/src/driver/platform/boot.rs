@@ -21,7 +21,7 @@ use crate::{
     firmware,
     sbi::{
         self,
-        pmu::{self, SbiPmu},
+        pmu::{self, EventMappings, SbiPmu},
     },
 };
 
@@ -33,7 +33,7 @@ pub(crate) fn init(
     mut platform_description: PlatformDescription,
     board: &mut dyn Board,
 ) -> Result<usize> {
-    let (model, timebase_frequency_hz, console_description, reset_description, pmu, interrupts) =
+    let (model, timebase_frequency_hz, console_description, reset_description, interrupts) =
         platform_description.inspect(|platform| {
             let timebase_frequency_hz = harts::describe(&platform)?;
             let model = platform
@@ -45,16 +45,8 @@ pub(crate) fn init(
             let console = console_driver::select(&platform)?;
             let reset = reset_driver::describe(&platform, timebase_frequency_hz)?;
             super::configure_trap_workarounds(&platform)?;
-            let pmu = describe_pmu(board, &platform)?;
             let interrupts = interrupt_drivers::describe(&platform)?;
-            Ok((
-                model,
-                timebase_frequency_hz,
-                console,
-                reset,
-                pmu,
-                interrupts,
-            ))
+            Ok((model, timebase_frequency_hz, console, reset, interrupts))
         })?;
 
     let mut memory = platform_description
@@ -87,7 +79,13 @@ pub(crate) fn init(
         reset_driver::init(description, &mut memory)?;
     }
 
-    let vendor = platform_description.inspect(|view| board.init(&view, &mut memory))?;
+    // Parse the PMU mappings after the logger is initialized so invalid
+    // device-tree entries reported by the parser are visible.
+    let (vendor, pmu_mappings) = platform_description.inspect(|view| {
+        let vendor = board.init(&view, &mut memory)?;
+        let pmu_mappings = describe_pmu(&view)?;
+        Ok((vendor, pmu_mappings))
+    })?;
 
     let hidden_node_paths: Vec<_> = hidden_node_paths.iter().map(String::as_str).collect();
     let firmware_reservation =
@@ -95,6 +93,11 @@ pub(crate) fn init(
     let (next_stage_fdt_address, supervisor_memory) =
         platform_description.prepare_next_stage(firmware_reservation, &hidden_node_paths)?;
     let supervisor_memory = SUPERVISOR_MEMORY.call_once(|| supervisor_memory);
+    let pmu = SbiPmu::new(
+        supervisor_memory,
+        pmu_mappings,
+        board.pmu_overflow_control(),
+    );
 
     firmware::init_pmp(
         firmware_ram_range,
@@ -105,7 +108,7 @@ pub(crate) fn init(
     sbi::init(
         supervisor_memory,
         vendor,
-        pmu,
+        Some(pmu),
         runtime::hart::wakeup_installed(),
     )?;
     // The release pairs with `wait_until_ready` so secondary harts observe
@@ -123,7 +126,7 @@ pub fn wait_until_ready() {
 }
 
 /// Reads PMU event mappings from the first enabled PMU node.
-fn describe_pmu(board: &mut dyn Board, platform: &PlatformView<'_>) -> Result<Option<SbiPmu>> {
+fn describe_pmu(platform: &PlatformView<'_>) -> Result<EventMappings> {
     let mut pmu_node = None;
     platform.try_for_each_enabled_node(|node, _, _| {
         if pmu_node.is_none() && is_compatible(node, "riscv,pmu") {
@@ -131,10 +134,5 @@ fn describe_pmu(board: &mut dyn Board, platform: &PlatformView<'_>) -> Result<Op
         }
         Ok(())
     })?;
-
-    if let Some(node) = pmu_node {
-        Ok(pmu::from_node(node, board.pmu_overflow_control()))
-    } else {
-        Ok(Some(pmu::SbiPmu::default()))
-    }
+    Ok(pmu_node.and_then(pmu::from_node).unwrap_or_default())
 }

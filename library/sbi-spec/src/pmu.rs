@@ -345,6 +345,8 @@ pub struct EventIdx(usize);
 impl EventIdx {
     const TYPE_SHIFT: usize = 16;
     const TYPE_MASK: usize = 0xf;
+    /// Mask of the bits that must be zero in `event_idx`.
+    pub const MBZ_MASK: usize = !((1usize << 20) - 1);
 
     /// Retains all argument bits, including those above the 20-bit event identifier.
     #[inline]
@@ -401,6 +403,15 @@ impl EventIdx {
     #[inline]
     pub const fn is_firmware(self) -> bool {
         self.event_type() == event_type::FIRMWARE
+    }
+
+    /// Returns whether this event is fixed hardware event.
+    #[inline]
+    pub const fn is_fixed_event(self) -> bool {
+        matches!(
+            self.bits(),
+            hardware_event::CPU_CYCLES | hardware_event::INSTRUCTIONS
+        )
     }
 }
 

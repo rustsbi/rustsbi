@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - cppc: add standard register identifiers shared with RPMI.
 - susp: add the suspend-to-RAM sleep type shared with RPMI.
 - pmu: add `EventInfo` for the `sbi_pmu_event_get_info` shared-memory entries.
+- pmu: add `EventIdx::MBZ_MASK` and `EventIdx::is_fixed_event`.
 
 ### Modified
 

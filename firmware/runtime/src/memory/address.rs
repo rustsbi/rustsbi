@@ -40,3 +40,9 @@ impl PhysAddr {
         alignment != 0 && self.0.is_multiple_of(alignment)
     }
 }
+
+impl From<usize> for PhysAddr {
+    fn from(value: usize) -> Self {
+        Self::new(value)
+    }
+}
