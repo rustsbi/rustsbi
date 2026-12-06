@@ -181,6 +181,8 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+
+- Ignore inverted `riscv,event-to-mhpmcounters` ranges and ranges that reach the raw event space in RustSBI Prototyper; a malformed row can no longer shadow a valid counter mapping.
 - Count RFENCE firmware PMU events only for requests sent to or received from another hart.
 - Count only remote supervisor IPIs in the firmware PMU and account for each destination in a broadcast.
 - Keep harts eligible for IPIs while resuming from non-retentive suspend.
