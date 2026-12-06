@@ -153,6 +153,10 @@ fn remote_fence_process(
         return SbiRet::success(0);
     }
     pmu_firmware_counter_increment(sent_event);
+    let (mask, base) = hart_mask.into_inner();
+    if mask == 0 && base != HartMask::IGNORE_MASK {
+        return SbiRet::success(0);
+    }
     dispatch_validated_fence(op, current_hart, active_target_harts(hart_mask))
 }
 
