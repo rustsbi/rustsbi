@@ -17,6 +17,9 @@ use sbi_spec::pmu::{EventIdx, event_type, flags::ConfigFlags, hardware_event};
 
 use crate::devicetree::property_rows;
 
+/// First event index in the raw hardware event range.
+const RAW_EVENT_BASE: u32 = (event_type::HARDWARE_RAW << 16) as u32;
+
 /// Validated SBI hardware or raw PMU event specification.
 #[derive(Clone, Copy)]
 pub(super) struct HardwareEvent {
@@ -123,6 +126,10 @@ impl EventMap {
     }
 
     fn insert_event_range(&mut self, entry: EventRangeEntry) {
+        if entry.start_event > entry.end_event || entry.end_event >= RAW_EVENT_BASE {
+            error!("Ignoring PMU event-to-mhpmcounters range: {entry:?}");
+            return;
+        }
         for existing in &self.event_ranges {
             if existing.overlaps(&entry) {
                 error!("Overlapping PMU event-to-mhpmcounters entries: {existing:?} and {entry:?}");
