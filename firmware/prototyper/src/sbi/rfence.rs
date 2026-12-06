@@ -130,7 +130,11 @@ fn remote_fence_process(
     if let Err(error) = validate_hart_mask(hart_mask) {
         return error;
     }
-    if let Err(error) = validate_target_harts(op, current_hart, hart_mask) {
+    if !matches!(
+        op,
+        LocalFence::Instruction | LocalFence::Supervisor { asid: None, .. }
+    ) && let Err(error) = validate_target_harts(op, current_hart, hart_mask)
+    {
         return error;
     }
     if matches!(
