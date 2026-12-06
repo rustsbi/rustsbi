@@ -18,10 +18,13 @@ use runtime::{
     sync::Once,
     trap::{self, TrapException},
 };
+use sbi_spec::binary::SharedPtr;
 use sbi_spec::pmu::{
-    CounterInfo, EventIdx, cache_event, cache_operation, event_type, flags, hardware_event,
+    CounterInfo, EventIdx, EventInfo, cache_event, cache_operation, event_type, flags,
+    hardware_event,
 };
 
+use super::shmem;
 use crate::devicetree::{find_first, is_compatible};
 
 struct PmuService {
@@ -99,6 +102,22 @@ impl SbiPmu {
             .filter(|&slot| slot < FIRMWARE_COUNTER_COUNT)
             .ok_or_else(SbiRet::invalid_param)?;
         Ok(self.service.firmware.read(fw_slot))
+    }
+
+    /// Reports whether the current hart can program a counter for this event.
+    ///
+    /// Counter availability and the requested counter selection are dynamic and
+    /// stay out of this answer.
+    #[inline]
+    fn is_event_supported(&self, event_idx: usize, event_data: u64) -> bool {
+        match PmuEvent::decode(event_idx, event_data) {
+            Ok(PmuEvent::Hardware(event)) => self
+                .service
+                .hardware
+                .is_event_supported(&PerformanceMonitor::current(), event),
+            Ok(PmuEvent::Firmware(_)) => true,
+            Err(_) => false,
+        }
     }
 }
 
@@ -387,5 +406,55 @@ impl rustsbi::Pmu for SbiPmu {
             Some(Xlen::X64) => SbiRet::success(0),
             None => SbiRet::failed(),
         }
+    }
+
+    #[inline]
+    fn event_get_info(
+        &self,
+        shmem: SharedPtr<&mut [EventInfo]>,
+        num_entries: usize,
+        flags: usize,
+    ) -> SbiRet {
+        // `flags` is reserved for future use and must be zero.
+        if flags != 0 || num_entries == 0 {
+            return SbiRet::invalid_param();
+        }
+        let Some(len) = num_entries.checked_mul(EventInfo::SIZE) else {
+            return SbiRet::invalid_param();
+        };
+
+        // Validates entry alignment, native address width, and supervisor RAM.
+        let ram = match shmem::validate_region(shmem, EventInfo::SIZE, len) {
+            Ok(ram) => ram,
+            Err(error) => return error,
+        };
+
+        let mut entry = [0u8; EventInfo::SIZE];
+        for index in 0..num_entries {
+            let offset = index * EventInfo::SIZE;
+
+            if ram.read_bytes(offset, &mut entry).is_err() {
+                return SbiRet::invalid_address();
+            }
+            let mut info = EventInfo::from_le_bytes(entry);
+            let event_idx = info.event_idx as usize;
+            // Reserved bits [XLEN:20] of `event_idx` must be zero.
+            if event_idx & EventIdx::MBZ_MASK != 0 {
+                return SbiRet::invalid_param();
+            }
+
+            info.set_output(self.is_event_supported(event_idx, info.event_data));
+            if ram
+                .write_bytes(
+                    offset + EventInfo::OUTPUT_OFFSET,
+                    &info.output.to_le_bytes(),
+                )
+                .is_err()
+            {
+                return SbiRet::invalid_address();
+            }
+        }
+
+        SbiRet::success(0)
     }
 }

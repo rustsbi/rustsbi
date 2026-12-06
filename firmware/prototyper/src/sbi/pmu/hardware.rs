@@ -24,6 +24,14 @@ pub(super) struct HardwareEvent {
     pub(super) data: u64,
 }
 
+fn fixed_counter_id(idx: EventIdx) -> Option<CounterId> {
+    match idx.bits() {
+        hardware_event::CPU_CYCLES => Some(CounterId::Cycle),
+        hardware_event::INSTRUCTIONS => Some(CounterId::InstructionsRetired),
+        _ => None,
+    }
+}
+
 /// Immutable hardware event-to-counter and selector tables parsed from `/pmu`.
 #[derive(Default)]
 pub(super) struct EventMap {
@@ -295,11 +303,7 @@ impl HardwareCounters {
             return Ok((index, counter));
         }
 
-        let fixed_id = match event.idx.bits() {
-            hardware_event::CPU_CYCLES => CounterId::Cycle,
-            hardware_event::INSTRUCTIONS => CounterId::InstructionsRetired,
-            _ => return Err(SbiRet::not_supported()),
-        };
+        let fixed_id = fixed_counter_id(event.idx).ok_or_else(SbiRet::not_supported)?;
         let fixed_index = usize::from(fixed_id.index());
         let counter = hw_pmu.counter(fixed_id).ok_or_else(SbiRet::not_supported)?;
         let index = indices
@@ -332,6 +336,21 @@ impl HardwarePmu {
             event_map,
             per_hart: PerHartCell::new(|_| HardwareCounters::new()),
         }
+    }
+
+    pub(super) fn is_event_supported(
+        &self,
+        hw_pmu: &PerformanceMonitor,
+        event: HardwareEvent,
+    ) -> bool {
+        let counter_mask = self.event_map.counter_mask(event);
+        let is_programmable = counter_mask != 0
+            && self.event_map.selector(event).is_ok()
+            && hw_pmu
+                .counters()
+                .any(|counter| counter_mask & (1u32 << counter.id().index()) != 0);
+        let is_fixed = fixed_counter_id(event.idx).is_some_and(|id| hw_pmu.counter(id).is_some());
+        is_programmable || is_fixed
     }
 
     pub(super) fn configure(
