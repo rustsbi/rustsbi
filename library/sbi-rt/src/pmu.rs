@@ -1,12 +1,13 @@
 //! Chapter 11. Performance Monitoring Unit Extension (EID #0x504D55 "PMU")
 
-use crate::binary::{sbi_call_0, sbi_call_1, sbi_call_3};
+use crate::binary::{sbi_call_0, sbi_call_1, sbi_call_3, sbi_call_4};
 
 use sbi_spec::{
     binary::{CounterMask, SbiRet, SharedPtr},
     pmu::{
         COUNTER_CONFIG_MATCHING, COUNTER_FW_READ, COUNTER_FW_READ_HI, COUNTER_GET_INFO,
-        COUNTER_START, COUNTER_STOP, EID_PMU, NUM_COUNTERS, SNAPSHOT_SET_SHMEM, shmem_size::SIZE,
+        COUNTER_START, COUNTER_STOP, EID_PMU, EVENT_GET_INFO, EventInfo, NUM_COUNTERS,
+        SNAPSHOT_SET_SHMEM, shmem_size::SIZE,
     },
 };
 
@@ -188,7 +189,7 @@ where
             (initial_value >> 32) as _,
         ),
         #[cfg(target_pointer_width = "64")]
-        () => crate::binary::sbi_call_4(
+        () => sbi_call_4(
             EID_PMU,
             COUNTER_START,
             counter_idx_base,
@@ -320,6 +321,60 @@ pub fn pmu_snapshot_set_shmem(shmem: SharedPtr<[u8; SIZE]>, flags: usize) -> Sbi
         SNAPSHOT_SET_SHMEM,
         shmem.phys_addr_lo(),
         shmem.phys_addr_hi(),
+        flags,
+    )
+}
+
+/// Gets details about any PMU event via shared memory.
+///
+/// The supervisor software can get event-specific information for multiple
+/// events in one shot by writing an entry for each event in the shared
+/// memory. Each entry is a 16-byte [`EventInfo`] record encoded as follows:
+///
+/// | Word  | Name         | Access | Encoding
+/// |:------|:-------------|:-------|:----------------------------------------------
+/// | `0`   | `event_idx`  | RO | `BIT[0:19]` describes the `event_idx`. `BIT[20:31]` is reserved for future use and must be zero.
+/// | `1`   | `output`     | RW | `BIT[0]` is a boolean value indicating whether `event_idx` is supported. `BIT[1:31]` is reserved for future use and must be zero. The SBI implementation MUST update this entire 32-bit word if valid `event_idx` and `event_data` (if applicable) are specified in the entry.
+/// | `2-3` | `event_data` | RO | `BIT[0:63]` is valid when `event_idx.type` is either `0x2`, `0x3`, or `0xf`. It describes the `event_data` for the specific event specified in `event_idx`, if applicable.
+///
+/// # Parameters
+///
+/// The `shmem` parameter is the physical base address of the shared memory,
+/// which MUST be 16-byte aligned. Its size MUST be 16 * `num_entries` bytes,
+/// and the caller MUST initialize `num_entries` entries before making this call.
+///
+/// The `flags` parameter is reserved for future use and MUST be zero.
+///
+/// The SBI implementation must finish accessing the shared memory before
+/// returning and MUST NOT touch it once this call returns, as supervisor
+/// software may free the memory at any time.
+///
+/// # Return value
+///
+/// The possible return error codes returned in `SbiRet.error` are shown in the table below:
+///
+/// | Return code                 | Description
+/// |:----------------------------|:----------------------------------------------
+/// | `SbiRet::success()`         | The `output` field is updated for each event.
+/// | `SbiRet::not_supported()`   | The SBI PMU event info retrieval function is not available in the SBI implementation.
+/// | `SbiRet::invalid_param()`   | The `flags` parameter is not zero, the `shmem` is not 16-byte aligned, or any reserved bit in an `event_idx` word is set.
+/// | `SbiRet::invalid_address()` | The shared memory pointed to by `shmem` is not writable or does not satisfy other requirements of the shared-memory physical address range.
+/// | `SbiRet::failed()`          | The request failed for unspecified or unknown other reasons.
+///
+/// This function is defined in RISC-V SBI Specification chapter 11.14.
+#[inline]
+#[doc(alias = "sbi_pmu_event_get_info")]
+pub fn pmu_event_get_info(
+    shmem: SharedPtr<&mut [EventInfo]>,
+    num_entries: usize,
+    flags: usize,
+) -> SbiRet {
+    sbi_call_4(
+        EID_PMU,
+        EVENT_GET_INFO,
+        shmem.phys_addr_lo(),
+        shmem.phys_addr_hi(),
+        num_entries,
         flags,
     )
 }
