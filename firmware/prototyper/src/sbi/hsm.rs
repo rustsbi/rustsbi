@@ -60,42 +60,6 @@ impl SbiHsm {
         .then_some(())
         .ok_or_else(SbiRet::invalid_address)
     }
-
-    /// Implements the SBI HSM suspend/resume transition.
-    fn suspend(&self, suspend_type: u32, resume_addr: usize, opaque: usize) -> SbiRet {
-        if !matches!(
-            suspend_type,
-            suspend_type::RETENTIVE | suspend_type::NON_RETENTIVE
-        ) {
-            return SbiRet::invalid_param();
-        }
-        if suspend_type == suspend_type::NON_RETENTIVE {
-            let Ok(hart) = HartId::current() else {
-                return SbiRet::failed();
-            };
-            if let Err(error) = self.check_entry(hart, resume_addr) {
-                return error;
-            }
-        }
-        if hart::suspend_current().is_err() {
-            return SbiRet::failed();
-        }
-
-        if suspend_type == suspend_type::RETENTIVE {
-            return match hart::resume_current_retentive() {
-                Ok(()) => SbiRet::success(0),
-                Err(_) => SbiRet::failed(),
-            };
-        }
-
-        let ticket = match hart::begin_nonretentive_resume(resume_addr, opaque) {
-            Ok(ticket) => ticket,
-            Err(_) => return SbiRet::failed(),
-        };
-
-        crate::sbi::pmu::reset_current();
-        ticket.resume()
-    }
 }
 
 impl Hsm for SbiHsm {
@@ -127,7 +91,6 @@ impl Hsm for SbiHsm {
             return SbiRet::failed();
         }
         match hart::stop_current() {
-            Ok(never) => match never {},
             Err(_) => SbiRet::failed(),
         }
     }
@@ -152,6 +115,27 @@ impl Hsm for SbiHsm {
     /// Suspends and resumes the current hart through Runtime's mechanism.
     #[inline]
     fn hart_suspend(&self, suspend_type: u32, resume_addr: usize, opaque: usize) -> SbiRet {
-        self.suspend(suspend_type, resume_addr, opaque)
+        match suspend_type {
+            suspend_type::RETENTIVE => match hart::suspend_current_retentive() {
+                Ok(()) => SbiRet::success(0),
+                Err(_) => SbiRet::failed(),
+            },
+            suspend_type::NON_RETENTIVE => {
+                let Ok(hart) = HartId::current() else {
+                    return SbiRet::failed();
+                };
+                if let Err(error) = self.check_entry(hart, resume_addr) {
+                    return error;
+                }
+                match hart::suspend_current_nonretentive(
+                    resume_addr,
+                    opaque,
+                    crate::sbi::pmu::reset_current,
+                ) {
+                    Err(_) => SbiRet::failed(),
+                }
+            }
+            _ => SbiRet::invalid_param(),
+        }
     }
 }

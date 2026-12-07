@@ -71,11 +71,12 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
-- Dispatch non-virtualized supervisor ecalls directly and reuse the saved supervisor XLEN.
-- Combine `mscratch` and `mstatus` reads and clears on Runtime trap entry.
+- Use a shared Runtime warmboot entry for hart starts and non-retentive resumes.
 - Enter the supervisor resume address directly from non-retentive suspend, removing the resume check from ordinary SBI ecalls.
 - Distinguish an already-started hart from other hart-start failures.
 - Use the never type for successful firmware resets.
+- Dispatch non-virtualized supervisor ecalls directly and reuse the saved supervisor XLEN.
+- Combine `mscratch` and `mstatus` reads and clears on Runtime trap entry.
 - Use XLEN-sized sentinel values in trap register tests.
 - Keep per-hart Sstc detection in Runtime's timer service.
 - Save integer return context and original trap metadata before Rust dispatch.

@@ -79,9 +79,9 @@ fn boot_hart(boot: BootInfo, platform_description: PlatformDescription) -> Resul
         start_addr,
         next_mode
     );
-    // SAFETY: The boot hart uses the target authorized by the loader or linked
-    // image. The dynamic handoff requires an M-mode payload to preserve live firmware memory.
-    unsafe { hart::stage_boot_handoff(next_mode, start_addr, next_stage_fdt_address)? };
+    // SAFETY: The loader or linked image authorizes this entry point.
+    // An M-mode payload must preserve live firmware memory.
+    unsafe { hart::set_boot_target(start_addr, next_stage_fdt_address, next_mode)? };
 
     // SAFETY: Platform binding registered this hart's devices. Startup still owns
     // its supervisor state, and the BSP establishes the T-Head MAEE semantics.
