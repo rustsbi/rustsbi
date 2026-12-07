@@ -71,11 +71,8 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
-- Use a shared Runtime warmboot entry for hart starts and non-retentive resumes.
-- Enter the supervisor resume address directly from non-retentive suspend, removing the resume check from ordinary SBI ecalls.
-- Require prepared return CSRs before completing Runtime warmboot.
-- Report unsupported hart suspend when the firmware IPI device is unavailable.
-- Distinguish an already-started hart from other hart-start failures.
+- Share Runtime warmboot for hart starts and non-retentive resumes, removing the resume check from ordinary SBI ecalls.
+- Refine SBI error reporting for hart start and suspend.
 - Use the never type for successful firmware resets.
 - Dispatch non-virtualized supervisor ecalls directly and reuse the saved supervisor XLEN.
 - Combine `mscratch` and `mstatus` reads and clears on Runtime trap entry.

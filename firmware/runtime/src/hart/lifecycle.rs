@@ -136,13 +136,12 @@ pub fn suspend_current_nonretentive(
 }
 
 /// Consumes a local start or park event.
-pub(crate) fn take_local_event() -> HartEvent {
+pub(crate) fn take_local_event(irq: &irq::LocalIrqDisabled) -> HartEvent {
     let state = state::current();
     loop {
         match state.wait() {
             HartState::StartPending => {
-                // SAFETY: The local interrupt and warmboot paths keep MIE clear.
-                if let Ok(stage) = unsafe { state.try_start() } {
+                if let Ok(stage) = state.try_start(irq) {
                     return HartEvent::Start(stage);
                 }
             }

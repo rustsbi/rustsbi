@@ -180,7 +180,7 @@ fn wait_for_start_target(irq: &LocalIrqDisabled) -> NextStage {
                 .expect("BUG: could not acknowledge the hart wake interrupt");
             instruction::fence(ALL, ALL);
         }
-        let event = hart::take_local_event();
+        let event = hart::take_local_event(irq);
         // A sender may have selected this hart before it stopped, or just
         // after STARTED became visible. Complete its work before handoff/WFI.
         if let Some(ipi) = ipi {

@@ -52,25 +52,6 @@ impl HartStateCell {
         Ok(VacantHandoffEntry { cell: self })
     }
 
-    /// Marks the hart as started and returns its execution target.
-    ///
-    /// # Safety
-    ///
-    /// Call on the owning hart with local machine interrupts masked.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(())` if the state is not `START_PENDING`.
-    #[inline]
-    pub(super) unsafe fn try_start(&self) -> Result<NextStage, ()> {
-        self.try_mark_started()?;
-        // SAFETY: The CAS acquired the published handoff for its sole reader.
-        let Some(Handoff::Start(stage)) = (unsafe { (*self.handoff.get()).take() }) else {
-            unreachable!("start state without staged start handoff");
-        };
-        Ok(stage)
-    }
-
     /// Completes a non-retentive resume after staging the return context.
     ///
     /// # Errors
@@ -191,6 +172,21 @@ impl<T: Deref> Deref for Current<T> {
 }
 
 impl Current<&'static HartStateCell> {
+    /// Marks the hart as started and returns its execution target.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(())` if the state is not `START_PENDING`.
+    #[inline]
+    pub(super) fn try_start(&self, _irq: &LocalIrqDisabled) -> Result<NextStage, ()> {
+        self.try_mark_started()?;
+        // SAFETY: The CAS acquired the published target for the interrupt-masked owning hart.
+        let Some(Handoff::Start(stage)) = (unsafe { (*self.handoff.get()).take() }) else {
+            unreachable!("start state without staged start handoff");
+        };
+        Ok(stage)
+    }
+
     /// Marks the current hart stopped if it is started.
     #[inline]
     pub(super) fn try_mark_stopped(&self, _irq: &LocalIrqDisabled) -> Result<(), ()> {
