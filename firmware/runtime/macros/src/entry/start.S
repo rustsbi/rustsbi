@@ -99,7 +99,7 @@ csrw    mtvec, t0
     mv      a1, s2
     mv      a2, s3
     call    {main}
-    j       {finish_boot}
+    j       {warmboot}
     .balign  4
 
 6: // boot hart race signal word.

@@ -24,6 +24,7 @@ use csr::{
     },
 };
 
+use super::NextStage;
 use crate::{Result, ipi, irq::LocalIrqDisabled, trap::entry};
 
 /// Machine software, timer, and external interrupt delegation bits in `mideleg`.
@@ -395,16 +396,13 @@ pub(crate) unsafe fn prepare_supervisor() {
     }
 }
 
-/// Programs a boot or non-retentive resume handoff in the current hart's CSRs.
-///
-/// Trap handoffs update the saved frame restored by trap entry instead.
+/// Prepares the current hart's CSRs to enter the next stage via `mret`.
 ///
 /// # Safety
 ///
 /// Run in M-mode with interrupts disabled, Runtime recovery ready, and no live
-/// supervisor context. The next stage must be able to execute at `start_addr`
-/// in `next_mode`.
-pub(super) unsafe fn stage_next_mode(start_addr: usize, next_mode: Privilege) {
+/// supervisor context. `next` must specify a valid entry address and privilege mode.
+pub(super) unsafe fn prepare_stage_entry(next: &NextStage) {
     // SAFETY: The boot caller owns the outgoing trap state.
     unsafe {
         prepare_supervisor();
@@ -425,13 +423,13 @@ pub(super) unsafe fn stage_next_mode(start_addr: usize, next_mode: Privilege) {
     // SAFETY: Boot owns the outgoing trap state after all recovered probes.
     unsafe {
         let mut status = Mstatus::read().into_write();
-        set_return_mode(&mut status, next_mode);
+        set_return_mode(&mut status, next.next_mode);
         #[cfg(target_pointer_width = "64")]
         {
             status.set(Mstatus::MPV, false);
             status.set(Mstatus::MPELP, false);
         }
         Mstatus::write(status);
-        Mepc::write(Address::from_bits(start_addr));
+        Mepc::write(Address::from_bits(next.start_addr));
     }
 }

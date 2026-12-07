@@ -9,24 +9,24 @@ mod features;
 mod lifecycle;
 mod local;
 mod set;
+mod state;
 mod topology;
 mod wakeup;
 
+pub use csr::standard::isa::values::xlen::Xlen;
 pub use features::{
     PrivilegedVersion, detect_performance_counters, detect_privileged_version, has_hypervisor,
     supervisor_xlen, supports_privilege,
 };
-pub use csr::standard::isa::values::xlen::Xlen;
 
 pub use wakeup::{HartWake, install_wakeup, wakeup_installed};
 
-pub(crate) use lifecycle::{HartEvent, current_hart, take_local_event};
+pub(crate) use lifecycle::{HartEvent, WarmbootAction, take_local_event, warmboot_action};
 pub use error::StartError;
 pub use lifecycle::{
-    HartState, can_receive_ipi, resume_current_retentive, stage_boot_handoff, start,
-    status, stop_current, suspend_current,
+    HartState, can_receive_ipi, set_boot_target, start, status, stop_current,
+    suspend_current_nonretentive, suspend_current_retentive,
 };
-pub use lifecycle::{ResumeTicket, begin_nonretentive_resume};
 pub use local::PerHart;
 pub use set::{HartSet, HartSetIter};
 
@@ -89,4 +89,9 @@ impl HartId {
             .and_then(|hart| hart.raw.checked_add(1))
             .ok_or(Error::InvalidArgs)
     }
+}
+
+#[inline]
+pub(crate) fn current_hart() -> HartId {
+    HartId::current().expect("BUG: current hart is not in the boot topology")
 }

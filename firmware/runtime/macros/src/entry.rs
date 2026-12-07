@@ -154,7 +154,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
                     boot_ready = sym BOOT_READY,
                     initialize = sym initialize,
                     main = sym __rustsbi_prototyper_main,
-                    finish_boot = sym runtime::boot::finish_boot,
+                    warmboot = sym runtime::boot::warmboot,
                     XLEN = const usize::BITS,
                 )
             }
