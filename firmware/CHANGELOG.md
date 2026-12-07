@@ -162,6 +162,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Report DBTR availability per hart and count slots that accept the requested control word.
 - Clear pending, masked machine timer interrupts during hart initialization when a platform comparator is available.
 - Gate `mstatus`/`vsstatus` `SDT` on `menvcfg.DTE`/`henvcfg.DTE` and `SPELP`/`MPELP` on `Zicfilp` (`FWFT` `LANDING_PAD`) support during Runtime trap redirection, avoiding false double traps and `mstatus[24:23]` (`VS`) corruption on cores without `Ssdbltrp`/`Zicfilp` such as T-Head C9xx (RVV 0.7.1).
 - Emit `\r\n` in Prototyper M-mode `println!` so serial terminals without LF-to-CRLF mapping render line breaks cleanly.

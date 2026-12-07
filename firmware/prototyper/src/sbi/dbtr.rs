@@ -110,6 +110,10 @@ impl SbiDbtr {
 }
 
 impl Dbtr for SbiDbtr {
+    fn _rustsbi_probe(&self) -> usize {
+        usize::from(self.num_triggers(0) != 0)
+    }
+
     fn num_triggers(&self, tdata1: usize) -> usize {
         let Ok(hart) = HartId::current() else {
             return 0;
@@ -127,7 +131,7 @@ impl Dbtr for SbiDbtr {
         };
         slots
             .iter()
-            .filter(|slot| slot.trigger.supports_type(control))
+            .filter(|slot| slot.trigger.supports_configuration(control, slot.installed))
             .count()
     }
 
