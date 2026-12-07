@@ -1,6 +1,6 @@
 //! Hart start, stop, and suspend state transitions.
 
-use crate::boot::{NextStage, warmboot};
+use crate::boot::{NextStage, StageContextReady, warmboot};
 use crate::{Error, Result, instruction, ipi, irq};
 use csr::standard::isa::values::status::Privilege;
 
@@ -197,9 +197,9 @@ pub(crate) enum WarmbootAction<'a> {
     WaitForStart(HartId),
 }
 
-impl WarmbootAction<'_> {
+impl<'irq> WarmbootAction<'irq> {
     /// Completes a pending resume after preparing the return CSRs and returns the hart ID.
-    pub(crate) fn complete(self) -> HartId {
+    pub(crate) fn complete(self, _ready: StageContextReady<'irq>) -> HartId {
         match self {
             Self::Resume { hart, .. } => {
                 state::of(hart)
