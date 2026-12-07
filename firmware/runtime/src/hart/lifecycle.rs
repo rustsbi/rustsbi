@@ -8,7 +8,7 @@ use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU8, Ordering};
 use csr::standard::isa::values::status::Privilege;
 
-use super::HartId;
+use super::{HartId, StartError};
 use crate::boot::NextStage;
 use spin::Once;
 
@@ -68,14 +68,6 @@ pub(crate) enum HartEvent {
     None,
 }
 
-/// Result of reserving a stopped hart for a start request.
-pub enum StartOutcome {
-    /// The request owns the start handoff.
-    Accepted,
-    /// The hart was not stopped and could not be reserved.
-    AlreadyRunning,
-}
-
 /// Stages the initial boot handoff for the current hart.
 ///
 /// # Safety
@@ -116,30 +108,33 @@ pub unsafe fn stage_boot_handoff(
 
 /// Requests that a stopped hart enter S-mode with its hart ID and `opaque` in a0 and a1.
 ///
-/// [`StartOutcome::Accepted`] means the entry has been published.
-/// The target hart may still be waiting to consume it.
-pub fn start(hart: HartId, start_addr: usize, opaque: usize) -> Result<StartOutcome> {
+/// Success means the start handoff has been published. The target hart may
+/// still be waiting to consume it.
+///
+/// # Errors
+///
+/// Returns an error if the target is not stopped or the wake request fails.
+pub fn start(hart: HartId, start_addr: usize, opaque: usize) -> Result<(), StartError> {
     let cell = cell(hart);
-    if cell
-        .state
+    cell.state
         .compare_exchange(
             STATE_STOPPED,
             STATE_STARTING,
             Ordering::Acquire,
             Ordering::Relaxed,
         )
-        .is_err()
-    {
-        return Ok(StartOutcome::AlreadyRunning);
-    }
+        .map_err(|state| match state {
+            STATE_STARTED => StartError::AlreadyStarted,
+            _ => StartError::InvalidState,
+        })?;
     if let Err(error) = super::wakeup::wake(hart) {
         cell.state.store(STATE_STOPPED, Ordering::Release);
-        return Err(error);
+        return Err(StartError::Wakeup(error));
     }
     // SAFETY: STARTING reserves the slot until the Release publication.
     unsafe { *cell.stage.get() = Some(NextStage::supervisor(start_addr, opaque)) };
     cell.state.store(STATE_START_PENDING, Ordering::Release);
-    Ok(StartOutcome::Accepted)
+    Ok(())
 }
 
 /// Consumes a local start or park event.

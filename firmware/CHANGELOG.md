@@ -74,6 +74,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Dispatch non-virtualized supervisor ecalls directly and reuse the saved supervisor XLEN.
 - Combine `mscratch` and `mstatus` reads and clears on Runtime trap entry.
 - Enter the supervisor resume address directly from non-retentive suspend, removing the resume check from ordinary SBI ecalls.
+- Distinguish an already-started hart from other hart-start failures.
 - Use the never type for successful firmware resets.
 - Use XLEN-sized sentinel values in trap register tests.
 - Keep per-hart Sstc detection in Runtime's timer service.

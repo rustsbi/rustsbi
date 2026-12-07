@@ -14,6 +14,7 @@ pub trait HartWake: Send + Sync {
     fn wake(&self, hart: HartId) -> Result<bool>;
 }
 
+/// The system-wide hardware hart wakeup driver, if installed.
 static WAKEUP: Once<Box<dyn HartWake>> = Once::new();
 
 /// Publishes a hardware wakeup device before harts can be started.

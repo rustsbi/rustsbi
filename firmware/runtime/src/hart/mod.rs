@@ -4,6 +4,7 @@
 
 use crate::{Error, Result};
 use csr::{Read, standard::isa::privileged::machine::Mhartid};
+mod error;
 mod features;
 mod lifecycle;
 mod local;
@@ -20,8 +21,9 @@ pub use csr::standard::isa::values::xlen::Xlen;
 pub use wakeup::{HartWake, install_wakeup, wakeup_installed};
 
 pub(crate) use lifecycle::{HartEvent, current_hart, take_local_event};
+pub use error::StartError;
 pub use lifecycle::{
-    HartState, StartOutcome, can_receive_ipi, resume_current_retentive, stage_boot_handoff, start,
+    HartState, can_receive_ipi, resume_current_retentive, stage_boot_handoff, start,
     status, stop_current, suspend_current,
 };
 pub use lifecycle::{ResumeTicket, begin_nonretentive_resume};
