@@ -7,12 +7,16 @@
 
 #![no_std]
 #![deny(missing_docs)]
-
-#[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64")))]
-compile_error!("rustsbi-csr requires RISC-V; use riscv-csr-spec for portable definitions");
+#![cfg_attr(
+    not(any(target_arch = "riscv32", target_arch = "riscv64")),
+    allow(unreachable_code)
+)]
 
 pub use riscv_csr_spec::{Clear, Csr, Field, Mask, ReadMode, Set, StandardRead, Width, WriteMode};
 use riscv_csr_spec::{ClaimSpec, ReadSpec, WriteSpec};
+
+#[macro_use]
+mod riscv_only;
 
 mod instruction;
 pub mod recovery;
@@ -140,9 +144,12 @@ pub trait Claim: ClaimSpec {
         const { instruction::assert_supported_width(Self::WIDTH) }
         let value: usize;
         // SAFETY: The caller owns the claim and its read/write effects.
-        unsafe {
-            core::arch::asm!("csrrw {}, {}, x0", out(reg) value, const Self::NUMBER, options(nostack))
-        };
+        riscv_only!(
+            unsafe {
+                core::arch::asm!("csrrw {}, {}, x0", out(reg) value, const Self::NUMBER, options(nostack))
+            },
+            value
+        );
         Self::from_claim_raw(value)
     }
 }

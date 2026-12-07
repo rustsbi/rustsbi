@@ -28,12 +28,15 @@ pub unsafe fn try_read_menvcfg_bit<const BIT: u32>(
 ) -> Result<bool, crate::AccessError> {
     let word: usize;
     // SAFETY: The caller establishes recovery for this single standard CSR read.
-    unsafe {
-        crate::recovery::try_csr_asm!(
-            "csrr {value}, {csr}",
-            <Menvcfg as riscv_csr_spec::WriteSpec<crate::Set<MenvcfgBit<BIT>>>>::ATOMIC_NUMBER,
-            value = out(reg) word,
-        )
-    }?;
+    riscv_only!(
+        unsafe {
+            crate::recovery::try_csr_asm!(
+                "csrr {value}, {csr}",
+                <Menvcfg as riscv_csr_spec::WriteSpec<crate::Set<MenvcfgBit<BIT>>>>::ATOMIC_NUMBER,
+                value = out(reg) word,
+            )
+        }?,
+        word
+    );
     Ok(word & (1usize << (BIT % usize::BITS)) != 0)
 }

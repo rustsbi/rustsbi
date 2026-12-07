@@ -4,11 +4,11 @@ use crate::{
     Error, Result,
     memory::{PhysAddr, PhysAddrRange, SupervisorMemory},
 };
+pub use andes::CacheLineOperation as A27L2LineOperation;
 use csr::{
     Read,
     vendor::andes::{self, McacheCtl, MmiscCtl},
 };
-pub use andes::CacheLineOperation as A27L2LineOperation;
 
 /// An Andes machine-control status register exposed by the vendor SBI ABI.
 #[derive(Clone, Copy)]

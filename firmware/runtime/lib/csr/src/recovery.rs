@@ -17,6 +17,7 @@
 //! any fields that context needs.
 
 // Only the CSR between labels 2 and 3 may be skipped by the trap handler.
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 macro_rules! try_csr_asm {
     ($instruction:literal, $number:expr, $($operands:tt)*) => {{
         let cause: usize;
@@ -38,6 +39,7 @@ macro_rules! try_csr_asm {
         }
     }};
 }
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 pub(crate) use try_csr_asm;
 
 /// PC-relative instruction, continuation, and accepted-exception record.
