@@ -109,9 +109,8 @@ impl Hsm for SbiHsm {
             return error;
         }
         match hart::start(hart, start_addr, opaque) {
-            Ok(hart::StartOutcome::Accepted) => SbiRet::success(0),
-            Ok(hart::StartOutcome::AlreadyRunning) => SbiRet::already_available(),
-            Err(_) => SbiRet::failed(),
+            Ok(()) => SbiRet::success(0),
+            Err(error) => SbiRet::from(error),
         }
     }
 
