@@ -1,9 +1,6 @@
 //! Sunxi V105 watchdog MMIO device.
 
-use core::{
-    convert::Infallible,
-    mem::{align_of, size_of},
-};
+use core::mem::{align_of, size_of};
 use runtime::{
     Error, Result,
     instruction::{ALL, fence},
@@ -89,7 +86,7 @@ impl V105Watchdog {
 }
 
 impl ResetDevice for V105Watchdog {
-    fn system_reset(&mut self, request: ResetRequest) -> Result<Infallible> {
+    fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         // The watchdog can trigger a reset but cannot power off the system,
         // and it has no field for an SBI- or vendor-specific reason.
         if !matches!(

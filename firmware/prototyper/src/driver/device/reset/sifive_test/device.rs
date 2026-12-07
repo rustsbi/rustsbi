@@ -1,9 +1,6 @@
 //! SiFive test finisher MMIO device.
 
-use core::{
-    convert::Infallible,
-    mem::{align_of, size_of},
-};
+use core::mem::{align_of, size_of};
 use runtime::{
     Error, Result,
     memory::{MemoryRegistry, MmioRegion},
@@ -82,7 +79,7 @@ impl SifiveTestDevice {
     }
 
     /// Issues a finisher command and waits for reset or poweroff.
-    fn finish(&mut self, command: FinishCommand) -> Result<Infallible> {
+    fn finish(&mut self, command: FinishCommand) -> Result<!> {
         if self
             .registers
             .write(Register::Finish.offset(), command.0)
@@ -97,7 +94,7 @@ impl SifiveTestDevice {
 }
 
 impl ResetDevice for SifiveTestDevice {
-    fn system_reset(&mut self, request: ResetRequest) -> Result<Infallible> {
+    fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         let Some(command) = FinishCommand::for_request(request) else {
             return Err(Error::InvalidArgs);
         };

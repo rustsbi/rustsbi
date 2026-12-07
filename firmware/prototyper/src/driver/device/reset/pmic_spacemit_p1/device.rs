@@ -1,7 +1,6 @@
 //! SpacemiT P1 PMIC power-control device.
 
 use bitflags::bitflags;
-use core::convert::Infallible;
 use runtime::{Error, Result, memory::MemoryRegistry};
 
 use super::super::{ResetDevice, ResetReason, ResetRequest, ResetType};
@@ -75,7 +74,7 @@ impl P1Pmic {
 }
 
 impl ResetDevice for P1Pmic {
-    fn system_reset(&mut self, request: ResetRequest) -> Result<Infallible> {
+    fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         let Some(control) = PowerControl::for_request(request) else {
             return Err(Error::InvalidArgs);
         };
