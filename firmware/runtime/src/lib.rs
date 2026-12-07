@@ -6,6 +6,7 @@
 //! physical-memory access from it.
 
 #![no_std]
+#![feature(never_type)]
 #![warn(missing_docs)]
 #![cfg_attr(
     any(target_arch = "riscv32", target_arch = "riscv64"),

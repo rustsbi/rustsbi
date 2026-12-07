@@ -31,7 +31,6 @@ impl rustsbi::Reset for SbiReset {
             return SbiRet::not_supported();
         };
         match reset.reset(request) {
-            Ok(never) => match never {},
             Err(Error::InvalidArgs) => SbiRet::invalid_param(),
             Err(_) => SbiRet::failed(),
         }
