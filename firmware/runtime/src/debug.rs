@@ -121,6 +121,26 @@ impl Trigger {
         self.types & (1 << control.kind()) != 0
     }
 
+    /// Checks whether the hardware accepts the requested control bits.
+    ///
+    /// The probe restores the slot's prior configuration before returning.
+    pub fn supports_configuration(self, control: Control, installed: Option<Control>) -> bool {
+        self.supports_type(control)
+            && self.with_selected(|selector| {
+                let previous = selector.read_owned(installed)?;
+                if Control(previous[0]).writable() == control.writable() {
+                    return Ok(true);
+                }
+
+                // NUM_TRIGGERS supplies only tdata1. Probe with zero data operands.
+                let result = selector
+                    .write([control.0, 0, 0])
+                    .and_then(|()| selector.control());
+                selector.write(previous)?;
+                Ok(result.is_ok_and(|actual| actual.writable() == control.writable()))
+            }).unwrap_or(false)
+    }
+
     fn with_selected<T>(self, f: impl FnOnce(&Selector) -> Result<T>) -> Result<T> {
         with_selected(|selector| {
             selector.select(self.index)?;

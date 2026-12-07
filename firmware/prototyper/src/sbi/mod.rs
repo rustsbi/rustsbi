@@ -50,7 +50,7 @@ pub struct SbiDispatcher {
     #[rustsbi(cppc)]
     pub(crate) cppc: Option<SbiCppc>,
     #[rustsbi(dbtr)]
-    pub(crate) dbtr: Option<SbiDbtr>,
+    pub(crate) dbtr: SbiDbtr,
     #[rustsbi(fwft)]
     pub(crate) fwft: Option<SbiFwft>,
     #[rustsbi(ipi)]
@@ -91,7 +91,7 @@ pub(crate) fn init(
     let dispatcher: &'static SbiDispatcher = Box::leak(Box::new(SbiDispatcher {
         console,
         cppc: Some(SbiCppc::new()),
-        dbtr: Some(SbiDbtr::new(supervisor_memory)?),
+        dbtr: SbiDbtr::new(supervisor_memory)?,
         fwft: Some(SbiFwft::new()?),
         ipi,
         timer: SbiTimer,
