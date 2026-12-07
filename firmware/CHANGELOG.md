@@ -79,6 +79,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Combine `mscratch` and `mstatus` reads and clears on Runtime trap entry.
 - Skip per-target capability checks for remote FENCE.I and SFENCE.VMA without an ASID.
 - Skip remote fence dispatch when the hart mask explicitly selects no harts.
+- Cache the per-hart DBTR trigger count for repeated extension probes.
 - Use XLEN-sized sentinel values in trap register tests.
 - Keep per-hart Sstc detection in Runtime's timer service.
 - Save integer return context and original trap metadata before Rust dispatch.

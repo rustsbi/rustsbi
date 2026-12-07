@@ -13,7 +13,7 @@ use runtime::{
     rustsbi::{Dbtr, SbiRet},
 };
 use sbi_spec::binary::{SharedPtr, TriggerMask};
-use spin::Mutex;
+use spin::{Mutex, Once};
 
 const ENTRY_WORDS: usize = 4;
 const MAPPED: usize = 1;
@@ -45,16 +45,22 @@ impl HartState {
     }
 }
 
+#[derive(Default)]
+struct LocalDbtr {
+    count: Once<usize>,
+    state: Mutex<HartState>,
+}
+
 /// SBI debug-trigger service with per-hart registrations and allocations.
 pub(crate) struct SbiDbtr {
-    harts: PerHart<Mutex<HartState>>,
+    harts: PerHart<LocalDbtr>,
     supervisor_memory: &'static SupervisorMemory,
 }
 
 impl SbiDbtr {
     pub(crate) fn new(supervisor_memory: &'static SupervisorMemory) -> Result<Self> {
         Ok(Self {
-            harts: PerHart::new(|_| Mutex::new(HartState::default()))?,
+            harts: PerHart::new(|_| LocalDbtr::default())?,
             supervisor_memory,
         })
     }
@@ -63,7 +69,7 @@ impl SbiDbtr {
         let Ok(hart) = HartId::current() else {
             return SbiRet::failed();
         };
-        let mut state = self.harts.get(hart).lock();
+        let mut state = self.harts.get(hart).state.lock();
         let Some(base) = state.shmem else {
             return SbiRet::no_shmem();
         };
@@ -86,7 +92,7 @@ impl SbiDbtr {
         let Ok(hart) = HartId::current() else {
             return SbiRet::failed();
         };
-        let mut state = self.harts.get(hart).lock();
+        let mut state = self.harts.get(hart).state.lock();
         let slots = state.slots();
         let (mask, base) = triggers.into_inner();
         let selected = (0..usize::BITS as usize)
@@ -118,11 +124,12 @@ impl Dbtr for SbiDbtr {
         let Ok(hart) = HartId::current() else {
             return 0;
         };
-        let mut state = self.harts.get(hart).lock();
-        let slots = state.slots();
+        let local = self.harts.get(hart);
         if tdata1 == 0 {
-            return slots.len();
+            return *local.count.call_once(|| local.state.lock().slots().len());
         }
+        let mut state = local.state.lock();
+        let slots = state.slots();
         let Some(xlen) = super::features::supervisor_xlen(hart) else {
             return 0;
         };
@@ -142,7 +149,7 @@ impl Dbtr for SbiDbtr {
         if flags != 0 {
             return SbiRet::invalid_param();
         }
-        let mut state = self.harts.get(hart).lock();
+        let mut state = self.harts.get(hart).state.lock();
         let base = PhysAddr::new(shmem.phys_addr_lo());
         let high = shmem.phys_addr_hi();
         if high == usize::MAX && base.as_usize() == usize::MAX {
