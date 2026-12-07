@@ -12,7 +12,7 @@
 #![forbid(unsafe_code)]
 
 use runtime::{
-    Result,
+    Error, Result,
     hart::{self, HartId, HartState, Xlen},
     memory::{PhysAddr, PhysAddrRange, SupervisorMemory},
     rustsbi::{Hsm, SbiRet},
@@ -118,6 +118,7 @@ impl Hsm for SbiHsm {
         match suspend_type {
             suspend_type::RETENTIVE => match hart::suspend_current_retentive() {
                 Ok(()) => SbiRet::success(0),
+                Err(Error::NotSupported) => SbiRet::not_supported(),
                 Err(_) => SbiRet::failed(),
             },
             suspend_type::NON_RETENTIVE => {
@@ -132,6 +133,7 @@ impl Hsm for SbiHsm {
                     opaque,
                     crate::sbi::pmu::reset_current,
                 ) {
+                    Err(Error::NotSupported) => SbiRet::not_supported(),
                     Err(_) => SbiRet::failed(),
                 }
             }
