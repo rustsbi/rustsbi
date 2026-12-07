@@ -1,5 +1,6 @@
 //! Trap installation and next-stage architectural context.
 
+use core::marker::PhantomData;
 #[cfg(target_pointer_width = "32")]
 use csr::standard::isa::privileged::machine::{Medelegh, Mstatush};
 use csr::{
@@ -396,13 +397,22 @@ pub(crate) unsafe fn prepare_supervisor() {
     }
 }
 
+/// Proof that the current hart's return CSRs have been prepared.
+#[must_use = "pass this token to WarmbootAction::complete"]
+pub(crate) struct StageContextReady<'irq> {
+    _irq: PhantomData<&'irq LocalIrqDisabled>,
+}
+
 /// Prepares the current hart's CSRs to enter the next stage via `mret`.
 ///
 /// # Safety
 ///
 /// Run in M-mode with interrupts disabled, Runtime recovery ready, and no live
 /// supervisor context. `next` must specify a valid entry address and privilege mode.
-pub(super) unsafe fn prepare_stage_entry(next: &NextStage) {
+pub(super) unsafe fn prepare_stage_entry<'irq>(
+    next: &NextStage,
+    _irq: &'irq LocalIrqDisabled,
+) -> StageContextReady<'irq> {
     // SAFETY: The boot caller owns the outgoing trap state.
     unsafe {
         prepare_supervisor();
@@ -432,4 +442,5 @@ pub(super) unsafe fn prepare_stage_entry(next: &NextStage) {
         Mstatus::write(status);
         Mepc::write(Address::from_bits(next.start_addr));
     }
+    StageContextReady { _irq: PhantomData }
 }

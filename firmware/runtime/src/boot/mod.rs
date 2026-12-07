@@ -13,7 +13,7 @@ pub use context::{
     SupervisorEnvConfig, configure_next_stage, configure_state_access, configure_supervisor_envcfg,
     enable_supervisor_seed, enable_trap_tlb_flush, prepare_traps,
 };
-pub(crate) use context::{prepare_supervisor, set_return_mode};
+pub(crate) use context::{StageContextReady, prepare_supervisor, set_return_mode};
 
 pub(crate) use stack::linked_image_range;
 pub use stack::{BootStack, initialize_stacks, locate_firmware_image, locate_stack};
@@ -162,8 +162,8 @@ extern "C" fn warmboot_rust() -> ! {
         WarmbootAction::WaitForStart(_) => wait_for_start_target(&irq),
     };
     // SAFETY: Warmboot owns the trap context with MIE clear, and the target is validated.
-    unsafe { context::prepare_stage_entry(&next) };
-    let hart = action.complete();
+    let ready = unsafe { context::prepare_stage_entry(&next, &irq) };
+    let hart = action.complete(ready);
     // SAFETY: The return CSRs are staged and the hart's stack is initialized.
     unsafe { enter_stage(hart.as_usize(), next.opaque) }
 }
