@@ -73,6 +73,7 @@ All notable changes to this project will be documented in this file. See [conven
 ### Modified
 - Use a shared Runtime warmboot entry for hart starts and non-retentive resumes.
 - Enter the supervisor resume address directly from non-retentive suspend, removing the resume check from ordinary SBI ecalls.
+- Report unsupported hart suspend when the firmware IPI device is unavailable.
 - Distinguish an already-started hart from other hart-start failures.
 - Use the never type for successful firmware resets.
 - Dispatch non-virtualized supervisor ecalls directly and reuse the saved supervisor XLEN.

@@ -213,7 +213,7 @@ impl WarmbootAction<'_> {
 }
 
 fn prepare_suspend(irq: &irq::LocalIrqDisabled) -> Result<()> {
-    let ipi = ipi::get().ok_or(Error::IoError)?;
+    let ipi = ipi::get().ok_or(Error::NotSupported)?;
     ipi.acknowledge(irq)?;
     ipi.process_pending(irq);
     ipi.enable_interrupt(irq);
