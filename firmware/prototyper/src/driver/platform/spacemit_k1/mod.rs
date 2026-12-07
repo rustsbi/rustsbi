@@ -21,7 +21,7 @@ use super::Board;
 use crate::{
     driver::device::cci,
     firmware::{BootHart, spacemit_k1_reset_entry},
-    sbi::{pmu::SbiPmu, vendor::VendorDevices},
+    sbi::vendor::VendorDevices,
 };
 
 use reset_vector::ResetVectorRegisters;
@@ -33,7 +33,6 @@ impl Board for BootHart<SpacemitK1Soc> {
         &mut self,
         _platform: &PlatformView<'_>,
         memory: &mut MemoryRegistry,
-        _pmu: &mut Option<SbiPmu>,
     ) -> Result<Option<VendorDevices>> {
         let soc = self.hardware()?;
         // A failed MMIO claim must leave the K1 hardware state untouched.

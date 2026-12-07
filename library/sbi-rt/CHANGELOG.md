@@ -10,6 +10,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - pmu: implement the flag parameter traits for the corresponding `sbi-spec` PMU flag types.
+- pmu: add the `pmu_event_get_info` function.
 
 ### Modified
 

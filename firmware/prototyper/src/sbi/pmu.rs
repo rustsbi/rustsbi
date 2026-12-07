@@ -12,10 +12,11 @@ use runtime::{
     FdtNode, Result,
     events::{Exception, TrapCounters},
     hart::{HartId, PerHart, Xlen},
+    memory::{PhysAddr, PhysAddrRange, SupervisorMemory},
     pmu::{self, HardwareCounter},
     rustsbi::{Pmu, SbiRet},
 };
-use sbi_spec::binary::CounterMask;
+use sbi_spec::binary::{CounterMask, SharedPtr};
 use sbi_spec::pmu::*;
 use spin::{Mutex, Once};
 
@@ -45,6 +46,8 @@ const PMU_HARDWARE_COUNTER_MAX: usize = 32;
 const PMU_FIRMWARE_COUNTER_MAX: usize = 16;
 /// Marker value for inactive/invalid event indices.
 const PMU_EVENT_IDX_INVALID: usize = usize::MAX;
+/// First event index in the raw hardware event range.
+const RAW_EVENT_BASE: u32 = (event_type::HARDWARE_RAW << 16) as u32;
 
 /// Per-hart PMU records, published before platform discovery.
 static PMU_STATES: Once<PerHart<Mutex<PmuState>>> = Once::new();
@@ -379,32 +382,103 @@ impl PmuState {
     }
 }
 
-pub struct SbiPmu {
+/// Owned PMU event tables parsed from the boot device tree.
+#[derive(Default)]
+pub(crate) struct EventMappings {
     event_to_mhpmevent: BTreeMap<u32, u64>,
     event_to_mhpmcounter: Vec<EventToCounterMap>,
     raw_event_to_mhpmcounter: Vec<RawEventToCounterMap>,
-    overflow_control: Box<dyn PmuOverflowControl>,
 }
 
-impl Default for SbiPmu {
-    fn default() -> Self {
-        Self {
-            event_to_mhpmevent: BTreeMap::new(),
-            event_to_mhpmcounter: Vec::new(),
-            raw_event_to_mhpmcounter: Vec::new(),
-            overflow_control: Box::new(NoopOverflowControl),
+impl EventMappings {
+    fn insert_event_to_mhpmevent(&mut self, event: u32, mhpmevent: u64) {
+        match self.event_to_mhpmevent.entry(event) {
+            Entry::Occupied(entry) => error!(
+                "Try to map event:0x{:08x} to mhpmevent:0x{:016x}, but the event has been mapped to mhpmevent:{}, please check the device tree file",
+                event,
+                mhpmevent,
+                entry.get()
+            ),
+            Entry::Vacant(entry) => {
+                entry.insert(mhpmevent);
+            }
         }
+    }
+
+    fn insert_event_to_mhpmcounter(&mut self, event_to_counter: EventToCounterMap) {
+        if event_to_counter.event_start_idx > event_to_counter.event_end_idx
+            || event_to_counter.event_end_idx >= RAW_EVENT_BASE
+        {
+            error!(
+                "Ignoring event-to-mhpmcounters range {:?}: not a general or cache event range, please check the device tree file",
+                event_to_counter
+            );
+            return;
+        }
+
+        for event_to_mhpmcounter in &self.event_to_mhpmcounter {
+            if event_to_mhpmcounter.is_overlap(&event_to_counter) {
+                error!(
+                    "The mapping of event_to_mhpmcounter {:?} and {:?} overlap, please check the device tree file",
+                    event_to_mhpmcounter, event_to_counter
+                );
+                return;
+            }
+        }
+        self.event_to_mhpmcounter.push(event_to_counter);
+    }
+
+    fn insert_raw_event_to_mhpmcounter(&mut self, raw_event_to_counter: RawEventToCounterMap) {
+        for raw_event_to_mhpmcounter in &self.raw_event_to_mhpmcounter {
+            if raw_event_to_mhpmcounter.is_overlap(&raw_event_to_counter) {
+                error!(
+                    "The mapping of raw_event_to_mhpmcounter {:?} and {:?} overlap, please check the device tree file",
+                    raw_event_to_mhpmcounter, raw_event_to_counter
+                );
+                return;
+            }
+        }
+        self.raw_event_to_mhpmcounter.push(raw_event_to_counter);
+    }
+
+    /// Returns whether a counter-map range covers `event_idx`.
+    fn contains_event_counter(&self, event_idx: u32) -> bool {
+        self.event_to_mhpmcounter
+            .iter()
+            .any(|map| map.have_event(event_idx))
+    }
+
+    /// Returns whether a raw counter-map row matches `event_data`.
+    fn contains_raw_event_counter(&self, event_data: u64) -> bool {
+        self.raw_event_to_mhpmcounter
+            .iter()
+            .any(|map| map.have_event(event_data))
     }
 }
 
+pub struct SbiPmu {
+    event_mappings: EventMappings,
+    supervisor_memory: &'static SupervisorMemory,
+    overflow_control: Box<dyn PmuOverflowControl>,
+}
+
 impl SbiPmu {
-    /// Attaches platform-specific hardware counter overflow control.
-    pub(crate) fn with_overflow_control(
-        mut self,
-        overflow_control: Box<dyn PmuOverflowControl>,
+    pub(crate) fn new(
+        supervisor_memory: &'static SupervisorMemory,
+        event_mappings: EventMappings,
+        overflow_control: Option<Box<dyn PmuOverflowControl>>,
     ) -> Self {
-        self.overflow_control = overflow_control;
-        self
+        let overflow_control = if let Some(overflow_control) = overflow_control {
+            overflow_control
+        } else {
+            Box::new(NoopOverflowControl)
+        };
+
+        Self {
+            event_mappings,
+            supervisor_memory,
+            overflow_control,
+        }
     }
 }
 
@@ -657,6 +731,94 @@ impl Pmu for SbiPmu {
             None => SbiRet::failed(),
         }
     }
+
+    fn event_get_info(
+        &self,
+        shmem: SharedPtr<&mut [EventInfo]>,
+        num_entries: usize,
+        flags: usize,
+    ) -> SbiRet {
+        // flags is reserved for further use and must be zero
+        if flags != 0 {
+            return SbiRet::invalid_param();
+        }
+
+        let shmem_start = shmem.phys_addr_lo();
+        // The shmem_start must be 16-byte aligned (i.e. size of EventInfo)
+        if num_entries == 0 || !shmem_start.is_multiple_of(EventInfo::SIZE) {
+            return SbiRet::invalid_param();
+        }
+
+        // Simply fail if the upper 32bits of the physical address is non-zero on RV32
+        if shmem.phys_addr_hi() != 0 {
+            return SbiRet::invalid_address();
+        }
+
+        let Some(shmem_size) = num_entries.checked_mul(EventInfo::SIZE) else {
+            return SbiRet::invalid_param();
+        };
+
+        let Ok(range) = PhysAddrRange::from_start_len(shmem_start.into(), shmem_size) else {
+            return SbiRet::invalid_address();
+        };
+        if self.supervisor_memory.check_range(range).is_err() {
+            return SbiRet::invalid_address();
+        }
+
+        let mut entry_buf = [0u8; EventInfo::SIZE];
+        for index in 0..num_entries {
+            let entry_address = shmem_start + index * EventInfo::SIZE;
+            let phy_addr = PhysAddr::new(entry_address);
+
+            if self
+                .supervisor_memory
+                .read(phy_addr, &mut entry_buf)
+                .is_err()
+            {
+                return SbiRet::invalid_address();
+            }
+
+            let mut info = EventInfo::from_ne_bytes(entry_buf);
+            let raw_event_idx = info.event_index() as usize;
+            let event_idx = EventIdx::from_bits(raw_event_idx);
+
+            if raw_event_idx & EventIdx::MBZ_MASK != 0 {
+                return SbiRet::invalid_param();
+            }
+
+            let event_mappings = &self.event_mappings;
+            let is_supported = match event_idx.event_type() {
+                event_type::HARDWARE_GENERAL => {
+                    event_idx.is_fixed_event()
+                        || event_mappings.contains_event_counter(raw_event_idx as u32)
+                }
+                event_type::HARDWARE_CACHE => {
+                    event_mappings.contains_event_counter(raw_event_idx as u32)
+                }
+                event_type::HARDWARE_RAW | event_type::HARDWARE_RAW_V2 => {
+                    event_idx.event_code() == 0
+                        && event_mappings.contains_raw_event_counter(info.event_data())
+                }
+                event_type::FIRMWARE => {
+                    event_idx.event_code() <= firmware_event_code!(HFENCE_VVMA_ASID_RECEIVED)
+                }
+                _ => false,
+            };
+
+            info.set_output(is_supported);
+
+            let output_addr = PhysAddr::new(entry_address + EventInfo::OUTPUT_OFFSET);
+            if self
+                .supervisor_memory
+                .write(output_addr, &info.output_ne_bytes())
+                .is_err()
+            {
+                return SbiRet::invalid_address();
+            }
+        }
+
+        SbiRet::success(0)
+    }
 }
 
 impl SbiPmu {
@@ -680,13 +842,16 @@ impl SbiPmu {
         event_data: u64,
         pmu_state: &mut PmuState,
     ) -> Result<usize, SbiRet> {
+        let event_mappings = &self.event_mappings;
         let mask = if event.is_raw() {
-            self.raw_event_to_mhpmcounter
+            event_mappings
+                .raw_event_to_mhpmcounter
                 .iter()
                 .find(|mapping| mapping.have_event(event_data))
                 .map(RawEventToCounterMap::get_counter_mask)
         } else {
-            self.event_to_mhpmcounter
+            event_mappings
+                .event_to_mhpmcounter
                 .iter()
                 .find(|mapping| mapping.have_event(event.bits() as u32))
                 .map(EventToCounterMap::get_counter_mask)
@@ -733,6 +898,7 @@ impl SbiPmu {
     }
 
     fn hardware_event_value(&self, event: EventIdx, event_data: u64) -> Result<u64, SbiRet> {
+        let event_mappings = &self.event_mappings;
         if event.is_raw() {
             // SBI leaves the upper 16 bits (raw) or 8 bits (raw v2) of a
             // 64-bit selector under firmware control.
@@ -742,55 +908,16 @@ impl SbiPmu {
                 u64::MAX >> 8
             };
             Ok(event_data & mask)
-        } else if self.event_to_mhpmevent.is_empty() {
+        } else if event_mappings.event_to_mhpmevent.is_empty() {
             // Platforms may use the event index itself as the selector for general and cache events.
             Ok(event.bits() as u64)
         } else {
-            self.event_to_mhpmevent
+            event_mappings
+                .event_to_mhpmevent
                 .get(&(event.bits() as u32))
                 .copied()
                 .ok_or_else(SbiRet::not_supported)
         }
-    }
-
-    pub fn insert_event_to_mhpmevent(&mut self, event: u32, mhpmevent: u64) {
-        match self.event_to_mhpmevent.entry(event) {
-            Entry::Occupied(entry) => error!(
-                "Try to map event:0x{:08x} to mhpmevent:0x{:016x}, but the event has been mapped to mhpmevent:{}, please check the device tree file",
-                event,
-                mhpmevent,
-                entry.get()
-            ),
-            Entry::Vacant(entry) => {
-                entry.insert(mhpmevent);
-            }
-        }
-    }
-
-    pub fn insert_event_to_mhpmcounter(&mut self, event_to_counter: EventToCounterMap) {
-        for event_to_mhpmcounter in &self.event_to_mhpmcounter {
-            if event_to_mhpmcounter.is_overlap(&event_to_counter) {
-                error!(
-                    "The mapping of event_to_mhpmcounter {:?} and {:?} overlap, please check the device tree file",
-                    event_to_mhpmcounter, event_to_counter
-                );
-                return;
-            }
-        }
-        self.event_to_mhpmcounter.push(event_to_counter);
-    }
-
-    pub fn insert_raw_event_to_mhpmcounter(&mut self, raw_event_to_counter: RawEventToCounterMap) {
-        for raw_event_to_mhpmcounter in &self.raw_event_to_mhpmcounter {
-            if raw_event_to_mhpmcounter.is_overlap(&raw_event_to_counter) {
-                error!(
-                    "The mapping of raw_event_to_mhpmcounter {:?} and {:?} overlap, please check the device tree file",
-                    raw_event_to_mhpmcounter, raw_event_to_counter
-                );
-                return;
-            }
-        }
-        self.raw_event_to_mhpmcounter.push(raw_event_to_counter);
     }
 }
 
@@ -859,9 +986,11 @@ enum StopCounterErr {
 
 #[inline]
 fn validate_event(event: EventIdx) -> Result<(), SbiRet> {
-    if event.bits() >> 20 != 0 {
+    // The event_idx reserved bits [XLEN:20] must be zero
+    if event.bits() & EventIdx::MBZ_MASK != 0 {
         return Err(SbiRet::invalid_param());
     }
+
     let event_code = event.event_code();
     let valid = match event.event_type() {
         event_type::HARDWARE_GENERAL => (hardware_event::CPU_CYCLES
@@ -974,14 +1103,15 @@ pub(super) fn pmu_firmware_counter_increment(code: u16) {
 }
 
 /// Reads the event mappings of the PMU selected during platform discovery.
-pub(crate) fn from_node(pmu: FdtNode<'_, '_>) -> Option<SbiPmu> {
-    let mut sbi_pmu = SbiPmu::default();
+pub(crate) fn from_node(pmu: FdtNode<'_, '_>) -> Option<EventMappings> {
+    let mut event_mappings = EventMappings::default();
+
     if let Some(property) = pmu.property("riscv,event-to-mhpmevent") {
         let rows = property_rows::<3>(property.value)?;
         for row in rows {
             let event = row[0];
             let mhpmevent = (u64::from(row[1]) << 32) | u64::from(row[2]);
-            sbi_pmu.insert_event_to_mhpmevent(event, mhpmevent);
+            event_mappings.insert_event_to_mhpmevent(event, mhpmevent);
             debug!(
                 "pmu: insert event: 0x{:08x}, mhpmevent: {:#016x}",
                 event, mhpmevent
@@ -994,7 +1124,7 @@ pub(crate) fn from_node(pmu: FdtNode<'_, '_>) -> Option<SbiPmu> {
         for row in rows {
             let event_to_counter = EventToCounterMap::new(row[2], row[0], row[1]);
             debug!("pmu: insert event_to_mhpmcounter: {:x?}", event_to_counter);
-            sbi_pmu.insert_event_to_mhpmcounter(event_to_counter);
+            event_mappings.insert_event_to_mhpmcounter(event_to_counter);
         }
     }
 
@@ -1010,8 +1140,8 @@ pub(crate) fn from_node(pmu: FdtNode<'_, '_>) -> Option<SbiPmu> {
                 "pmu: insert raw_event_to_mhpmcounter: {:x?}",
                 raw_event_to_counter
             );
-            sbi_pmu.insert_raw_event_to_mhpmcounter(raw_event_to_counter);
+            event_mappings.insert_raw_event_to_mhpmcounter(raw_event_to_counter);
         }
     }
-    Some(sbi_pmu)
+    Some(event_mappings)
 }

@@ -345,6 +345,8 @@ pub struct EventIdx(usize);
 impl EventIdx {
     const TYPE_SHIFT: usize = 16;
     const TYPE_MASK: usize = 0xf;
+    /// Mask of the bits that must be zero in `event_idx`.
+    pub const MBZ_MASK: usize = !((1usize << 20) - 1);
 
     /// Retains all argument bits, including those above the 20-bit event identifier.
     #[inline]
@@ -402,4 +404,91 @@ impl EventIdx {
     pub const fn is_firmware(self) -> bool {
         self.event_type() == event_type::FIRMWARE
     }
+
+    /// Returns whether this event is fixed hardware event.
+    #[inline]
+    pub const fn is_fixed_event(self) -> bool {
+        matches!(
+            self.bits(),
+            hardware_event::CPU_CYCLES | hardware_event::INSTRUCTIONS
+        )
+    }
 }
+
+/// Event info entry used by the `sbi_pmu_event_get_info()` function.
+///
+/// Declared in §11.14, Table 18.
+#[repr(C)]
+pub struct EventInfo {
+    /// - BIT\[0:19\] - Describes the `event_idx`
+    /// - BIT\[20:31\] - Reserved for the future purpose. Must be zero.
+    event_idx: u32,
+    /// - BIT\[0\] - Boolean value to indicate `event_idx` is supported or not. The SBI implementation
+    ///   MUST update this entire 32-bit word if valid `event_idx` and `event_data` (if applicable)
+    ///   are specified in the entry.
+    /// - BIT\[1:31\] - Reserved for the future purpose. Must be zero.
+    output: u32,
+    /// - BIT\[0:63\] - Valid when `event_idx.type` is either `0x2`, `0x3` or `0xf`. It describes the
+    ///   `event_data` for the specific event specified in `event_idx` if applicable.
+    event_data: u64,
+}
+
+impl EventInfo {
+    /// Size in bytes of one shared-memory event-info entry.
+    pub const SIZE: usize = 16;
+    /// Byte offset of the `output` word within a shared-memory event-info entry.
+    pub const OUTPUT_OFFSET: usize = 4;
+
+    /// Decodes an entry from its 16-byte in-memory representation.
+    pub fn from_ne_bytes(bytes: [u8; Self::SIZE]) -> Self {
+        let mut event_idx = [0u8; 4];
+        let mut output = [0u8; 4];
+        let mut event_data = [0u8; 8];
+
+        event_idx.copy_from_slice(&bytes[..4]);
+        output.copy_from_slice(&bytes[4..8]);
+        event_data.copy_from_slice(&bytes[8..]);
+
+        Self {
+            event_idx: u32::from_ne_bytes(event_idx),
+            output: u32::from_ne_bytes(output),
+            event_data: u64::from_ne_bytes(event_data),
+        }
+    }
+
+    /// Returns the shared-memory encoding of the `output` word.
+    pub fn output_ne_bytes(&self) -> [u8; 4] {
+        self.output.to_ne_bytes()
+    }
+
+    /// Returns whether the SBI implementation reported this event as supported.
+    pub const fn is_supported(&self) -> bool {
+        self.output & 1 != 0
+    }
+
+    /// Returns the event index.
+    pub fn event_index(&self) -> u32 {
+        self.event_idx
+    }
+
+    /// Set the output field to indicate event_idx is supported or not.
+    pub fn set_output(&mut self, valid: bool) {
+        if valid {
+            self.output = 1;
+        } else {
+            self.output = 0;
+        }
+    }
+
+    /// Returns the event data.
+    pub fn event_data(&self) -> u64 {
+        self.event_data
+    }
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<EventInfo>() == EventInfo::SIZE);
+    assert!(core::mem::offset_of!(EventInfo, event_idx) == 0);
+    assert!(core::mem::offset_of!(EventInfo, output) == EventInfo::OUTPUT_OFFSET);
+    assert!(core::mem::offset_of!(EventInfo, event_data) == 8);
+};

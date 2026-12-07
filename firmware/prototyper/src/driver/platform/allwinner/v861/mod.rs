@@ -2,11 +2,7 @@
 
 mod device;
 
-use crate::{
-    driver::platform::Board,
-    firmware::BootHart,
-    sbi::{pmu::SbiPmu, vendor::VendorDevices},
-};
+use crate::{driver::platform::Board, firmware::BootHart, sbi::vendor::VendorDevices};
 use runtime::{
     PlatformView, Result, memory::MemoryRegistry, soc::allwinner::v861::AllwinnerV861Soc,
 };
@@ -18,11 +14,9 @@ impl Board for BootHart<AllwinnerV861Soc> {
         &mut self,
         _platform: &PlatformView<'_>,
         memory: &mut MemoryRegistry,
-        pmu: &mut Option<SbiPmu>,
     ) -> Result<Option<VendorDevices>> {
         let release = device::V861HartRelease::enable_clock(self.hardware()?, memory)?;
         release.publish(self.initialize_c907_cache()?);
-        pmu.get_or_insert_default();
         Ok(None)
     }
 }

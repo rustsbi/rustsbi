@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Add SBI PMU event info query support to RustSBI Prototyper.
 - Implement SBI DBTR trigger installation, updates, removal, enable and disable in Prototyper, with hardware access in Runtime.
 - Support SBI SSE software-injected events, S/HS double traps, and Sscofpmf PMU overflow events.
 - Add Milk-V Pioneer (Sophgo SG2042) board configuration (`milkv-pioneer.toml`) with xtask layout and linker-script tests.
@@ -73,6 +74,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Always initialize `SbiPmu`, even when the `riscv,pmu` device tree node is absent.
 - Share Runtime warmboot for hart starts and non-retentive resumes, removing the resume check from ordinary SBI ecalls.
 - Refine SBI error reporting for hart start and suspend.
 - Use the never type for successful firmware resets.
@@ -164,6 +166,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Ignore inverted `riscv,event-to-mhpmcounters` ranges and ranges that reach the raw event space in RustSBI Prototyper; a malformed row can no longer shadow a valid counter mapping.
 - Report DBTR availability per hart and count slots that accept the requested control word.
 - Clear Sscofpmf overflow flags when starting hardware performance counters.
 - Clear pending, masked machine timer interrupts during hart initialization when a platform comparator is available.

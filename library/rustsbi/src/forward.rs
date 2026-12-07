@@ -1,7 +1,8 @@
 use crate::{Console, Cppc, EnvInfo, Fence, Hsm, Ipi, Nacl, Pmu, Reset, Sse, Sta, Susp, Timer};
 use sbi_spec::{
     binary::{CounterMask, HartMask, Physical, SbiRet, SharedPtr},
-    nacl, pmu,
+    nacl,
+    pmu::{self, EventInfo},
 };
 
 /// Forwards SBI calls onto current supervisor environment.
@@ -507,6 +508,24 @@ impl Pmu for Forward {
             #[cfg(not(feature = "forward"))]
             () => {
                 let _ = (shmem, flags);
+                unimplemented!()
+            }
+        }
+    }
+
+    #[inline]
+    fn event_get_info(
+        &self,
+        shmem: SharedPtr<&mut [EventInfo]>,
+        num_entries: usize,
+        flags: usize,
+    ) -> SbiRet {
+        match () {
+            #[cfg(feature = "forward")]
+            () => sbi_rt::pmu_event_get_info(shmem, num_entries, flags),
+            #[cfg(not(feature = "forward"))]
+            () => {
+                let _ = (shmem, num_entries, flags);
                 unimplemented!()
             }
         }

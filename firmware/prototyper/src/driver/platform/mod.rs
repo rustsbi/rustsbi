@@ -14,7 +14,7 @@ pub(crate) mod spacemit_k1;
 
 pub(crate) mod qemu_aplic;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use runtime::{
@@ -24,7 +24,7 @@ use runtime::{
 
 use crate::{
     driver::device::interrupts as interrupt_drivers,
-    sbi::{pmu::SbiPmu, vendor::VendorDevices},
+    sbi::{pmu::PmuOverflowControl, vendor::VendorDevices},
 };
 
 pub(crate) use boot::init;
@@ -58,6 +58,10 @@ pub(crate) trait Board {
         Ok(Vec::new())
     }
 
+    fn pmu_overflow_control(&self) -> Option<Box<dyn PmuOverflowControl>> {
+        None
+    }
+
     /// Prepares hardware before console and interrupt devices are bound.
     ///
     /// Returns the offset to a second mapping of firmware memory if PMP must protect it.
@@ -75,7 +79,6 @@ pub(crate) trait Board {
         &mut self,
         _platform: &PlatformView<'_>,
         _memory: &mut MemoryRegistry,
-        _pmu: &mut Option<SbiPmu>,
     ) -> Result<Option<VendorDevices>> {
         Ok(None)
     }
