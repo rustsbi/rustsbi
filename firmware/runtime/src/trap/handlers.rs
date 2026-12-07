@@ -95,7 +95,7 @@ fn native_args_from_rv32(extension: usize, function: usize, args: [usize; 6]) ->
 }
 
 fn deliver_event(frame: &mut TrapFrame, ipi: Option<&Ipi>, irq: &LocalIrqDisabled) {
-    let event = hart::take_local_event();
+    let event = hart::take_local_event(irq);
     if let Some(ipi) = ipi {
         ipi.process_pending(irq);
     }
