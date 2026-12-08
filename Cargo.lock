@@ -536,6 +536,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustsbi-fdt-patch"
+version = "0.0.0"
+dependencies = [
+ "fdt",
+]
+
+[[package]]
 name = "rustsbi-firmware-runtime"
 version = "0.0.0"
 dependencies = [
