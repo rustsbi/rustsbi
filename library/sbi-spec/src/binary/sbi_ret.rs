@@ -415,6 +415,28 @@ impl<T: SbiRegister> From<Error<T>> for SbiRet<T> {
     }
 }
 
+impl<T: SbiRegister> core::fmt::Display for Error<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Error::Failed => f.write_str("SBI call failed"),
+            Error::NotSupported => f.write_str("SBI operation not supported"),
+            Error::InvalidParam => f.write_str("invalid parameter"),
+            Error::Denied => f.write_str("access denied"),
+            Error::InvalidAddress => f.write_str("invalid address"),
+            Error::AlreadyAvailable => f.write_str("resource already available"),
+            Error::AlreadyStarted => f.write_str("resource already started"),
+            Error::AlreadyStopped => f.write_str("resource already stopped"),
+            Error::NoShmem => f.write_str("shared memory not available"),
+            Error::InvalidState => f.write_str("invalid state"),
+            Error::BadRange => f.write_str("bad range"),
+            Error::Timeout => f.write_str("operation timed out"),
+            Error::Io => f.write_str("I/O error"),
+            Error::DeniedLocked => f.write_str("access denied: locked"),
+            Error::Custom(code) => write!(f, "custom SBI error ({code:?})"),
+        }
+    }
+}
+
 impl SbiRet {
     /// Returns `Ok(value)` for `SBI_SUCCESS` and decodes other error codes into [`Error`].
     ///
