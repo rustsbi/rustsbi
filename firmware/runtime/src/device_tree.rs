@@ -12,9 +12,18 @@ use crate::{Error, Result};
 use fdt::{Fdt, node::FdtNode};
 
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+mod boot;
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 mod firmware;
 mod sunxi_rtc_v203;
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+mod view;
 use fdt_patch as patch;
+
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+pub(crate) use boot::BootDeviceTree;
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+pub use view::DeviceTreeView;
 
 fn map_fdt_error(error: fdt_patch::Error) -> Error {
     match error {
@@ -22,6 +31,29 @@ fn map_fdt_error(error: fdt_patch::Error) -> Error {
         fdt_patch::Error::Overflow => Error::Overflow,
         fdt_patch::Error::BufferTooSmall => Error::NotEnoughResources,
     }
+}
+
+fn decode_be_u64(bytes: &[u8]) -> Result<u64> {
+    match bytes.len() {
+        4 => Ok(u64::from(u32::from_be_bytes(
+            bytes.try_into().map_err(|_| Error::InvalidArgs)?,
+        ))),
+        8 => Ok(u64::from_be_bytes(
+            bytes.try_into().map_err(|_| Error::InvalidArgs)?,
+        )),
+        _ => Err(Error::InvalidArgs),
+    }
+}
+
+fn decode_be_usize(bytes: &[u8]) -> Result<usize> {
+    usize::try_from(decode_be_u64(bytes)?).map_err(|_| Error::Overflow)
+}
+
+fn decode_raw_reg_range(address: &[u8], size: &[u8]) -> Result<PhysAddrRange> {
+    PhysAddrRange::from_start_len(
+        PhysAddr::try_from(decode_be_u64(address)?)?,
+        decode_be_usize(size)?,
+    )
 }
 
 // Devicetree Specification v0.4, section 5.2: the structure header is ten

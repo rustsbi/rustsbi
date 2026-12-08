@@ -6,6 +6,7 @@ use crate::{Error, Result};
 use csr::{Read, standard::isa::privileged::machine::Mhartid};
 mod error;
 mod features;
+mod isa;
 mod lifecycle;
 pub(crate) mod local;
 mod set;
@@ -14,6 +15,9 @@ mod topology;
 mod wakeup;
 
 pub use csr::standard::isa::values::xlen::Xlen;
+pub(crate) use isa::init_current as init_current_isa;
+pub use isa::{HartIsa, IsaExtensions};
+pub(crate) use local::hart_local;
 pub use features::{
     PrivilegedVersion, detect_performance_counters, detect_privileged_version, has_hypervisor,
     supervisor_xlen, supports_privilege,
