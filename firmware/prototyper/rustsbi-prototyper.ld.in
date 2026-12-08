@@ -19,9 +19,9 @@ SECTIONS {
 
     .rodata : ALIGN(0x1000) { 
         . = ALIGN(4);
-        __trap_fixup_start = .;
-        KEEP(*(.trap_fixup))
-        __trap_fixup_end = .;
+        __ex_table_start = .;
+        KEEP(*(.ex_table))
+        __ex_table_end = .;
         *(.rodata .rodata.*)
         *(.srodata .srodata.*)
         . = ALIGN(0x1000);  

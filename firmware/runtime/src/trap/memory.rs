@@ -1,70 +1,110 @@
 //! Instruction fetches and misaligned data accesses at the interrupted S/U privilege.
 
-use riscv_csr_spec::standard::isa::{
-    privileged::machine::Mstatus,
-    values::{address::Address, trap::Exception, xlen::Xlen},
+use csr::{
+    Read,
+    standard::isa::{
+        privileged::machine::{Mcause, Mstatus, Mtval},
+        values::{address::Address, trap::Exception, xlen::Xlen},
+    },
 };
 
 use super::{Error, Fault, access, decode::ValueKind, frame::TrapInfo};
+
+const ACCESS_MASK: usize = (1usize << 3) | (3 << 11) | (7 << 17);
+
+core::arch::global_asm!(
+    ".balign 4",
+    "__rustsbi_mprv_load_u8:",
+    "   csrrci t0, {mstatus}, 8",
+    "   li t1, {access_mask}",
+    "   not t1, t1",
+    "   and t1, t0, t1",
+    "   or t1, t1, a1",
+    "   .option push",
+    "   .option norvc",
+    "   csrw {mstatus}, t1",
+    "1:",
+    "   lbu a0, 0(a0)",
+    "   csrw {mstatus}, t0",
+    "   ret",
+    "2:",
+    "   csrw {mstatus}, t0",
+    "   li a0, -1",
+    "   ret",
+    "   .option pop",
+    "   .pushsection .ex_table, \"a\", @progbits",
+    "   .balign 4",
+    "   .long 1b - .",
+    "   .long 2b - .",
+    "   .popsection",
+    "",
+    ".balign 4",
+    "__rustsbi_mprv_store_u8:",
+    "   csrrci t0, {mstatus}, 8",
+    "   li t1, {access_mask}",
+    "   not t1, t1",
+    "   and t1, t0, t1",
+    "   or t1, t1, a2",
+    "   .option push",
+    "   .option norvc",
+    "   csrw {mstatus}, t1",
+    "1:",
+    "   sb a1, 0(a0)",
+    "   csrw {mstatus}, t0",
+    "   li a0, 0",
+    "   ret",
+    "2:",
+    "   csrw {mstatus}, t0",
+    "   li a0, -1",
+    "   ret",
+    "   .option pop",
+    "   .pushsection .ex_table, \"a\", @progbits",
+    "   .balign 4",
+    "   .long 1b - .",
+    "   .long 2b - .",
+    "   .popsection",
+    mstatus = const Mstatus::NUMBER,
+    access_mask = const ACCESS_MASK,
+);
+
+unsafe extern "C" {
+    fn __rustsbi_mprv_load_u8(address: usize, requested_status: usize) -> isize;
+    fn __rustsbi_mprv_store_u8(address: usize, byte: usize, requested_status: usize) -> isize;
+}
+
+fn capture_fault() -> Error {
+    Error::Fault(Fault {
+        cause: Exception::from_code(Mcause::read().bits()),
+        address: Address::from_bits(Mtval::read().bits()),
+    })
+}
+
+fn load_u8(address: usize, status: usize) -> Result<usize, Error> {
+    // SAFETY: `status` restricts privilege to the interrupted S/U context,
+    // and `.ex_table` handles access or page faults.
+    let result = unsafe { __rustsbi_mprv_load_u8(address, status) };
+    if result < 0 {
+        Err(capture_fault())
+    } else {
+        Ok(result as usize)
+    }
+}
+
+fn store_u8(address: usize, byte: usize, status: usize) -> Result<(), Error> {
+    // SAFETY: `status` restricts privilege to the interrupted S/U context,
+    // and `.ex_table` handles access or page faults.
+    if unsafe { __rustsbi_mprv_store_u8(address, byte, status) } < 0 {
+        Err(capture_fault())
+    } else {
+        Ok(())
+    }
+}
 
 fn byte_address(base: usize, offset: usize, xlen: Xlen) -> Option<usize> {
     match xlen {
         Xlen::X32 => Some((base as u32).wrapping_add(offset as u32) as i32 as usize),
         Xlen::X64 => base.checked_add(offset),
     }
-}
-
-macro_rules! access_byte {
-    ($instruction:literal, $causes:expr, $address:expr, $data:expr, $status:expr) => {{
-        let mut data: usize = $data;
-        let address = $address;
-        let status = $status;
-        let cause: usize;
-        let tval: usize;
-        // SAFETY:
-        // 1. access::status restricts effective privilege to the original S/U context.
-        // 2. A nested trap sets MPP=Machine, so entry can use its stack under MPRV.
-        // 3. Entry clears MPRV before Rust and preserves the saved mstatus operand.
-        // 4. Success and recovery both restore mstatus before returning to Rust.
-        unsafe {
-            core::arch::asm!(
-                "csrrci {saved_status}, {status_csr}, 8",
-                "not {access_status}, {access_mask}",
-                "and {access_status}, {saved_status}, {access_status}",
-                "or {access_status}, {access_status}, {requested_status}",
-                "li t2, 0",
-                "li t3, 0",
-                ".option push",
-                ".option norvc",
-                "csrw {status_csr}, {access_status}",
-                "2:",
-                $instruction,
-                "3:",
-                "csrw {status_csr}, {saved_status}",
-                ".option pop",
-                csr::recovery_record!(),
-                status_csr = const Mstatus::NUMBER,
-                causes = const $causes,
-                data = inout(reg) data,
-                address = in(reg) address,
-                requested_status = in(reg) status,
-                // Replace MIE, MPP, MPRV, SUM, and MXR; preserve other fields.
-                access_mask = in(reg) (1usize << 3) | (3 << 11) | (7 << 17),
-                saved_status = out(reg) _,
-                access_status = out(reg) _,
-                out("t2") cause,
-                out("t3") tval,
-            );
-        }
-        if cause == 0 {
-            Ok(data)
-        } else {
-            Err(Error::Fault(Fault {
-                cause: Exception::from_code(cause),
-                address: Address::from_bits(tval),
-            }))
-        }
-    }};
 }
 
 /// Fetches a compressed instruction or the first 32 bits of a longer instruction.
@@ -78,25 +118,19 @@ pub(super) fn fetch(info: &TrapInfo, xlen: Xlen) -> Result<(u32, usize), Error> 
             cause: Exception::InstructionAccess,
             address: Address::from_bits(info.epc),
         }))?;
-        access_byte!(
-            "lbu {data}, 0({address})",
-            (1 << 5) | (1 << 13),
-            address,
-            0usize,
-            status
-        )
-        .map(|byte| byte as u32)
-        .map_err(|error| match error {
-            Error::Fault(mut fault) => {
-                fault.cause = match fault.cause {
-                    Exception::LoadAccess => Exception::InstructionAccess,
-                    Exception::LoadPage => Exception::InstructionPage,
-                    other => other,
-                };
-                Error::Fault(fault)
-            }
-            other => other,
-        })
+        load_u8(address, status)
+            .map(|byte| byte as u32)
+            .map_err(|error| match error {
+                Error::Fault(mut fault) => {
+                    fault.cause = match fault.cause {
+                        Exception::LoadAccess => Exception::InstructionAccess,
+                        Exception::LoadPage => Exception::InstructionPage,
+                        other => other,
+                    };
+                    Error::Fault(fault)
+                }
+                other => other,
+            })
     };
     let low = byte_fn(0)? | (byte_fn(1)? << 8);
     if low & 3 != 3 {
@@ -109,12 +143,9 @@ pub(super) fn read(info: &TrapInfo, kind: ValueKind, xlen: Xlen) -> Result<usize
     let status = access::data_status(info, kind, xlen)?;
     let mut value = 0;
     for offset in 0..kind.width() {
-        let byte = access_byte!(
-            "lbu {data}, 0({address})",
-            (1 << 5) | (1 << 13),
+        let byte = load_u8(
             byte_address(info.tval, offset, xlen).ok_or(Error::Unsupported)?,
-            0usize,
-            status
+            status,
         )?;
         value |= byte << (8 * offset);
     }
@@ -132,12 +163,10 @@ pub(super) fn write(
 ) -> Result<(), Error> {
     let status = access::data_status(info, kind, xlen)?;
     for offset in 0..kind.width() {
-        access_byte!(
-            "sb {data}, 0({address})",
-            (1 << 7) | (1 << 15),
+        store_u8(
             byte_address(info.tval, offset, xlen).ok_or(Error::Unsupported)?,
             (value >> (8 * offset)) & 0xff,
-            status
+            status,
         )?;
     }
     Ok(())

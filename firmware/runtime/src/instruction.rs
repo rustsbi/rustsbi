@@ -1,83 +1,43 @@
-//! RISC-V instructions used by firmware for synchronization and idle waits.
+//! RISC-V instructions used by firmware for synchronization, idle waits, and fail-stop halting.
 //!
 //! [FENCE](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#fence),
 //! [FENCE.I](https://docs.riscv.org/reference/isa/v20260120/unpriv/zifencei.html) and
 //! [WFI](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#wfi).
-
-use core::{marker::PhantomData, ops::BitOr};
 
 #[cfg(target_arch = "riscv32")]
 pub(crate) use core::arch::riscv32 as arch;
 #[cfg(target_arch = "riscv64")]
 pub(crate) use core::arch::riscv64 as arch;
 
-/// A set of memory or I/O accesses ordered by `FENCE`.
-pub trait AccessSet: Copy {
-    /// The instruction's four-bit I/O/R/W mask.
-    const BITS: u8;
-}
-
-/// A zero-sized access set whose mask is known at compile time.
-#[derive(Clone, Copy)]
-pub struct Access<const BITS: u8>;
-
-/// The combination of access sets produced by `|`.
-#[derive(Clone, Copy)]
-pub struct Union<L, R>(PhantomData<(L, R)>);
-
-impl<const BITS: u8> AccessSet for Access<BITS> {
-    const BITS: u8 = BITS;
-}
-
-impl<L: AccessSet, R: AccessSet> AccessSet for Union<L, R> {
-    const BITS: u8 = L::BITS | R::BITS;
-}
-
-impl<const BITS: u8, R: AccessSet> BitOr<R> for Access<BITS> {
-    type Output = Union<Self, R>;
-
-    #[inline(always)]
-    fn bitor(self, _: R) -> Self::Output {
-        Union(PhantomData)
-    }
-}
-
-impl<L: AccessSet, R: AccessSet, S: AccessSet> BitOr<S> for Union<L, R> {
-    type Output = Union<Self, S>;
-
-    #[inline(always)]
-    fn bitor(self, _: S) -> Self::Output {
-        Union(PhantomData)
-    }
-}
-
-/// Device inputs.
-pub const I: Access<8> = Access;
-/// Device outputs.
-pub const O: Access<4> = Access;
-/// Ordinary memory reads.
-pub const R: Access<2> = Access;
-/// Ordinary memory writes.
-pub const W: Access<1> = Access;
-/// All memory and device accesses.
-pub const ALL: Access<15> = Access;
-
-/// Orders this hart's selected predecessor accesses before its selected successor
-/// accesses as observed by other harts and external devices.
-///
-/// For example, `fence(W, O)` orders memory writes before device outputs.
-/// Combine access sets with `|`; both sets must be nonempty four-bit masks.
+/// Orders all predecessor memory and device accesses before all successor
+/// accesses (`fence iorw, iorw`).
 #[inline(always)]
-pub fn fence<P: AccessSet, S: AccessSet>(_: P, _: S) {
-    const {
-        assert!(P::BITS > 0 && P::BITS < 16);
-        assert!(S::BITS > 0 && S::BITS < 16);
-    }
-    // SAFETY: Both masks fit the FENCE immediate and fm is zero.
+pub fn fence_all() {
+    // SAFETY: `fence iorw, iorw` (`0x0ff`) is an unprivileged ordering barrier.
     unsafe {
         core::arch::asm!(
-            ".insn i 0x0f, 0, x0, x0, {sets}",
-            sets = const ((P::BITS as u16) << 4 | S::BITS as u16),
+            ".insn i 0x0f, 0, x0, x0, 0x0ff",
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// All memory and device ordering bits for legacy `instruction::fence` callers.
+pub const ALL: u8 = 0x0f;
+
+/// Orders memory and device accesses using a full `fence iorw, iorw` barrier.
+#[inline(always)]
+pub fn fence(_predecessor: u8, _successor: u8) {
+    fence_all();
+}
+
+/// Orders ordinary memory writes before device outputs (`fence w, o`).
+#[inline(always)]
+pub(crate) fn fence_wo() {
+    // SAFETY: `fence w, o` (`0x014`) is an unprivileged ordering barrier.
+    unsafe {
+        core::arch::asm!(
+            ".insn i 0x0f, 0, x0, x0, 0x014",
             options(nostack, preserves_flags),
         );
     }
@@ -87,7 +47,7 @@ pub fn fence<P: AccessSet, S: AccessSet>(_: P, _: S) {
 ///
 /// This instruction traps if the hart does not implement Zifencei.
 #[inline]
-pub fn fence_i() {
+pub(crate) fn fence_i() {
     // SAFETY: FENCE.I synchronizes this hart's instruction fetches.
     unsafe { arch::fence_i() };
 }
@@ -100,4 +60,80 @@ pub fn fence_i() {
 pub fn wait_for_interrupt() {
     // SAFETY: WFI only hints that this hart may stall.
     unsafe { arch::wfi() };
+}
+
+/// Masks machine interrupts and stops the calling hart forever without touching memory.
+///
+/// Installed as the stack-independent early trap vector before per-hart setup.
+///
+/// # Safety
+///
+/// Caller must run in M-mode and accept that the current hart stops executing
+/// permanently with all machine interrupts masked.
+#[unsafe(naked)]
+#[unsafe(link_section = ".text.entry")]
+pub unsafe extern "C" fn halt_hart() -> ! {
+    core::arch::naked_asm!(".balign 4", "csrw mie, zero", "1:", "wfi", "j 1b");
+}
+
+core::arch::global_asm!(
+    ".macro TRY_SFENCE name, insn",
+    ".balign 4",
+    "\\name:",
+    "1: \\insn",
+    "   li a0, 0",
+    "   ret",
+    "2: li a0, 1",
+    "   ret",
+    "   .pushsection .ex_table, \"a\", @progbits",
+    "   .balign 4",
+    "   .long 1b - .",
+    "   .long 2b - .",
+    "   .popsection",
+    ".endm",
+    "TRY_SFENCE __rustsbi_try_sfence_vma_all, \"sfence.vma x0, x0\"",
+    "TRY_SFENCE __rustsbi_try_sfence_vma_asid, \"sfence.vma x0, a0\"",
+    "TRY_SFENCE __rustsbi_try_sfence_vma_vaddr, \"sfence.vma a0, x0\"",
+    "TRY_SFENCE __rustsbi_try_sfence_vma_vaddr_asid, \"sfence.vma a0, a1\"",
+    ".purgem TRY_SFENCE",
+);
+
+unsafe extern "C" {
+    fn __rustsbi_try_sfence_vma_all() -> usize;
+    fn __rustsbi_try_sfence_vma_asid(asid: usize) -> usize;
+    fn __rustsbi_try_sfence_vma_vaddr(vaddr: usize) -> usize;
+    fn __rustsbi_try_sfence_vma_vaddr_asid(vaddr: usize, asid: usize) -> usize;
+}
+
+/// Executes `SFENCE.VMA` and returns `false` if the hart traps on it as illegal.
+#[inline]
+pub(crate) fn try_sfence_vma(
+    address: Option<usize>,
+    asid: Option<usize>,
+    _irq: &crate::irq::DisabledLocalIrqGuard,
+) -> bool {
+    // SAFETY: Local IRQs are masked and `.ex_table` handles illegal-instruction traps.
+    let faulted = unsafe {
+        match (address, asid) {
+            (None, None) => __rustsbi_try_sfence_vma_all(),
+            (None, Some(asid)) => __rustsbi_try_sfence_vma_asid(asid),
+            (Some(vaddr), None) => __rustsbi_try_sfence_vma_vaddr(vaddr),
+            (Some(vaddr), Some(asid)) => __rustsbi_try_sfence_vma_vaddr_asid(vaddr, asid),
+        }
+    };
+    faulted == 0
+}
+
+/// Synchronizes local address-translation state after a PMP or translation-control update.
+pub(crate) fn synchronize_translations(irq: &crate::irq::DisabledLocalIrqGuard) {
+    use csr::{Read, standard::isa::privileged::machine::Misa};
+
+    let isa = Misa::read();
+    if isa.has_extension('S') {
+        let _ = try_sfence_vma(None, None, irq);
+    }
+    if isa.has_extension('H') {
+        // SAFETY: The H extension is present on the current hart.
+        unsafe { arch::hfence_gvma_all() };
+    }
 }

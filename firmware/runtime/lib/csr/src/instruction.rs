@@ -45,7 +45,7 @@ impl<const RECOVER: bool> Access<RECOVER> {
     /// # Safety
     ///
     /// Uphold the CSR's read-effect requirements and, for `RECOVER`, the
-    /// [machine trap recovery ABI](crate::recovery).
+    /// `.ex_table` machine-trap recovery requirements.
     #[inline(always)]
     pub(super) unsafe fn read<C: ReadSpec + ?Sized>() -> Result<C::Value, AccessError> {
         const { assert_supported_width(C::WIDTH) }
@@ -88,7 +88,7 @@ impl<const RECOVER: bool> Access<RECOVER> {
     /// # Safety
     ///
     /// Uphold the CSR's write requirements and, for `RECOVER`, the
-    /// [machine trap recovery ABI](crate::recovery).
+    /// `.ex_table` machine-trap recovery requirements.
     #[inline(always)]
     pub(super) unsafe fn write<C: WriteSpec<V> + ?Sized, V>(
         value: V,

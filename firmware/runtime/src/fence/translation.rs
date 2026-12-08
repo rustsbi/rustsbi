@@ -36,34 +36,8 @@ pub unsafe fn synchronize_translations() {
 /// context, and exclude local interrupts.
 #[inline]
 pub(super) unsafe fn try_sfence_vma(address: Option<usize>, asid: Option<usize>) -> bool {
-    macro_rules! attempt {
-        ($instruction:literal $(, $name:ident = $operand:expr)*) => {{
-            let cause: usize;
-            // SAFETY: The M-mode caller establishes Runtime recovery if the instruction traps.
-            unsafe {
-                core::arch::asm!(
-                    "2:", $instruction, "3:", csr::recovery_record!(),
-                    causes = const 1 << 2,
-                    $($name = in(reg) $operand,)*
-                    inout("t2") 0usize => cause,
-                    out("t3") _,
-                );
-            }
-            cause == 0
-        }};
-    }
-    match (address, asid) {
-        (None, None) => attempt!("sfence.vma x0, x0"),
-        (None, Some(asid)) => attempt!("sfence.vma x0, {asid}", asid = asid),
-        (Some(address), None) => attempt!("sfence.vma {address}, x0", address = address),
-        (Some(address), Some(asid)) => {
-            attempt!(
-                "sfence.vma {address}, {asid}",
-                address = address,
-                asid = asid
-            )
-        }
-    }
+    let irq = crate::irq::disable_local();
+    crate::instruction::try_sfence_vma(address, asid, &irq)
 }
 
 #[inline]
