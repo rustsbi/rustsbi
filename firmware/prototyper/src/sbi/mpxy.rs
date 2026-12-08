@@ -5,50 +5,50 @@
 //! - Specification: [RISC-V SBI MPXY extension](https://docs.riscv.org/reference/sbi/v3.0/ext-mpxy.html) —
 //!   shared-memory layout, alignment, and transfer semantics.
 
-#![forbid(unsafe_code)]
-
-use core::sync::atomic::{AtomicUsize, Ordering};
-
+use bitflags::bitflags;
 use runtime::{
-    Result,
     hart::{HartId, PerHart},
-    memory::{PhysAddr, PhysAddrRange, SupervisorMemory},
+    memory::SupervisorRam,
     rustsbi::{Mpxy, SbiRet},
+    sync::SpinLock,
 };
 use sbi_spec::binary::SharedPtr;
+
+use super::{features, shmem};
+use crate::cfg::PAGE_SIZE;
 
 // The MPXY ABI requires at least one 4096-byte page and requires the reported
 // size to be a multiple of that page. No channels are exposed yet, so the
 // minimum is sufficient.
-const PAGE_SHIFT: u32 = 12;
-const SHARED_MEMORY_SIZE: usize = 1usize << PAGE_SHIFT;
-const SHMEM_DISABLED: usize = usize::MAX;
-const FLAG_OVERWRITE_RETURN: usize = 1;
+const SHARED_MEMORY_SIZE: usize = PAGE_SIZE;
 const CHANNEL_IDS_HEADER_BYTES: usize = 8;
 
+bitflags! {
+    struct ShmemFlags: usize {
+        const OVERWRITE_RETURN = 1 << 0;
+    }
+}
+
 /// Message Proxy extension with per-hart shared memory but no message channels.
-pub(crate) struct SbiMpxy {
-    shmem: PerHart<AtomicUsize>,
-    supervisor_memory: &'static SupervisorMemory,
+pub(super) struct SbiMpxy {
+    shmem: PerHart<SpinLock<Option<SupervisorRam>>>,
 }
 
 impl SbiMpxy {
-    pub(crate) fn new(supervisor_memory: &'static SupervisorMemory) -> Result<Self> {
+    pub(super) fn new() -> runtime::Result<Self> {
         Ok(Self {
-            shmem: PerHart::new(|_| AtomicUsize::new(SHMEM_DISABLED))?,
-            supervisor_memory,
+            shmem: PerHart::new(|_| SpinLock::new(None))?,
         })
     }
 
-    #[inline]
-    fn check_shmem(&self) -> SbiRet {
+    fn unsupported_channel_operation(&self) -> SbiRet {
         let Ok(hart) = HartId::current() else {
             return SbiRet::failed();
         };
-        if self.shmem.get(hart).load(Ordering::Acquire) == SHMEM_DISABLED {
+        if self.shmem.get(hart).lock().is_none() {
             return SbiRet::no_shmem();
         }
-        SbiRet::success(0)
+        SbiRet::not_supported()
     }
 }
 
@@ -61,59 +61,37 @@ impl Mpxy for SbiMpxy {
         let Ok(hart) = HartId::current() else {
             return SbiRet::failed();
         };
-        if flags > FLAG_OVERWRITE_RETURN {
+        let Some(flags) = ShmemFlags::from_bits(flags) else {
             return SbiRet::invalid_param();
-        }
+        };
 
-        let start = PhysAddr::new(shared_memory.phys_addr_lo());
-        let address_high = shared_memory.phys_addr_hi();
-        let shmem = self.shmem.get(hart);
-        if start.as_usize() == usize::MAX && address_high == usize::MAX {
-            shmem.store(SHMEM_DISABLED, Ordering::Release);
+        if shmem::is_disable_sentinel(shared_memory) {
+            *self.shmem.get(hart).lock() = None;
             return SbiRet::success(0);
         }
 
-        // The MPXY shared-memory base address is passed as two XLEN halves and
-        // may be wider than XLEN bits. The alignment is decided by the lower
-        // XLEN bits, which `start` holds.
-        if !start.is_aligned_to(SHARED_MEMORY_SIZE) {
-            return SbiRet::invalid_param();
-        }
-        // An address above the native physical-address space cannot compose a
-        // registered supervisor-memory range, so it is inaccessible rather
-        // than an invalid parameter.
-        if address_high != 0 {
-            return SbiRet::invalid_address();
-        }
-        let Ok(range) = PhysAddrRange::from_start_len(start, SHARED_MEMORY_SIZE) else {
-            return SbiRet::invalid_address();
-        };
-        if self.supervisor_memory.check_range(range).is_err() {
-            return SbiRet::invalid_address();
-        }
+        let ram =
+            match shmem::validate_region(shared_memory, SHARED_MEMORY_SIZE, SHARED_MEMORY_SIZE) {
+                Ok(ram) => ram,
+                Err(error) => return error,
+            };
 
-        if flags == FLAG_OVERWRITE_RETURN {
-            let prev = shmem.load(Ordering::Acquire);
-            let Some(xlen) = super::features::supervisor_xlen(hart) else {
+        let mut slot = self.shmem.get(hart).lock();
+        if flags.contains(ShmemFlags::OVERWRITE_RETURN) {
+            let Some(xlen) = features::supervisor_xlen(hart) else {
                 return SbiRet::failed();
             };
             // OVERWRITE-RETURN stores the previous address as two little-endian
             // supervisor words, or two all-ones words for a disabled area.
-            let previous = if prev == SHMEM_DISABLED {
-                u128::MAX
-            } else {
-                prev as u128
-            };
-            if self
-                .supervisor_memory
-                .write(start, &previous.to_le_bytes()[..2 * xlen.bytes()])
+            let previous = slot.map_or(u128::MAX, |old| u128::from(old.range().start().as_u64()));
+            if ram
+                .write_bytes(0, &previous.to_le_bytes()[..2 * xlen.bytes()])
                 .is_err()
             {
                 return SbiRet::invalid_address();
             }
         }
-
-        shmem.store(start.as_usize(), Ordering::Release);
+        *slot = Some(ram);
         SbiRet::success(0)
     }
 
@@ -121,19 +99,14 @@ impl Mpxy for SbiMpxy {
         let Ok(hart) = HartId::current() else {
             return SbiRet::failed();
         };
-        let shmem = self.shmem.get(hart).load(Ordering::Acquire);
-        if shmem == SHMEM_DISABLED {
+        let Some(ram) = *self.shmem.get(hart).lock() else {
             return SbiRet::no_shmem();
-        }
+        };
         if start_index != 0 {
             return SbiRet::invalid_param();
         }
         // Zero channels are exposed, so `remaining` and `returned` are both 0.
-        if self
-            .supervisor_memory
-            .fill_zeros(PhysAddr::new(shmem), CHANNEL_IDS_HEADER_BYTES)
-            .is_err()
-        {
+        if ram.fill_zeros(0, CHANNEL_IDS_HEADER_BYTES).is_err() {
             return SbiRet::failed();
         }
         SbiRet::success(0)
@@ -146,12 +119,7 @@ impl Mpxy for SbiMpxy {
         _attribute_count: u32,
         _output: SharedPtr<u8>,
     ) -> SbiRet {
-        let ret = self.check_shmem();
-        if ret.is_err() {
-            return ret;
-        }
-        // TODO: add actual MPXY extension support.
-        SbiRet::not_supported()
+        self.unsupported_channel_operation()
     }
 
     fn write_attributes(
@@ -161,12 +129,7 @@ impl Mpxy for SbiMpxy {
         _attribute_count: u32,
         _input: SharedPtr<u8>,
     ) -> SbiRet {
-        let ret = self.check_shmem();
-        if ret.is_err() {
-            return ret;
-        }
-        // TODO: add actual MPXY extension support.
-        SbiRet::not_supported()
+        self.unsupported_channel_operation()
     }
 
     fn send_message_with_response(
@@ -175,12 +138,7 @@ impl Mpxy for SbiMpxy {
         _message_id: u32,
         _message_data_len: usize,
     ) -> SbiRet {
-        let ret = self.check_shmem();
-        if ret.is_err() {
-            return ret;
-        }
-        // TODO: add actual MPXY extension support.
-        SbiRet::not_supported()
+        self.unsupported_channel_operation()
     }
 
     fn send_message_without_response(
@@ -189,20 +147,10 @@ impl Mpxy for SbiMpxy {
         _message_id: u32,
         _message_data_len: usize,
     ) -> SbiRet {
-        let ret = self.check_shmem();
-        if ret.is_err() {
-            return ret;
-        }
-        // TODO: add actual MPXY extension support.
-        SbiRet::not_supported()
+        self.unsupported_channel_operation()
     }
 
     fn get_notification_events(&self, _channel_id: u32) -> SbiRet {
-        let ret = self.check_shmem();
-        if ret.is_err() {
-            return ret;
-        }
-        // TODO: add actual MPXY extension support.
-        SbiRet::not_supported()
+        self.unsupported_channel_operation()
     }
 }

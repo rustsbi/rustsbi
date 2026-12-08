@@ -34,6 +34,33 @@ macro_rules! firmware_event_code {
 }
 pub(super) use firmware_event_code;
 
+#[derive(Clone, Copy)]
+#[repr(u16)]
+pub(super) enum FirmwareEvent {
+    SetTimer = firmware_event_code!(SET_TIMER),
+    IpiSent = firmware_event_code!(IPI_SENT),
+    IpiReceived = firmware_event_code!(IPI_RECEIVED),
+    FenceISent = firmware_event_code!(FENCE_I_SENT),
+    FenceIReceived = firmware_event_code!(FENCE_I_RECEIVED),
+    SfenceVmaSent = firmware_event_code!(SFENCE_VMA_SENT),
+    SfenceVmaReceived = firmware_event_code!(SFENCE_VMA_RECEIVED),
+    SfenceVmaAsidSent = firmware_event_code!(SFENCE_VMA_ASID_SENT),
+    SfenceVmaAsidReceived = firmware_event_code!(SFENCE_VMA_ASID_RECEIVED),
+    HfenceGvmaSent = firmware_event_code!(HFENCE_GVMA_SENT),
+    HfenceGvmaReceived = firmware_event_code!(HFENCE_GVMA_RECEIVED),
+    HfenceGvmaVmidSent = firmware_event_code!(HFENCE_GVMA_VMID_SENT),
+    HfenceGvmaVmidReceived = firmware_event_code!(HFENCE_GVMA_VMID_RECEIVED),
+    HfenceVvmaSent = firmware_event_code!(HFENCE_VVMA_SENT),
+    HfenceVvmaReceived = firmware_event_code!(HFENCE_VVMA_RECEIVED),
+    HfenceVvmaAsidSent = firmware_event_code!(HFENCE_VVMA_ASID_SENT),
+    HfenceVvmaAsidReceived = firmware_event_code!(HFENCE_VVMA_ASID_RECEIVED),
+}
+
+#[inline]
+pub(super) fn record(event: FirmwareEvent) {
+    pmu_firmware_counter_increment(event as u16);
+}
+
 /// Maximum number of hardware performance counters supported.
 const PMU_HARDWARE_COUNTER_MAX: usize = 32;
 /// Maximum number of firmware-managed counters supported.

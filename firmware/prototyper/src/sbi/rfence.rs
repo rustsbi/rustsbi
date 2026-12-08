@@ -1,4 +1,4 @@
-//! Remote fence operations.
+//! SBI Remote Fence (RFENCE) extension.
 //!
 //! # References
 //!
@@ -7,314 +7,202 @@
 //! - Specification: [RISC-V hypervisor extension](https://docs.riscv.org/reference/isa/priv/hypervisor.html) —
 //!   hypervisor fence instructions and their execution requirements.
 
-#![forbid(unsafe_code)]
+mod flusher;
 
 use runtime::{
-    Error, Result,
-    fence::{self, FlushRange, LocalFence},
-    hart::HartId,
-    ipi::{self, IpiEvent},
-    rustsbi::{Fence, HartMask, SbiRet},
+    Result,
+    hart::{
+        HartId, Xlen,
+        fence::{self, FenceOp, FlushRange},
+    },
+    ipi::Ipi,
+    rustsbi::{self, HartMask, SbiRet},
 };
 
+use self::flusher::FenceFlusher;
 use crate::cfg::{PAGE_SIZE, TLB_FLUSH_LIMIT};
-
-pub(super) mod queue;
-use super::{
+use crate::sbi::{
     features,
-    ipi::{active_target_harts, validate_hart_mask},
-    pmu::{firmware_event_code, pmu_firmware_counter_increment},
+    ipi::ValidatedHartMask,
+    pmu::{self, FirmwareEvent},
 };
 
-/// Creates one fence queue and synchronization counter per enabled hart.
-///
-/// The caller must run this after Runtime publishes the hart topology and
-/// before any hart enqueues or services a remote fence.
-pub(crate) fn init() {
-    queue::init();
+/// SBI RFENCE extension adapter backed by [`FenceFlusher`].
+pub(super) struct SbiRfence {
+    flusher: &'static FenceFlusher,
 }
 
-/// Implementation of RISC-V remote fence operations.
-pub(crate) struct SbiRFence;
-
-impl SbiRFence {
-    pub(crate) fn new() -> Result<Self> {
-        ipi::get()
-            .ok_or(Error::NotReady)?
-            .register(IpiEvent::Rfence, rfence_handler)?;
-        Ok(Self)
-    }
-}
-
-/// Translates an SBI address range into a local flush range.
-fn flush_range(hart: HartId, start_addr: usize, size: usize) -> Result<FlushRange, SbiRet> {
-    if (start_addr == 0 && size == 0) || size == usize::MAX {
-        return Ok(FlushRange::All);
-    }
-    let last = start_addr
-        .checked_add(size.saturating_sub(1))
-        .ok_or_else(SbiRet::invalid_address)?;
-    if start_addr & (PAGE_SIZE - 1) != 0
-        || (last > u32::MAX as usize
-            && features::supervisor_xlen(hart) != Some(runtime::hart::Xlen::X64))
-    {
-        return Err(SbiRet::invalid_address());
-    }
-    if size > TLB_FLUSH_LIMIT {
-        return Ok(FlushRange::All);
-    }
-    Ok(FlushRange::Pages {
-        start: start_addr,
-        size,
-        stride: PAGE_SIZE,
-    })
-}
-
-fn dispatch_validated_fence(
-    op: LocalFence,
-    current_hart: HartId,
-    targets: impl Iterator<Item = HartId>,
-) -> SbiRet {
-    let current = queue::rfence_cell(current_hart);
-    let local = current.local();
-    if !local.begin() {
-        return SbiRet::failed();
-    }
-    let mut result = SbiRet::success(0);
-
-    for target in targets {
-        if target == current_hart {
-            if rfence_local_handler(op).is_err() {
-                result = SbiRet::failed();
-            }
-            continue;
-        }
-
-        let remote = queue::rfence_cell(target).remote();
-        local.add();
-        while !remote.try_push((op, current_hart)) {
-            rfence_single_handler_for(current_hart);
-        }
-
-        if ipi::get().is_some_and(|ipi| ipi.send(IpiEvent::Rfence, [target]).is_ok()) {
-            continue;
-        }
-        // A receiver that already took the request remains responsible for
-        // its acknowledgement.
-        if remote.cancel(current_hart) {
-            local.cancel_completion();
-        }
-        result = SbiRet::failed();
-        break;
+impl SbiRfence {
+    pub(super) fn init(ipi: &'static Ipi) -> Result<Self> {
+        Ok(Self {
+            flusher: FenceFlusher::init(ipi)?,
+        })
     }
 
-    // Complete previously submitted operations even if a later send failed.
-    while !local.is_sync() {
-        rfence_single_handler_for(current_hart);
-    }
-
-    if local.failed() {
-        SbiRet::failed()
-    } else {
-        result
-    }
-}
-
-/// Validates target harts, records the sent PMU event, and executes the fence.
-fn remote_fence_process(
-    op: LocalFence,
-    current_hart: HartId,
-    hart_mask: HartMask,
-    sent_event: u16,
-) -> SbiRet {
-    if let Err(error) = validate_hart_mask(hart_mask) {
-        return error;
-    }
-    if !matches!(
-        op,
-        LocalFence::Instruction | LocalFence::Supervisor { asid: None, .. }
-    ) && let Err(error) = validate_target_harts(op, current_hart, hart_mask)
-    {
-        return error;
-    }
-    if matches!(
-        op,
-        LocalFence::Supervisor {
-            range: FlushRange::Pages { size: 0, .. },
-            ..
-        } | LocalFence::GuestPhysical {
-            range: FlushRange::Pages { size: 0, .. },
-            ..
-        } | LocalFence::GuestVirtual {
-            range: FlushRange::Pages { size: 0, .. },
-            ..
-        }
-    ) {
-        return SbiRet::success(0);
-    }
-    pmu_firmware_counter_increment(sent_event);
-    let (mask, base) = hart_mask.into_inner();
-    if mask == 0 && base != HartMask::IGNORE_MASK {
-        return SbiRet::success(0);
-    }
-    dispatch_validated_fence(op, current_hart, active_target_harts(hart_mask))
-}
-
-fn validate_target_harts(
-    op: LocalFence,
-    current_hart: HartId,
-    hart_mask: HartMask,
-) -> Result<(), SbiRet> {
-    let mut has_active_target = false;
-    for target in active_target_harts(hart_mask) {
-        has_active_target = true;
-        match op {
-            LocalFence::Instruction => {}
-            LocalFence::Supervisor { asid, .. } => {
-                if let Some(asid) = asid
-                    && !asid_valid_for_hart(asid, target)
-                {
-                    return Err(SbiRet::invalid_param());
-                }
-            }
-            LocalFence::GuestPhysical { vmid, .. } => {
-                if !features::has_hypervisor(target) {
-                    return Err(SbiRet::not_supported());
-                }
-                if let Some(vmid) = vmid
-                    && !vmid_valid_for_hart(vmid, target)
-                {
-                    return Err(SbiRet::invalid_param());
-                }
-            }
-            LocalFence::GuestVirtual { asid, vmid, .. } => {
-                if !features::has_hypervisor(target) {
-                    return Err(SbiRet::not_supported());
-                }
-                if let Some(asid) = asid
-                    && !asid_valid_for_hart(asid, target)
-                {
-                    return Err(SbiRet::invalid_param());
-                }
-                if !vmid_valid_for_hart(vmid, target) {
-                    return Err(SbiRet::not_supported());
-                }
-            }
-        }
-    }
-
-    if !has_active_target {
-        match op {
-            LocalFence::Supervisor {
-                asid: Some(asid), ..
-            }
-            | LocalFence::GuestVirtual {
-                asid: Some(asid), ..
-            } if !asid_valid_for_hart(asid, current_hart) => {
-                return Err(SbiRet::invalid_param());
-            }
-            LocalFence::GuestPhysical {
-                vmid: Some(vmid), ..
-            } if !vmid_valid_for_hart(vmid, current_hart) => {
-                return Err(SbiRet::invalid_param());
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn asid_valid_for_hart(asid: usize, hart: HartId) -> bool {
-    features::supervisor_xlen(hart).is_some_and(|xlen| fence::is_valid_asid_for(asid, xlen))
-}
-
-fn vmid_valid_for_hart(vmid: usize, hart: HartId) -> bool {
-    features::supervisor_xlen(hart).is_some_and(|xlen| fence::is_valid_vmid_for(vmid, xlen))
-}
-
-fn current_hart_with_hypervisor() -> Result<HartId, SbiRet> {
-    let current_hart = HartId::current().map_err(SbiRet::from)?;
-    if !features::has_hypervisor(current_hart) {
-        return Err(SbiRet::not_supported());
-    }
-    Ok(current_hart)
-}
-
-fn remote_sfence_vma_op(
-    hart_mask: HartMask,
-    start_addr: usize,
-    size: usize,
-    asid: Option<usize>,
-    sent_event: u16,
-) -> Result<SbiRet, SbiRet> {
-    let current_hart = HartId::current().map_err(SbiRet::from)?;
-    let range = flush_range(current_hart, start_addr, size)?;
-    Ok(remote_fence_process(
-        LocalFence::Supervisor { range, asid },
-        current_hart,
-        hart_mask,
-        sent_event,
-    ))
-}
-
-fn remote_hfence_gvma_op(
-    hart_mask: HartMask,
-    start_addr: usize,
-    size: usize,
-    vmid: Option<usize>,
-    sent_event: u16,
-) -> Result<SbiRet, SbiRet> {
-    let current_hart = HartId::current().map_err(SbiRet::from)?;
-    let range = flush_range(current_hart, start_addr, size)?;
-    Ok(remote_fence_process(
-        LocalFence::GuestPhysical { range, vmid },
-        current_hart,
-        hart_mask,
-        sent_event,
-    ))
-}
-
-fn remote_hfence_vvma_op(
-    hart_mask: HartMask,
-    start_addr: usize,
-    size: usize,
-    asid: Option<usize>,
-    sent_event: u16,
-) -> Result<SbiRet, SbiRet> {
-    let current_hart = current_hart_with_hypervisor()?;
-    let range = flush_range(current_hart, start_addr, size)?;
-    let vmid = fence::current_guest_vmid().map_err(|_| SbiRet::not_supported())?;
-    Ok(remote_fence_process(
-        LocalFence::GuestVirtual { range, asid, vmid },
-        current_hart,
-        hart_mask,
-        sent_event,
-    ))
-}
-
-impl Fence for SbiRFence {
-    fn remote_fence_i(&self, hart_mask: HartMask) -> SbiRet {
-        let current_hart = match HartId::current() {
-            Ok(hart) => hart,
-            Err(error) => return error.into(),
+    fn execute_remote(&self, requester: HartId, hart_mask: HartMask, op: FenceOp) -> SbiRet {
+        let mask = match ValidatedHartMask::parse(hart_mask) {
+            Ok(mask) => mask,
+            Err(error) => return error,
         };
-        remote_fence_process(
-            LocalFence::Instruction,
-            current_hart,
+        if !matches!(
+            op,
+            FenceOp::Instruction | FenceOp::Supervisor { asid: None, .. }
+        ) && let Err(error) = Self::validate_targets(requester, mask, op)
+        {
+            return error;
+        }
+        if op.is_empty() {
+            return SbiRet::success(0);
+        }
+        pmu::record(sent_event(op));
+        let (bits, base) = hart_mask.into_inner();
+        if bits == 0 && base != HartMask::IGNORE_MASK {
+            return SbiRet::success(0);
+        }
+        if self.flusher.flush(requester, op, mask.active_targets()) {
+            SbiRet::success(0)
+        } else {
+            SbiRet::failed()
+        }
+    }
+
+    fn validate_targets(
+        requester: HartId,
+        mask: ValidatedHartMask,
+        op: FenceOp,
+    ) -> Result<(), SbiRet> {
+        let requires_hypervisor = matches!(
+            op,
+            FenceOp::GuestPhysical { .. } | FenceOp::GuestVirtual { .. }
+        );
+        let mut has_active_target = false;
+        for target in mask.active_targets() {
+            has_active_target = true;
+            if requires_hypervisor && !features::has_hypervisor(target) {
+                return Err(SbiRet::not_supported());
+            }
+            op.validate_for(features::supervisor_xlen(target))?;
+        }
+        // Validate requested IDs against the caller even when no target hart is active.
+        if !has_active_target {
+            op.validate_for(features::supervisor_xlen(requester))?;
+        }
+        Ok(())
+    }
+
+    fn execute_range_fence(
+        &self,
+        hart_mask: HartMask,
+        start_addr: usize,
+        size: usize,
+        requires_hypervisor: bool,
+        build_op: impl FnOnce(FlushRange) -> FenceOp,
+    ) -> SbiRet {
+        let Ok(requester) = HartId::current() else {
+            return SbiRet::failed();
+        };
+        if requires_hypervisor && !features::has_hypervisor(requester) {
+            return SbiRet::not_supported();
+        }
+        let range =
+            match Self::parse_flush_range(features::supervisor_xlen(requester), start_addr, size) {
+                Ok(range) => range,
+                Err(error) => return error,
+            };
+        self.execute_remote(requester, hart_mask, build_op(range))
+    }
+
+    fn execute_guest_virtual_fence(
+        &self,
+        hart_mask: HartMask,
+        start_addr: usize,
+        size: usize,
+        asid: Option<usize>,
+    ) -> SbiRet {
+        let Ok(requester) = HartId::current() else {
+            return SbiRet::failed();
+        };
+        if !features::has_hypervisor(requester) {
+            return SbiRet::not_supported();
+        }
+        let range =
+            match Self::parse_flush_range(features::supervisor_xlen(requester), start_addr, size) {
+                Ok(range) => range,
+                Err(error) => return error,
+            };
+        let Ok(vmid) = fence::current_guest_vmid() else {
+            return SbiRet::not_supported();
+        };
+        self.execute_remote(
+            requester,
             hart_mask,
-            firmware_event_code!(FENCE_I_SENT),
+            FenceOp::GuestVirtual { range, asid, vmid },
         )
+    }
+
+    /// Decodes an SBI RFENCE address range into a [`FlushRange`].
+    fn parse_flush_range(
+        xlen: Option<Xlen>,
+        start_addr: usize,
+        size: usize,
+    ) -> Result<FlushRange, SbiRet> {
+        if (start_addr == 0 && size == 0) || size == usize::MAX {
+            return Ok(FlushRange::All);
+        }
+        let last = start_addr
+            .checked_add(size.saturating_sub(1))
+            .ok_or_else(SbiRet::invalid_address)?;
+        if start_addr & (PAGE_SIZE - 1) != 0
+            || (last > u32::MAX as usize && xlen != Some(Xlen::X64))
+        {
+            return Err(SbiRet::invalid_address());
+        }
+        if size > TLB_FLUSH_LIMIT {
+            return Ok(FlushRange::All);
+        }
+        Ok(FlushRange::Pages {
+            start: start_addr,
+            size,
+        })
+    }
+}
+
+const fn sent_event(op: FenceOp) -> FirmwareEvent {
+    match op {
+        FenceOp::Instruction => FirmwareEvent::FenceISent,
+        FenceOp::Supervisor { asid: None, .. } => FirmwareEvent::SfenceVmaSent,
+        FenceOp::Supervisor { asid: Some(_), .. } => FirmwareEvent::SfenceVmaAsidSent,
+        FenceOp::GuestPhysical { vmid: None, .. } => FirmwareEvent::HfenceGvmaSent,
+        FenceOp::GuestPhysical { vmid: Some(_), .. } => FirmwareEvent::HfenceGvmaVmidSent,
+        FenceOp::GuestVirtual { asid: None, .. } => FirmwareEvent::HfenceVvmaSent,
+        FenceOp::GuestVirtual { asid: Some(_), .. } => FirmwareEvent::HfenceVvmaAsidSent,
+    }
+}
+
+const fn received_event(op: FenceOp) -> FirmwareEvent {
+    match op {
+        FenceOp::Instruction => FirmwareEvent::FenceIReceived,
+        FenceOp::Supervisor { asid: None, .. } => FirmwareEvent::SfenceVmaReceived,
+        FenceOp::Supervisor { asid: Some(_), .. } => FirmwareEvent::SfenceVmaAsidReceived,
+        FenceOp::GuestPhysical { vmid: None, .. } => FirmwareEvent::HfenceGvmaReceived,
+        FenceOp::GuestPhysical { vmid: Some(_), .. } => FirmwareEvent::HfenceGvmaVmidReceived,
+        FenceOp::GuestVirtual { asid: None, .. } => FirmwareEvent::HfenceVvmaReceived,
+        FenceOp::GuestVirtual { asid: Some(_), .. } => FirmwareEvent::HfenceVvmaAsidReceived,
+    }
+}
+
+impl rustsbi::Fence for SbiRfence {
+    fn remote_fence_i(&self, hart_mask: HartMask) -> SbiRet {
+        let Ok(requester) = HartId::current() else {
+            return SbiRet::failed();
+        };
+        self.execute_remote(requester, hart_mask, FenceOp::Instruction)
     }
 
     fn remote_sfence_vma(&self, hart_mask: HartMask, start_addr: usize, size: usize) -> SbiRet {
-        remote_sfence_vma_op(
-            hart_mask,
-            start_addr,
-            size,
-            None,
-            firmware_event_code!(SFENCE_VMA_SENT),
-        )
-        .unwrap_or_else(|err| err)
+        self.execute_range_fence(hart_mask, start_addr, size, false, |range| {
+            FenceOp::Supervisor { range, asid: None }
+        })
     }
 
     fn remote_sfence_vma_asid(
@@ -324,14 +212,12 @@ impl Fence for SbiRFence {
         size: usize,
         asid: usize,
     ) -> SbiRet {
-        remote_sfence_vma_op(
-            hart_mask,
-            start_addr,
-            size,
-            Some(asid),
-            firmware_event_code!(SFENCE_VMA_ASID_SENT),
-        )
-        .unwrap_or_else(|err| err)
+        self.execute_range_fence(hart_mask, start_addr, size, false, |range| {
+            FenceOp::Supervisor {
+                range,
+                asid: Some(asid),
+            }
+        })
     }
 
     fn remote_hfence_gvma_vmid(
@@ -341,25 +227,18 @@ impl Fence for SbiRFence {
         size: usize,
         vmid: usize,
     ) -> SbiRet {
-        remote_hfence_gvma_op(
-            hart_mask,
-            start_addr,
-            size,
-            Some(vmid),
-            firmware_event_code!(HFENCE_GVMA_VMID_SENT),
-        )
-        .unwrap_or_else(|err| err)
+        self.execute_range_fence(hart_mask, start_addr, size, true, |range| {
+            FenceOp::GuestPhysical {
+                range,
+                vmid: Some(vmid),
+            }
+        })
     }
 
     fn remote_hfence_gvma(&self, hart_mask: HartMask, start_addr: usize, size: usize) -> SbiRet {
-        remote_hfence_gvma_op(
-            hart_mask,
-            start_addr,
-            size,
-            None,
-            firmware_event_code!(HFENCE_GVMA_SENT),
-        )
-        .unwrap_or_else(|err| err)
+        self.execute_range_fence(hart_mask, start_addr, size, true, |range| {
+            FenceOp::GuestPhysical { range, vmid: None }
+        })
     }
 
     fn remote_hfence_vvma_asid(
@@ -369,65 +248,10 @@ impl Fence for SbiRFence {
         size: usize,
         asid: usize,
     ) -> SbiRet {
-        remote_hfence_vvma_op(
-            hart_mask,
-            start_addr,
-            size,
-            Some(asid),
-            firmware_event_code!(HFENCE_VVMA_ASID_SENT),
-        )
-        .unwrap_or_else(|err| err)
+        self.execute_guest_virtual_fence(hart_mask, start_addr, size, Some(asid))
     }
 
     fn remote_hfence_vvma(&self, hart_mask: HartMask, start_addr: usize, size: usize) -> SbiRet {
-        remote_hfence_vvma_op(
-            hart_mask,
-            start_addr,
-            size,
-            None,
-            firmware_event_code!(HFENCE_VVMA_SENT),
-        )
-        .unwrap_or_else(|err| err)
+        self.execute_guest_virtual_fence(hart_mask, start_addr, size, None)
     }
-}
-
-/// Handles one fence operation queued for `hart`, returning whether one was dequeued.
-#[inline]
-fn rfence_single_handler_for(hart: HartId) -> bool {
-    if let Some((op, source_hart)) = queue::rfence_cell(hart).local().get() {
-        let success = rfence_local_handler(op).is_ok();
-        queue::rfence_cell(source_hart).remote().complete(success);
-        true
-    } else {
-        false
-    }
-}
-
-/// Executes a fence on this hart and counts the corresponding PMU event on success.
-#[inline]
-fn rfence_local_handler(op: LocalFence) -> Result<()> {
-    fence::execute_local(op)?;
-    let event = match op {
-        LocalFence::Instruction => firmware_event_code!(FENCE_I_RECEIVED),
-        LocalFence::Supervisor { asid: None, .. } => firmware_event_code!(SFENCE_VMA_RECEIVED),
-        LocalFence::Supervisor { asid: Some(_), .. } => {
-            firmware_event_code!(SFENCE_VMA_ASID_RECEIVED)
-        }
-        LocalFence::GuestPhysical { vmid: None, .. } => firmware_event_code!(HFENCE_GVMA_RECEIVED),
-        LocalFence::GuestPhysical { vmid: Some(_), .. } => {
-            firmware_event_code!(HFENCE_GVMA_VMID_RECEIVED)
-        }
-        LocalFence::GuestVirtual { asid: None, .. } => firmware_event_code!(HFENCE_VVMA_RECEIVED),
-        LocalFence::GuestVirtual { asid: Some(_), .. } => {
-            firmware_event_code!(HFENCE_VVMA_ASID_RECEIVED)
-        }
-    };
-    pmu_firmware_counter_increment(event);
-    Ok(())
-}
-
-/// Processes all pending remote fence operations on the current hart.
-#[inline]
-fn rfence_handler(hart: HartId) {
-    while rfence_single_handler_for(hart) {}
 }
