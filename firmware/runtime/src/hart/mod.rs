@@ -7,7 +7,7 @@ use csr::{Read, standard::isa::privileged::machine::Mhartid};
 mod error;
 mod features;
 mod lifecycle;
-mod local;
+pub(crate) mod local;
 mod set;
 mod state;
 mod topology;
@@ -27,11 +27,9 @@ pub use lifecycle::{
     HartState, can_receive_ipi, set_boot_target, start, status, stop_current,
     suspend_current_nonretentive, suspend_current_retentive,
 };
-pub use local::PerHart;
 pub use set::{HartSet, HartSetIter};
-
-pub(crate) use topology::HART_TABLE;
-pub(crate) use topology::{HartEntry, publish};
+pub use topology::PerHart;
+pub(crate) use topology::{HART_TABLE, HartEntry, STACK_HEADER_BYTES, publish};
 
 /// A validated RISC-V hart identifier.
 ///

@@ -10,7 +10,7 @@
 #![warn(missing_docs)]
 #![cfg_attr(
     any(target_arch = "riscv32", target_arch = "riscv64"),
-    feature(riscv_ext_intrinsics)
+    feature(negative_impls, riscv_ext_intrinsics)
 )]
 
 extern crate alloc;
@@ -33,12 +33,13 @@ cfg_select! {
         pub mod hart;
         pub mod instruction;
         pub mod ipi;
-        mod irq;
+        pub mod irq;
         pub mod pmp;
         pub mod pmu;
         mod recovery;
         pub mod soc;
         pub mod sse;
+        pub mod sync;
         pub mod timer;
     }
     _ => {}

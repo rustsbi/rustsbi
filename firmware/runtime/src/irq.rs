@@ -1,54 +1,141 @@
-//! Local machine-interrupt exclusion for Runtime hardware operations.
+//! Local machine-interrupt exclusion via nesting-counted RAII guards.
 
-use core::marker::PhantomData;
+use core::{cell::Cell, marker::PhantomData};
 use csr::{Clear, Set, Write, standard::isa::privileged::machine::Mstatus};
 
-/// Proof that local machine interrupts remain disabled within a scope.
-///
-/// This context cannot be transferred to another hart or retained after
-/// its Runtime interrupt exclusion scope ends.
-/// It does not provide remote mutual exclusion.
-pub struct LocalIrqDisabled {
-    _local: PhantomData<*mut ()>,
+struct IrqNesting {
+    depth: Cell<usize>,
+    saved_mie: Cell<bool>,
 }
 
-impl LocalIrqDisabled {
-    /// Records exclusion already established by a Runtime entry.
+impl IrqNesting {
+    const fn new() -> Self {
+        Self {
+            depth: Cell::new(0),
+            saved_mie: Cell::new(false),
+        }
+    }
+}
+
+crate::hart::local::hart_local! {
+    static IRQ_NESTING: IrqNesting = IrqNesting::new();
+}
+
+/// Proof that local machine interrupts remain disabled for the guard's lifetime.
+///
+/// Guards may be dropped in any order on the owning hart: interrupts are
+/// re-enabled only when the outermost nesting guard on this hart drops and
+/// interrupts were previously enabled.
+#[must_use = "dropping the guard immediately re-enables local interrupts"]
+pub struct DisabledLocalIrqGuard {
+    counted: bool,
+    saved_mie: bool,
+    _not_send_sync: PhantomData<*mut ()>,
+}
+
+impl !Send for DisabledLocalIrqGuard {}
+impl !Sync for DisabledLocalIrqGuard {}
+
+/// Disables local machine interrupts and returns a guard restoring them on drop.
+#[inline]
+pub fn disable_local() -> DisabledLocalIrqGuard {
+    // SAFETY: Clearing MIE atomically preserves all other status bits.
+    let was_enabled = unsafe { Mstatus::write(Clear(Mstatus::MIE)) }.get(Mstatus::MIE);
+    if crate::hart::local::is_ready() {
+        // SAFETY: `tp` is initialized and local IRQs are now masked on this hart.
+        let nesting = unsafe { IRQ_NESTING.current_unchecked() };
+        let depth = nesting.depth.get();
+        if depth == 0 {
+            nesting.saved_mie.set(was_enabled);
+        }
+        nesting.depth.set(depth + 1);
+        DisabledLocalIrqGuard {
+            counted: true,
+            saved_mie: false,
+            _not_send_sync: PhantomData,
+        }
+    } else {
+        DisabledLocalIrqGuard {
+            counted: false,
+            saved_mie: was_enabled,
+            _not_send_sync: PhantomData,
+        }
+    }
+}
+
+impl DisabledLocalIrqGuard {
+    /// Records interrupt exclusion already established by hardware trap entry or boot.
     ///
     /// # Safety
     ///
-    /// Keep MIE clear and stay on this hart while the context is in use.
+    /// `mstatus.MIE` must already be clear on this hart for the guard's lifetime.
+    #[inline]
     pub(crate) unsafe fn assume_disabled() -> Self {
-        Self {
-            _local: PhantomData,
+        if crate::hart::local::is_ready() {
+            // SAFETY: `tp` is initialized and the caller guarantees `MIE == 0`.
+            let nesting = unsafe { IRQ_NESTING.current_unchecked() };
+            let depth = nesting.depth.get();
+            if depth == 0 {
+                nesting.saved_mie.set(false);
+            }
+            nesting.depth.set(depth + 1);
+            Self {
+                counted: true,
+                saved_mie: false,
+                _not_send_sync: PhantomData,
+            }
+        } else {
+            Self {
+                counted: false,
+                saved_mie: false,
+                _not_send_sync: PhantomData,
+            }
         }
     }
 }
 
-/// Runs `f` with local machine interrupts disabled, then restores their state.
-///
-/// Nested calls leave interrupts masked until the outermost scope that
-/// disabled them returns. The borrowed IRQ context cannot escape `f`.
-pub(crate) fn with_local_disabled<R>(f: impl FnOnce(&LocalIrqDisabled) -> R) -> R {
-    struct Restore {
-        was_enabled: bool,
-    }
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if self.was_enabled {
-                // SAFETY: This scope masked MIE and is ending on the same hart.
+impl Drop for DisabledLocalIrqGuard {
+    #[inline]
+    fn drop(&mut self) {
+        if self.counted {
+            // SAFETY: `counted` is set only after `tp` is initialized and while `MIE == 0`.
+            let nesting = unsafe { IRQ_NESTING.current_unchecked() };
+            let depth = nesting.depth.get();
+            debug_assert!(depth > 0, "IRQ nesting depth underflow");
+            let next = depth - 1;
+            nesting.depth.set(next);
+            if next == 0 && nesting.saved_mie.replace(false) {
+                // SAFETY: The outermost guard is ending on the owning hart.
                 unsafe { Mstatus::write(Set(Mstatus::MIE)) };
             }
+        } else if self.saved_mie {
+            // SAFETY: Early single-hart scope masked MIE and is ending now.
+            unsafe { Mstatus::write(Set(Mstatus::MIE)) };
         }
     }
-    // SAFETY: Clearing MIE atomically preserves other bits and returns prior state.
-    let previous = unsafe { Mstatus::write(Clear(Mstatus::MIE)) };
-    let restore = Restore {
-        was_enabled: previous.get(Mstatus::MIE),
-    };
-    let result = f(&LocalIrqDisabled {
-        _local: PhantomData,
-    });
-    drop(restore);
-    result
+}
+
+/// Resets this hart's IRQ nesting depth before a non-returning transition
+/// (such as `mret` or parking) that abandons active Rust call frames.
+///
+/// # Safety
+///
+/// Call only with `mstatus.MIE` clear right before abandoning the current
+/// M-mode execution frame without running outstanding destructors.
+#[inline]
+pub(crate) unsafe fn reset_nesting() {
+    if crate::hart::local::is_ready() {
+        // SAFETY: `tp` is initialized and `MIE == 0`.
+        let nesting = unsafe { IRQ_NESTING.current_unchecked() };
+        nesting.depth.set(0);
+        nesting.saved_mie.set(false);
+    }
+}
+
+pub(crate) type LocalIrqDisabled = DisabledLocalIrqGuard;
+
+#[inline]
+pub(crate) fn with_local_disabled<R>(f: impl FnOnce(&DisabledLocalIrqGuard) -> R) -> R {
+    let guard = disable_local();
+    f(&guard)
 }
