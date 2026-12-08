@@ -15,6 +15,7 @@ members = [
     "firmware/runtime",
     "firmware/runtime/macros",
     "firmware/runtime/lib/csr",
+    "firmware/runtime/lib/fdt-patch",
     "firmware/prototyper",
     "xtask",
 ]
