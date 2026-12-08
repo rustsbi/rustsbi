@@ -131,5 +131,8 @@ fn describe_pmu(platform: &PlatformView<'_>) -> Result<Option<SbiPmu>> {
         }
         Ok(())
     })?;
-    Ok(pmu_node.and_then(pmu::from_node))
+    Ok(pmu_node
+        .and_then(pmu::EventMap::from_node)
+        .map(pmu::init)
+        .transpose()?)
 }

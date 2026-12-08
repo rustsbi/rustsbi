@@ -22,7 +22,9 @@ impl Board for BootHart<AllwinnerV861Soc> {
     ) -> Result<Option<VendorDevices>> {
         let release = device::V861HartRelease::enable_clock(self.hardware()?, memory)?;
         release.publish(self.initialize_c907_cache()?);
-        pmu.get_or_insert_default();
+        if pmu.is_none() {
+            *pmu = Some(crate::sbi::pmu::init(Default::default())?);
+        }
         Ok(None)
     }
 }

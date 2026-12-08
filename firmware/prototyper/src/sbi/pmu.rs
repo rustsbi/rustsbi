@@ -1,479 +1,248 @@
-//! Performance monitoring.
-//!
-//! # References
-//!
-//! - Specification: [RISC-V SBI PMU extension](https://docs.riscv.org/reference/sbi/v3.0/ext-pmu.html) —
-//!   counter discovery, event configuration, and shared-memory operations.
+//! SBI Performance Monitoring Unit (PMU) extension.
 
-use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, btree_map::Entry};
-use alloc::vec::Vec;
+mod firmware;
+mod hardware;
+
+pub(super) use firmware::FirmwareEvent;
+pub(crate) use hardware::EventMap;
+
+use firmware::{FIRMWARE_COUNTER_COUNT, FirmwarePmu};
+use hardware::{HardwareEvent, HardwarePmu};
 use runtime::{
-    FdtNode, Result,
-    events::{Exception, TrapCounters},
-    hart::{HartId, PerHart, Xlen},
-    pmu::{self, HardwareCounter},
-    rustsbi::{Pmu, SbiRet},
+    Result,
+    boot::DeviceTreeView,
+    hart::{
+        HartId, Xlen,
+        pmu::{CounterId, PerformanceMonitor},
+    },
+    rustsbi::{self, SbiRet},
+    trap::{self, TrapException},
 };
-use sbi_spec::binary::CounterMask;
-use sbi_spec::pmu::*;
-use spin::{Mutex, Once};
+use sbi_spec::pmu::{
+    CounterInfo, EventIdx, cache_event, cache_operation, event_type, flags, hardware_event,
+};
 
-use super::features::{PrivilegedVersion, privileged_version, supervisor_xlen};
-use crate::devicetree::property_rows;
+use crate::devicetree::{find_first, is_compatible};
 
-// Keep the SBI constants' public usize type and check their 16-bit encoding at compile time.
-macro_rules! firmware_event_code {
-    ($name:ident) => {
-        const {
-            let code = sbi_spec::pmu::firmware_event::$name;
-            assert!(code <= u16::MAX as usize);
-            code as u16
-        }
-    };
-}
-pub(super) use firmware_event_code;
-
-#[derive(Clone, Copy)]
-#[repr(u16)]
-pub(super) enum FirmwareEvent {
-    SetTimer = firmware_event_code!(SET_TIMER),
-    IpiSent = firmware_event_code!(IPI_SENT),
-    IpiReceived = firmware_event_code!(IPI_RECEIVED),
-    FenceISent = firmware_event_code!(FENCE_I_SENT),
-    FenceIReceived = firmware_event_code!(FENCE_I_RECEIVED),
-    SfenceVmaSent = firmware_event_code!(SFENCE_VMA_SENT),
-    SfenceVmaReceived = firmware_event_code!(SFENCE_VMA_RECEIVED),
-    SfenceVmaAsidSent = firmware_event_code!(SFENCE_VMA_ASID_SENT),
-    SfenceVmaAsidReceived = firmware_event_code!(SFENCE_VMA_ASID_RECEIVED),
-    HfenceGvmaSent = firmware_event_code!(HFENCE_GVMA_SENT),
-    HfenceGvmaReceived = firmware_event_code!(HFENCE_GVMA_RECEIVED),
-    HfenceGvmaVmidSent = firmware_event_code!(HFENCE_GVMA_VMID_SENT),
-    HfenceGvmaVmidReceived = firmware_event_code!(HFENCE_GVMA_VMID_RECEIVED),
-    HfenceVvmaSent = firmware_event_code!(HFENCE_VVMA_SENT),
-    HfenceVvmaReceived = firmware_event_code!(HFENCE_VVMA_RECEIVED),
-    HfenceVvmaAsidSent = firmware_event_code!(HFENCE_VVMA_ASID_SENT),
-    HfenceVvmaAsidReceived = firmware_event_code!(HFENCE_VVMA_ASID_RECEIVED),
-}
-
+/// Records one occurrence of a standard SBI firmware event on the current hart.
 #[inline]
 pub(super) fn record(event: FirmwareEvent) {
-    pmu_firmware_counter_increment(event as u16);
-}
-
-/// Maximum number of hardware performance counters supported.
-const PMU_HARDWARE_COUNTER_MAX: usize = 32;
-/// Maximum number of firmware-managed counters supported.
-const PMU_FIRMWARE_COUNTER_MAX: usize = 16;
-/// Marker value for inactive/invalid event indices.
-const PMU_EVENT_IDX_INVALID: usize = usize::MAX;
-
-/// Per-hart PMU records, published before platform discovery.
-static PMU_STATES: Once<PerHart<Mutex<PmuState>>> = Once::new();
-
-// A per-hart lock cannot serialize writes to mcycle or mcountinhibit.CY
-// on cores that share the cycle counter.
-static CYCLE_CONTROL: Mutex<()> = Mutex::new(());
-
-fn lock_cycle_if_selected(base: usize, mask: usize) -> Option<spin::MutexGuard<'static, ()>> {
-    (base == 0 && mask & 1 != 0).then(|| CYCLE_CONTROL.lock())
-}
-
-/// Creates one PMU record per enabled hart on the boot hart.
-///
-/// The caller must run this after Runtime publishes the hart topology and
-/// before any SBI service observes PMU state.
-pub(crate) fn init() {
-    PMU_STATES.call_once(|| {
-        PerHart::new(|_| Mutex::new(PmuState::new([0; PMU_HARDWARE_COUNTER_MAX])))
-            .expect("failed to initialize per-hart PMU state")
-    });
-}
-
-fn state(hart: HartId) -> &'static Mutex<PmuState> {
-    PMU_STATES
-        .get()
-        .expect("BUG: PMU state used before initialization")
-        .get(hart)
-}
-
-fn current_state() -> &'static Mutex<PmuState> {
-    state(HartId::current().expect("BUG: current hart is not in the boot topology"))
-}
-
-pub(super) fn hardware_counter_mask(hart: HartId) -> u32 {
-    state(hart).lock().mhpm_mask
-}
-
-/// Discovers controllable counters and publishes their widths on this hart.
-///
-/// # Safety
-///
-/// Run on `hart` in M-mode with its Runtime stack and trap entry active,
-/// `MPRV` clear, and `mscratch` zero. Startup must own its counters and inhibit bits.
-pub(super) unsafe fn init_current(hart: HartId) -> Result<()> {
-    let widths = {
-        let _cycle = CYCLE_CONTROL.lock();
-        // SAFETY: The caller supplies trap recovery and owns the local counters.
-        // CYCLE_CONTROL serializes the CY probe with other harts' probes and SBI calls.
-        unsafe { runtime::hart::detect_performance_counters()? }
-    };
-    let mut state = state(hart).lock();
-    state.reset(widths);
-    Ok(())
+    if let Some(fw) = FirmwarePmu::get() {
+        fw.record_current(event);
+    }
 }
 
 /// Resets the current hart's PMU state before a non-retentive resume.
-///
-/// Pending IPIs and fence requests remain valid across suspend/resume.
-pub(crate) fn reset_current() {
-    let hart = HartId::current().expect("BUG: current hart is not in the boot topology");
-    if privileged_version(hart) >= PrivilegedVersion::Version1_11 {
-        // SAFETY: Resume owns the programmable counters before returning to S-mode.
-        unsafe { pmu::inhibit_programmable() };
-        reset_overflow_state();
+pub(super) fn reset_current() {
+    PerformanceMonitor::current().stop_programmable();
+    let Ok(hart) = HartId::current() else {
+        return;
+    };
+    if let Some(hw) = HardwarePmu::get() {
+        hw.reset_hart(hart);
     }
-    let mut state = state(hart).lock();
-    let widths = state.widths;
-    state.reset(widths);
-}
-
-/// Platform-specific hardware counter overflow control hooks.
-pub(crate) trait PmuOverflowControl: Send + Sync {
-    /// Clears all hardware counter overflow and interrupt-enable bits on the current hart.
-    fn reset_all(&self) {}
-    /// Prepares `counter` for overflow interrupt delivery before starting it.
-    fn prepare_start(&self, _counter: HardwareCounter) {}
-    /// Disables overflow interrupt delivery for `counter` when stopped or reconfigured.
-    fn disable_interrupt(&self, _counter: HardwareCounter) {}
-}
-
-struct NoopOverflowControl;
-
-impl PmuOverflowControl for NoopOverflowControl {}
-
-/// Clears hardware overflow state on platforms with custom overflow control.
-pub(crate) fn reset_overflow_state() {
-    if let Some(pmu) = super::pmu() {
-        pmu.overflow_control.reset_all();
+    if let Some(fw) = FirmwarePmu::get() {
+        fw.reset_hart(hart);
     }
 }
 
-/// PMU state for hardware and firmware performance counters.
-#[repr(C)]
-pub struct PmuState {
-    /// Whether this hart implements the standard overflow flags.
-    sscofpmf: Option<bool>,
-    active_event: [usize; PMU_HARDWARE_COUNTER_MAX + PMU_FIRMWARE_COUNTER_MAX],
-    /// Bitmap of active firmware counters, with one bit per counter.
-    fw_counter_state: usize,
-    /// Values of firmware-managed counters.
-    fw_counter: [u64; PMU_FIRMWARE_COUNTER_MAX],
-    /// Advertised hardware counters, one bit per CSR offset.
-    mhpm_mask: u32,
-    widths: [u8; PMU_HARDWARE_COUNTER_MAX],
-    /// Counters whose event selectors must be reprogrammed before they can start.
-    event_config_failed: u32,
-    hw_counters_num: usize,
+/// Parses optional hardware PMU event mappings from `fdt`.
+pub(crate) fn describe_event_map(fdt: &DeviceTreeView<'_>) -> Result<EventMap> {
+    let pmu_node = find_first(fdt, |node| {
+        Ok(is_compatible(node, &["riscv,pmu"]).then_some(node))
+    })?;
+    Ok(pmu_node.and_then(EventMap::from_node).unwrap_or_default())
 }
 
-impl PmuState {
-    fn reset(&mut self, widths: [u8; PMU_HARDWARE_COUNTER_MAX]) {
-        let mut next = Self::new(widths);
-        next.sscofpmf = Some(self.sscofpmf.unwrap_or_else(pmu::has_sscofpmf));
-        next.event_config_failed = self.event_config_failed & next.mhpm_mask;
-        *self = next;
-    }
+/// Initializes per-hart PMU services and registers the Runtime trap exception observer.
+pub(crate) fn init(event_map: EventMap) -> Result<SbiPmu> {
+    let hardware = HardwarePmu::init(event_map)?;
+    let firmware = FirmwarePmu::init()?;
+    trap::set_exception_observer(record_trap_exception)?;
+    Ok(SbiPmu { hardware, firmware })
+}
 
-    fn new(widths: [u8; PMU_HARDWARE_COUNTER_MAX]) -> Self {
-        let mhpm_mask = widths.iter().enumerate().fold(0, |mask, (idx, &width)| {
-            mask | (u32::from(width != 0) << idx)
+fn record_trap_exception(exception: TrapException) {
+    let event = match exception {
+        TrapException::IllegalInstruction => FirmwareEvent::IllegalInsn,
+        TrapException::LoadMisaligned => FirmwareEvent::MisalignedLoad,
+        TrapException::StoreMisaligned => FirmwareEvent::MisalignedStore,
+        TrapException::LoadAccess => FirmwareEvent::AccessLoad,
+        TrapException::StoreAccess => FirmwareEvent::AccessStore,
+        _ => return,
+    };
+    record(event);
+}
+
+/// SBI PMU extension combining hardware counters and per-hart firmware event counters.
+pub(crate) struct SbiPmu {
+    hardware: &'static HardwarePmu,
+    firmware: &'static FirmwarePmu,
+}
+
+impl SbiPmu {
+    fn read_fw_counter(&self, counter_idx: usize) -> Result<(HartId, u64), SbiRet> {
+        let hart = HartId::current().map_err(|_| SbiRet::failed())?;
+        let hw_pmu = PerformanceMonitor::current();
+        let fw_slot = counter_idx
+            .checked_sub(fw_counter_base(&hw_pmu))
+            .filter(|&slot| slot < FIRMWARE_COUNTER_COUNT)
+            .ok_or_else(SbiRet::invalid_param)?;
+        Ok((hart, self.firmware.read(hart, fw_slot)))
+    }
+}
+
+#[inline]
+fn fw_counter_base(hw_pmu: &PerformanceMonitor) -> usize {
+    hw_pmu
+        .counters()
+        .next_back()
+        .map_or(0, |counter| usize::from(counter.id().index()) + 1)
+}
+
+struct CounterSelection {
+    hart: HartId,
+    hw_pmu: PerformanceMonitor,
+    fw_base: usize,
+    base: usize,
+    bits: usize,
+}
+
+impl CounterSelection {
+    fn validate(base: usize, bits: usize) -> Result<Self, SbiRet> {
+        let hart = HartId::current().map_err(|_| SbiRet::failed())?;
+        let hw_pmu = PerformanceMonitor::current();
+        let fw_base = fw_counter_base(&hw_pmu);
+        let highest = bits
+            .checked_ilog2()
+            .and_then(|msb| base.checked_add(msb as usize))
+            .ok_or_else(SbiRet::invalid_param)?;
+        if highest >= fw_base + FIRMWARE_COUNTER_COUNT {
+            return Err(SbiRet::invalid_param());
+        }
+        let selection = Self {
+            hart,
+            hw_pmu,
+            fw_base,
+            base,
+            bits,
+        };
+        let valid = selection.indices().all(|index| {
+            index >= fw_base
+                || CounterId::new(index as u16)
+                    .and_then(|id| selection.hw_pmu.counter(id))
+                    .is_some()
         });
-        // Keep gaps in the CSR address range so hardware indices match the
-        // device-tree counter bitmap. Firmware counters follow the last hardware slot.
-        let hw_counters_num = 32 - mhpm_mask.leading_zeros() as usize;
-
-        let mut active_event =
-            [PMU_EVENT_IDX_INVALID; PMU_HARDWARE_COUNTER_MAX + PMU_FIRMWARE_COUNTER_MAX];
-        // Fixed counters have architectural event assignments.
-        if widths[0] != 0 {
-            active_event[0] = hardware_event::CPU_CYCLES;
+        if !valid {
+            return Err(SbiRet::invalid_param());
         }
-        if widths[2] != 0 {
-            active_event[2] = hardware_event::INSTRUCTIONS;
-        }
-
-        Self {
-            sscofpmf: None,
-            active_event,
-            fw_counter_state: 0,
-            fw_counter: [0; PMU_FIRMWARE_COUNTER_MAX],
-            mhpm_mask,
-            widths,
-            event_config_failed: 0,
-            hw_counters_num,
-        }
+        Ok(selection)
     }
 
-    /// Returns the first firmware counter index.
-    ///
-    /// Lower indices can correspond to unimplemented hardware counters.
-    #[inline(always)]
-    pub fn get_hw_counter_num(&self) -> usize {
-        self.hw_counters_num
-    }
-
-    /// Returns the upper bound on logical counter indices, including hardware gaps.
-    #[inline(always)]
-    pub fn get_total_counters_num(&self) -> usize {
-        self.hw_counters_num + PMU_FIRMWARE_COUNTER_MAX
-    }
-
-    /// Returns the implemented hardware counter selected by its logical index.
-    ///
-    /// Prototyper assigns indices by CSR offset from `mcycle`.
-    /// Index 1 is unused because `time` has no machine counter CSR.
-    #[inline]
-    fn hardware_counter(&self, counter_idx: usize) -> Option<HardwareCounter> {
-        if counter_idx >= PMU_HARDWARE_COUNTER_MAX || self.widths[counter_idx] == 0 {
-            return None;
-        }
-        HardwareCounter::new(counter_idx as u16)
-    }
-
-    fn counter_indices(
-        &self,
-        mask: CounterMask,
-    ) -> Option<impl Iterator<Item = usize> + Clone + use<>> {
-        let (mut bits, base) = mask.into_inner();
-        let last = base.checked_add(bits.checked_ilog2()? as usize)?;
-        if last >= self.get_total_counters_num() {
-            return None;
-        }
-        let indices = core::iter::from_fn(move || {
+    fn indices(&self) -> impl Iterator<Item = usize> + Clone + use<> {
+        let base = self.base;
+        let mut bits = self.bits;
+        core::iter::from_fn(move || {
             if bits == 0 {
                 return None;
             }
             let index = base + bits.trailing_zeros() as usize;
             bits &= bits - 1;
             Some(index)
-        });
-        // Reject a mask containing a hardware gap before any earlier counter changes.
-        indices
-            .clone()
-            .all(|idx| idx >= self.hw_counters_num || self.hardware_counter(idx).is_some())
-            .then_some(indices)
+        })
     }
 
-    /// Returns the value of a firmware counter.
-    #[inline]
-    pub fn get_fw_counter(&self, counter_idx: usize) -> Option<u64> {
-        let fw_idx = counter_idx.checked_sub(self.hw_counters_num)?;
-        self.fw_counter.get(fw_idx).copied()
+    fn hw_indices(&self) -> impl Iterator<Item = usize> + use<> {
+        let fw_base = self.fw_base;
+        self.indices().take_while(move |&index| index < fw_base)
     }
 
-    /// Starts a firmware counter, optionally setting its initial value.
-    #[inline]
-    fn start_fw_counter(
-        &mut self,
-        counter_idx: usize,
-        initial_value: u64,
-        is_update_value: bool,
-    ) -> Result<(), StartCounterErr> {
-        if counter_idx < self.hw_counters_num || counter_idx >= self.get_total_counters_num() {
-            return Err(StartCounterErr::OffsetInvalid);
-        }
-        let fw_idx = counter_idx - self.hw_counters_num;
-
-        if self.fw_counter_state & (1 << fw_idx) != 0 {
-            return Err(StartCounterErr::AlreadyStart);
-        }
-
-        if is_update_value {
-            self.fw_counter[fw_idx] = initial_value;
-        }
-        self.fw_counter_state |= 1 << fw_idx;
-        Ok(())
+    fn fw_slots(&self) -> impl Iterator<Item = usize> + use<> {
+        let fw_base = self.fw_base;
+        self.indices()
+            .skip_while(move |&index| index < fw_base)
+            .map(move |index| index - fw_base)
     }
+}
 
-    /// Stops a firmware counter and optionally clears its event binding.
-    #[inline]
-    fn stop_fw_counter(
-        &mut self,
-        counter_idx: usize,
-        is_reset: bool,
-    ) -> Result<(), StopCounterErr> {
-        if counter_idx < self.hw_counters_num || counter_idx >= self.get_total_counters_num() {
-            return Err(StopCounterErr::OffsetInvalid);
-        }
-        let fw_idx = counter_idx - self.hw_counters_num;
+enum PmuEvent {
+    Hardware(HardwareEvent),
+    Firmware(FirmwareEvent),
+}
 
-        if is_reset {
-            self.active_event[counter_idx] = PMU_EVENT_IDX_INVALID;
+impl PmuEvent {
+    fn decode(event_idx: usize, event_data: u64) -> Result<Self, SbiRet> {
+        let idx = EventIdx::from_bits(event_idx);
+        if idx.bits() >> 20 != 0 {
+            return Err(SbiRet::invalid_param());
         }
-        if self.fw_counter_state & (1 << fw_idx) == 0 {
-            return Err(StopCounterErr::AlreadyStop);
-        }
-        self.fw_counter_state &= !(1 << fw_idx);
-        Ok(())
-    }
-
-    #[inline]
-    pub fn is_firmware_event_start(&self, counter_idx: usize) -> bool {
-        if counter_idx < self.hw_counters_num || counter_idx >= self.get_total_counters_num() {
-            return false;
-        }
-        let fw_idx = counter_idx - self.hw_counters_num;
-        self.fw_counter_state & (1 << fw_idx) != 0
-    }
-
-    fn start_hw_counter(
-        &self,
-        counter: HardwareCounter,
-        new_value: u64,
-        is_update_value: bool,
-        overflow_control: &dyn PmuOverflowControl,
-    ) -> Result<(), StartCounterErr> {
-        if !pmu::is_inhibited(counter) {
-            return Err(StartCounterErr::AlreadyStart);
-        }
-
-        if let HardwareCounter::Hpm(counter) = counter
-            && self.sscofpmf == Some(true)
-        {
-            // SAFETY: The SBI trap provides recovery and the PMU lock owns the inhibited selector.
-            unsafe { pmu::clear_overflow_flag(counter) }.map_err(StartCounterErr::Hardware)?;
-        }
-        if is_update_value {
-            write_mhpmcounter(counter, new_value);
-        }
-
-        overflow_control.prepare_start(counter);
-        set_counter_inhibited(counter, false).map_err(StartCounterErr::Hardware)
-    }
-
-    fn stop_hw_counter(
-        &mut self,
-        counter: HardwareCounter,
-        reset: bool,
-        overflow_control: &dyn PmuOverflowControl,
-    ) -> Result<(), StopCounterErr> {
-        let index = usize::from(counter.index());
-        let mask = 1u32 << index;
-        let already_stopped = pmu::is_inhibited(counter);
-        if !already_stopped {
-            set_counter_inhibited(counter, true).map_err(StopCounterErr::Hardware)?;
-            overflow_control.disable_interrupt(counter);
-        } else if reset {
-            overflow_control.disable_interrupt(counter);
-        }
-        // Fixed counters retain their architectural event assignments.
-        if reset && let HardwareCounter::Hpm(hpm) = counter {
-            self.active_event[index] = PMU_EVENT_IDX_INVALID;
-            // SAFETY: The counter is stopped and its hart's PMU lock excludes
-            // concurrent selector updates until both RV32 halves are written.
-            if let Err(error) = unsafe { pmu::write_event(hpm, 0) } {
-                self.event_config_failed |= mask;
-                return Err(StopCounterErr::Hardware(error));
+        let code = idx.event_code();
+        match idx.event_type() {
+            event_type::HARDWARE_GENERAL
+                if (hardware_event::CPU_CYCLES..=hardware_event::REF_CPU_CYCLES)
+                    .contains(&usize::from(code)) =>
+            {
+                Ok(Self::Hardware(HardwareEvent {
+                    idx,
+                    data: event_data,
+                }))
             }
-            self.event_config_failed &= !mask;
-        }
-        if already_stopped {
-            Err(StopCounterErr::AlreadyStop)
-        } else {
-            Ok(())
-        }
-    }
-}
-
-pub struct SbiPmu {
-    event_to_mhpmevent: BTreeMap<u32, u64>,
-    event_to_mhpmcounter: Vec<EventToCounterMap>,
-    raw_event_to_mhpmcounter: Vec<RawEventToCounterMap>,
-    overflow_control: Box<dyn PmuOverflowControl>,
-}
-
-impl Default for SbiPmu {
-    fn default() -> Self {
-        Self {
-            event_to_mhpmevent: BTreeMap::new(),
-            event_to_mhpmcounter: Vec::new(),
-            raw_event_to_mhpmcounter: Vec::new(),
-            overflow_control: Box::new(NoopOverflowControl),
+            event_type::HARDWARE_CACHE
+                if idx.cache_id() <= cache_event::NODE
+                    && idx.cache_op_id() <= cache_operation::PREFETCH =>
+            {
+                Ok(Self::Hardware(HardwareEvent {
+                    idx,
+                    data: event_data,
+                }))
+            }
+            event_type::HARDWARE_RAW | event_type::HARDWARE_RAW_V2 if code == 0 => {
+                Ok(Self::Hardware(HardwareEvent {
+                    idx,
+                    data: event_data,
+                }))
+            }
+            event_type::FIRMWARE if code >= 256 => Err(SbiRet::not_supported()),
+            event_type::FIRMWARE => FirmwareEvent::from_code(code)
+                .map(Self::Firmware)
+                .ok_or_else(SbiRet::invalid_param),
+            _ => Err(SbiRet::invalid_param()),
         }
     }
 }
 
-impl SbiPmu {
-    /// Attaches platform-specific hardware counter overflow control.
-    pub(crate) fn with_overflow_control(
-        mut self,
-        overflow_control: Box<dyn PmuOverflowControl>,
-    ) -> Self {
-        self.overflow_control = overflow_control;
-        self
-    }
-}
-
-/// An adapter that records Runtime trap events in firmware PMU counters.
-struct RuntimeTrapCounters;
-
-static RUNTIME_TRAP_COUNTERS: RuntimeTrapCounters = RuntimeTrapCounters;
-
-impl TrapCounters for RuntimeTrapCounters {
-    fn record(&self, exception: Exception) {
-        let event = match exception {
-            Exception::IllegalInstruction => firmware_event_code!(ILLEGAL_INSN),
-            Exception::LoadMisaligned => firmware_event_code!(MISALIGNED_LOAD),
-            Exception::StoreMisaligned => firmware_event_code!(MISALIGNED_STORE),
-            Exception::LoadAccess => firmware_event_code!(ACCESS_LOAD),
-            Exception::StoreAccess => firmware_event_code!(ACCESS_STORE),
-            _ => return,
-        };
-        pmu_firmware_counter_increment(event);
-    }
-
-    fn record_supervisor_ipi(&self) {
-        pmu_firmware_counter_increment(firmware_event_code!(IPI_RECEIVED));
-    }
-}
-
-/// Returns the firmware PMU counter sink for Runtime trap events.
-pub(crate) fn runtime_counters() -> &'static dyn TrapCounters {
-    &RUNTIME_TRAP_COUNTERS
-}
-
-impl Pmu for SbiPmu {
-    /// Returns the size of the counter index space, including gaps in the hardware CSR range.
+impl rustsbi::Pmu for SbiPmu {
     #[inline]
     fn num_counters(&self) -> usize {
-        current_state().lock().get_total_counters_num()
+        fw_counter_base(&PerformanceMonitor::current()) + FIRMWARE_COUNTER_COUNT
     }
 
-    /// Returns a counter's CSR, encoded width, and type (SBI PMU function 1).
     #[inline]
     fn counter_get_info(&self, counter_idx: usize) -> SbiRet {
-        let hart = HartId::current().expect("BUG: current hart exceeds Runtime capacity");
-        let pmu_state = state(hart).lock();
-        if counter_idx >= pmu_state.get_total_counters_num() {
-            return SbiRet::invalid_param();
-        }
-        let info = if counter_idx < pmu_state.get_hw_counter_num() {
-            let Some(counter) = pmu_state.hardware_counter(counter_idx) else {
+        let Ok(hart) = HartId::current() else {
+            return SbiRet::failed();
+        };
+        let hw_pmu = PerformanceMonitor::current();
+        let fw_base = fw_counter_base(&hw_pmu);
+        let info = if counter_idx < fw_base {
+            let Some(counter) =
+                CounterId::new(counter_idx as u16).and_then(|id| hw_pmu.counter(id))
+            else {
                 return SbiRet::invalid_param();
             };
-            CounterInfo::hardware(counter.user_csr(), pmu_state.widths[counter_idx])
-        } else {
+            CounterInfo::hardware(counter.id().user_csr(), counter.width())
+        } else if counter_idx - fw_base < FIRMWARE_COUNTER_COUNT {
             CounterInfo::firmware()
+        } else {
+            return SbiRet::invalid_param();
         };
-        match supervisor_xlen(hart) {
+        match crate::sbi::features::supervisor_xlen(hart) {
             Some(Xlen::X32) => SbiRet::success(info.bits32() as usize),
             Some(Xlen::X64) => SbiRet::success(info.bits()),
             None => SbiRet::failed(),
         }
     }
 
-    /// Finds and configures a matching counter (SBI PMU function 2).
     #[inline]
     fn counter_config_matching(
         &self,
@@ -483,60 +252,37 @@ impl Pmu for SbiPmu {
         event_idx: usize,
         event_data: u64,
     ) -> SbiRet {
-        let flags = match flags::ConfigFlags::from_bits(config_flags) {
-            Some(flags) => flags,
-            None => return SbiRet::invalid_param(), // Reserved bits are set.
-        };
-
-        let event = EventIdx::from_bits(event_idx);
-        let mut pmu_state = current_state().lock();
-        let _cycle = lock_cycle_if_selected(counter_idx_base, counter_idx_mask);
-        let mask = CounterMask::from_mask_base(counter_idx_mask, counter_idx_base);
-        let Some(mut counters) = pmu_state.counter_indices(mask) else {
+        let Some(flags) = flags::ConfigFlags::from_bits(config_flags) else {
             return SbiRet::invalid_param();
         };
-        if let Err(error) = validate_event(event) {
-            return error;
-        }
-
-        let skip_match = flags.contains(flags::ConfigFlags::SKIP_MATCH);
-        let counter_idx = if skip_match {
-            let index = counters.next().expect("validated nonempty counter mask");
-            if event.is_firmware() != (index >= pmu_state.hw_counters_num) {
-                return SbiRet::not_supported();
-            }
-            if pmu_state.active_event[index] == PMU_EVENT_IDX_INVALID {
-                return SbiRet::invalid_param();
-            }
-            index
-        } else {
-            let result = if event.is_firmware() {
-                self.find_firmware_counter(counters, &pmu_state)
-            } else {
-                self.find_hardware_counter(counters, event, event_data, &mut pmu_state)
-            };
-            match result {
-                Ok(index) => index,
-                Err(error) => return error,
-            }
+        let selection = match CounterSelection::validate(counter_idx_base, counter_idx_mask) {
+            Ok(selection) => selection,
+            Err(error) => return error,
+        };
+        let event = match PmuEvent::decode(event_idx, event_data) {
+            Ok(event) => event,
+            Err(error) => return error,
         };
 
-        if let Err(error) = configure_counter(
-            &mut pmu_state,
-            counter_idx,
-            event,
-            flags,
-            self.overflow_control.as_ref(),
-        ) {
-            return error;
-        }
-        if !skip_match {
-            pmu_state.active_event[counter_idx] = event_idx;
-        }
-        SbiRet::success(counter_idx)
+        let configured = match event {
+            PmuEvent::Firmware(event) => self.firmware.configure(
+                selection.hart,
+                selection.fw_base,
+                selection.indices(),
+                event,
+                flags,
+            ),
+            PmuEvent::Hardware(event) => self.hardware.configure(
+                selection.hart,
+                &selection.hw_pmu,
+                selection.indices(),
+                event,
+                flags,
+            ),
+        };
+        configured.map_or_else(|error| error, SbiRet::success)
     }
 
-    /// Starts one or more counters (SBI PMU function 3).
     #[inline]
     fn counter_start(
         &self,
@@ -545,58 +291,37 @@ impl Pmu for SbiPmu {
         start_flags: usize,
         initial_value: u64,
     ) -> SbiRet {
-        let flags = match flags::StartFlags::from_bits(start_flags) {
-            Some(flags) => flags,
-            None => return SbiRet::invalid_param(),
-        };
-
-        let mut pmu_state = current_state().lock();
-        let _cycle = lock_cycle_if_selected(counter_idx_base, counter_idx_mask);
-        let is_update_value = flags.contains(flags::StartFlags::INIT_VALUE);
-
-        let mask = CounterMask::from_mask_base(counter_idx_mask, counter_idx_base);
-        let Some(counters) = pmu_state.counter_indices(mask) else {
+        let Some(flags) = flags::StartFlags::from_bits(start_flags) else {
             return SbiRet::invalid_param();
         };
-
+        let selection = match CounterSelection::validate(counter_idx_base, counter_idx_mask) {
+            Ok(selection) => selection,
+            Err(error) => return error,
+        };
         if flags.contains(flags::StartFlags::INIT_SNAPSHOT) {
             return SbiRet::no_shmem();
         }
+        let initial_value = flags
+            .contains(flags::StartFlags::INIT_VALUE)
+            .then_some(initial_value);
 
-        for counter_idx in counters {
-            if counter_idx < pmu_state.hw_counters_num
-                && pmu_state.event_config_failed & (1u32 << counter_idx) != 0
-            {
-                return SbiRet::failed();
-            }
-            let start_result = if counter_idx >= pmu_state.get_hw_counter_num() {
-                pmu_state.start_fw_counter(counter_idx, initial_value, is_update_value)
-            } else {
-                match pmu_state.hardware_counter(counter_idx) {
-                    Some(counter) => pmu_state.start_hw_counter(
-                        counter,
-                        initial_value,
-                        is_update_value,
-                        self.overflow_control.as_ref(),
-                    ),
-                    None => Err(StartCounterErr::OffsetInvalid),
-                }
-            };
-            match start_result {
-                Ok(_) => {}
-                Err(StartCounterErr::AlreadyStart) => {
-                    return SbiRet::already_started();
-                }
-                Err(StartCounterErr::OffsetInvalid) => {
-                    return SbiRet::invalid_param();
-                }
-                Err(StartCounterErr::Hardware(error)) => return error.into(),
-            }
+        if let Err(error) = self.hardware.start_range(
+            selection.hart,
+            &selection.hw_pmu,
+            selection.hw_indices(),
+            initial_value,
+        ) {
+            return error;
+        }
+        if let Err(error) =
+            self.firmware
+                .start_range(selection.hart, selection.fw_slots(), initial_value)
+        {
+            return error;
         }
         SbiRet::success(0)
     }
 
-    /// Stops one or more counters (SBI PMU function 4).
     #[inline]
     fn counter_stop(
         &self,
@@ -604,421 +329,60 @@ impl Pmu for SbiPmu {
         counter_idx_mask: usize,
         stop_flags: usize,
     ) -> SbiRet {
-        let flags = match flags::StopFlags::from_bits(stop_flags) {
-            Some(flags) => flags,
-            None => return SbiRet::invalid_param(),
-        };
-
-        let mut pmu_state = current_state().lock();
-        let _cycle = lock_cycle_if_selected(counter_idx_base, counter_idx_mask);
-        let is_reset = flags.contains(flags::StopFlags::RESET);
-
-        let mask = CounterMask::from_mask_base(counter_idx_mask, counter_idx_base);
-        let Some(counters) = pmu_state.counter_indices(mask) else {
+        let Some(flags) = flags::StopFlags::from_bits(stop_flags) else {
             return SbiRet::invalid_param();
         };
-
+        let selection = match CounterSelection::validate(counter_idx_base, counter_idx_mask) {
+            Ok(selection) => selection,
+            Err(error) => return error,
+        };
         if flags.contains(flags::StopFlags::TAKE_SNAPSHOT) {
             return SbiRet::no_shmem();
         }
+        let reset = flags.contains(flags::StopFlags::RESET);
 
-        let mut result = SbiRet::success(0);
-        for counter_idx in counters {
-            let stop_result = if counter_idx >= pmu_state.get_hw_counter_num() {
-                pmu_state.stop_fw_counter(counter_idx, is_reset)
-            } else {
-                let Some(counter) = pmu_state.hardware_counter(counter_idx) else {
-                    return SbiRet::invalid_param();
-                };
-                pmu_state.stop_hw_counter(counter, is_reset, self.overflow_control.as_ref())
+        let hw_already_stopped = match self.hardware.stop_range(
+            selection.hart,
+            &selection.hw_pmu,
+            selection.hw_indices(),
+            reset,
+        ) {
+            Ok(already_stopped) => already_stopped,
+            Err(error) => return error,
+        };
+        let fw_already_stopped =
+            match self
+                .firmware
+                .stop_range(selection.hart, selection.fw_slots(), reset)
+            {
+                Ok(already_stopped) => already_stopped,
+                Err(error) => return error,
             };
-            match stop_result {
-                Ok(()) => {}
-                Err(StopCounterErr::OffsetInvalid) => return SbiRet::invalid_param(),
-                Err(StopCounterErr::AlreadyStop) => result = SbiRet::already_stopped(),
-                Err(StopCounterErr::Hardware(error)) => return error.into(),
-            }
+        if hw_already_stopped || fw_already_stopped {
+            SbiRet::already_stopped()
+        } else {
+            SbiRet::success(0)
         }
-        result
     }
 
-    /// Reads a firmware counter (SBI PMU function 5).
     #[inline]
     fn counter_fw_read(&self, counter_idx: usize) -> SbiRet {
-        match current_state().lock().get_fw_counter(counter_idx) {
-            Some(value) => SbiRet::success(value as usize),
-            None => SbiRet::invalid_param(),
+        match self.read_fw_counter(counter_idx) {
+            Ok((_, value)) => SbiRet::success(value as usize),
+            Err(error) => error,
         }
     }
 
-    /// Reads a firmware counter's high bits (SBI PMU function 6).
     #[inline]
     fn counter_fw_read_hi(&self, counter_idx: usize) -> SbiRet {
-        let hart = HartId::current().expect("BUG: current hart exceeds Runtime capacity");
-        let Some(value) = state(hart).lock().get_fw_counter(counter_idx) else {
-            return SbiRet::invalid_param();
+        let (hart, value) = match self.read_fw_counter(counter_idx) {
+            Ok(result) => result,
+            Err(error) => return error,
         };
-        match supervisor_xlen(hart) {
+        match hart.supervisor_xlen() {
             Some(Xlen::X32) => SbiRet::success((value >> 32) as usize),
             Some(Xlen::X64) => SbiRet::success(0),
             None => SbiRet::failed(),
         }
     }
-}
-
-impl SbiPmu {
-    fn find_firmware_counter(
-        &self,
-        mut counters: impl Iterator<Item = usize>,
-        pmu_state: &PmuState,
-    ) -> Result<usize, SbiRet> {
-        counters
-            .find(|&index| {
-                index >= pmu_state.hw_counters_num
-                    && pmu_state.active_event[index] == PMU_EVENT_IDX_INVALID
-            })
-            .ok_or_else(SbiRet::not_supported)
-    }
-
-    fn find_hardware_counter(
-        &self,
-        mut counters: impl Iterator<Item = usize> + Clone,
-        event: EventIdx,
-        event_data: u64,
-        pmu_state: &mut PmuState,
-    ) -> Result<usize, SbiRet> {
-        let mask = if event.is_raw() {
-            self.raw_event_to_mhpmcounter
-                .iter()
-                .find(|mapping| mapping.have_event(event_data))
-                .map(RawEventToCounterMap::get_counter_mask)
-        } else {
-            self.event_to_mhpmcounter
-                .iter()
-                .find(|mapping| mapping.have_event(event.bits() as u32))
-                .map(EventToCounterMap::get_counter_mask)
-        }
-        .unwrap_or(0);
-        for counter_idx in counters.clone() {
-            let Some(HardwareCounter::Hpm(counter)) = pmu_state.hardware_counter(counter_idx)
-            else {
-                continue;
-            };
-            if mask & (1u32 << counter_idx) == 0
-                || pmu_state.active_event[counter_idx] != PMU_EVENT_IDX_INVALID
-            {
-                continue;
-            }
-            if !pmu::is_inhibited(HardwareCounter::Hpm(counter)) {
-                continue;
-            }
-
-            let value = self.hardware_event_value(event, event_data)?;
-            // SAFETY: The inhibit check above and the hart's PMU lock keep this
-            // counter stopped while Runtime writes its event selector.
-            if let Err(error) = unsafe { pmu::write_event(counter, value) } {
-                pmu_state.event_config_failed |= 1u32 << counter_idx;
-                return Err(SbiRet::from(error));
-            }
-            pmu_state.event_config_failed &= !(1u32 << counter_idx);
-            self.overflow_control
-                .disable_interrupt(HardwareCounter::Hpm(counter));
-            return Ok(counter_idx);
-        }
-        // Fixed counters have architectural event assignments even without a DT mapping.
-        let fixed = match event.bits() {
-            hardware_event::CPU_CYCLES => HardwareCounter::Cycle,
-            hardware_event::INSTRUCTIONS => HardwareCounter::InstructionsRetired,
-            _ => return Err(SbiRet::not_supported()),
-        };
-        let index = counters
-            .find(|&idx| pmu_state.hardware_counter(idx) == Some(fixed))
-            .filter(|_| pmu::is_inhibited(fixed))
-            .ok_or_else(SbiRet::not_supported)?;
-        self.overflow_control.disable_interrupt(fixed);
-        Ok(index)
-    }
-
-    fn hardware_event_value(&self, event: EventIdx, event_data: u64) -> Result<u64, SbiRet> {
-        if event.is_raw() {
-            // SBI leaves the upper 16 bits (raw) or 8 bits (raw v2) of a
-            // 64-bit selector under firmware control.
-            let mask = if event.event_type() == event_type::HARDWARE_RAW {
-                u64::MAX >> 16
-            } else {
-                u64::MAX >> 8
-            };
-            Ok(event_data & mask)
-        } else if self.event_to_mhpmevent.is_empty() {
-            // Platforms may use the event index itself as the selector for general and cache events.
-            Ok(event.bits() as u64)
-        } else {
-            self.event_to_mhpmevent
-                .get(&(event.bits() as u32))
-                .copied()
-                .ok_or_else(SbiRet::not_supported)
-        }
-    }
-
-    pub fn insert_event_to_mhpmevent(&mut self, event: u32, mhpmevent: u64) {
-        match self.event_to_mhpmevent.entry(event) {
-            Entry::Occupied(entry) => error!(
-                "Try to map event:0x{:08x} to mhpmevent:0x{:016x}, but the event has been mapped to mhpmevent:{}, please check the device tree file",
-                event,
-                mhpmevent,
-                entry.get()
-            ),
-            Entry::Vacant(entry) => {
-                entry.insert(mhpmevent);
-            }
-        }
-    }
-
-    pub fn insert_event_to_mhpmcounter(&mut self, event_to_counter: EventToCounterMap) {
-        for event_to_mhpmcounter in &self.event_to_mhpmcounter {
-            if event_to_mhpmcounter.is_overlap(&event_to_counter) {
-                error!(
-                    "The mapping of event_to_mhpmcounter {:?} and {:?} overlap, please check the device tree file",
-                    event_to_mhpmcounter, event_to_counter
-                );
-                return;
-            }
-        }
-        self.event_to_mhpmcounter.push(event_to_counter);
-    }
-
-    pub fn insert_raw_event_to_mhpmcounter(&mut self, raw_event_to_counter: RawEventToCounterMap) {
-        for raw_event_to_mhpmcounter in &self.raw_event_to_mhpmcounter {
-            if raw_event_to_mhpmcounter.is_overlap(&raw_event_to_counter) {
-                error!(
-                    "The mapping of raw_event_to_mhpmcounter {:?} and {:?} overlap, please check the device tree file",
-                    raw_event_to_mhpmcounter, raw_event_to_counter
-                );
-                return;
-            }
-        }
-        self.raw_event_to_mhpmcounter.push(raw_event_to_counter);
-    }
-}
-
-/// Configures a counter to monitor an event based on the given flags.
-#[inline]
-fn configure_counter(
-    pmu_state: &mut PmuState,
-    counter_idx: usize,
-    event: EventIdx,
-    flags: flags::ConfigFlags,
-    overflow_control: &dyn PmuOverflowControl,
-) -> Result<(), SbiRet> {
-    let auto_start = flags.contains(flags::ConfigFlags::AUTO_START);
-    let clear_value = flags.contains(flags::ConfigFlags::CLEAR_VALUE);
-    if event.is_firmware() {
-        let firmware_event_idx = counter_idx - pmu_state.hw_counters_num;
-        if firmware_event_idx >= PMU_FIRMWARE_COUNTER_MAX {
-            return Err(SbiRet::invalid_param());
-        }
-        if clear_value {
-            pmu_state.fw_counter[firmware_event_idx] = 0;
-        }
-        if auto_start {
-            pmu_state.fw_counter_state |= 1 << firmware_event_idx;
-        }
-    } else {
-        let Some(counter) = pmu_state.hardware_counter(counter_idx) else {
-            return Err(SbiRet::invalid_param());
-        };
-        if auto_start {
-            pmu_state
-                .start_hw_counter(counter, 0, clear_value, overflow_control)
-                .map_err(|_| SbiRet::not_supported())?;
-        } else if clear_value {
-            write_mhpmcounter(counter, 0);
-        }
-    }
-    Ok(())
-}
-
-fn write_mhpmcounter(counter: HardwareCounter, value: u64) {
-    // SAFETY: The hart's PMU lock protects its counter. Any SBI request
-    // selecting mcycle also holds CYCLE_CONTROL across the whole operation.
-    unsafe { pmu::write_counter(counter, value) };
-}
-
-/// Failure to start a performance counter.
-enum StartCounterErr {
-    OffsetInvalid,
-    AlreadyStart,
-    Hardware(runtime::Error),
-}
-
-fn set_counter_inhibited(counter: HardwareCounter, inhibited: bool) -> Result<()> {
-    // SAFETY: The PMU lock covers this hart and CYCLE_CONTROL serializes CY
-    // updates with requests on harts that may share the cycle counter.
-    unsafe { pmu::set_inhibited(counter, inhibited) }
-}
-
-/// Failure to stop a performance counter.
-enum StopCounterErr {
-    OffsetInvalid,
-    AlreadyStop,
-    Hardware(runtime::Error),
-}
-
-#[inline]
-fn validate_event(event: EventIdx) -> Result<(), SbiRet> {
-    if event.bits() >> 20 != 0 {
-        return Err(SbiRet::invalid_param());
-    }
-    let event_code = event.event_code();
-    let valid = match event.event_type() {
-        event_type::HARDWARE_GENERAL => (hardware_event::CPU_CYCLES
-            ..=hardware_event::REF_CPU_CYCLES)
-            .contains(&usize::from(event_code)),
-        event_type::HARDWARE_CACHE => {
-            event.cache_id() <= cache_event::NODE
-                && event.cache_op_id() <= cache_operation::PREFETCH
-        }
-        event_type::HARDWARE_RAW | event_type::HARDWARE_RAW_V2 => event_code == 0,
-        // Codes 256..=65535 designate implementation-specific and platform events.
-        event_type::FIRMWARE if event_code >= 256 => return Err(SbiRet::not_supported()),
-        event_type::FIRMWARE => event_code <= firmware_event_code!(HFENCE_VVMA_ASID_RECEIVED),
-        _ => false,
-    };
-    valid.then_some(()).ok_or_else(SbiRet::invalid_param)
-}
-
-/// A mapping from an event-code range to supported hardware counters.
-#[derive(Debug)]
-pub struct EventToCounterMap {
-    counters_mask: u32,   // Bitmask of supported counters
-    event_start_idx: u32, // Start of event code range
-    event_end_idx: u32,   // End of event code range
-}
-
-impl EventToCounterMap {
-    pub fn new(counters_mask: u32, event_start_idx: u32, event_end_idx: u32) -> Self {
-        Self {
-            counters_mask,
-            event_start_idx,
-            event_end_idx,
-        }
-    }
-
-    #[inline]
-    pub const fn have_event(&self, event_idx: u32) -> bool {
-        event_idx >= self.event_start_idx && event_idx <= self.event_end_idx
-    }
-
-    #[inline]
-    pub fn get_counter_mask(&self) -> u32 {
-        self.counters_mask
-    }
-
-    #[inline]
-    pub fn is_overlap(&self, other_map: &EventToCounterMap) -> bool {
-        if (self.event_end_idx < other_map.event_start_idx
-            && self.event_end_idx < other_map.event_end_idx)
-            || (self.event_start_idx > other_map.event_start_idx
-                && self.event_start_idx > other_map.event_end_idx)
-        {
-            return false;
-        }
-        true
-    }
-}
-
-#[derive(Debug)]
-pub struct RawEventToCounterMap {
-    counters_mask: u32,    // Bitmask of supported counters
-    raw_event_select: u64, // Value to program into mhpmeventX
-    select_mask: u64,      // Mask for selecting bits (optional use)
-}
-
-impl RawEventToCounterMap {
-    pub fn new(counters_mask: u32, raw_event_select: u64, select_mask: u64) -> Self {
-        Self {
-            counters_mask,
-            raw_event_select,
-            select_mask,
-        }
-    }
-
-    #[inline]
-    pub const fn have_event(&self, event_idx: u64) -> bool {
-        self.raw_event_select == (event_idx & self.select_mask)
-    }
-
-    #[inline]
-    pub const fn get_counter_mask(&self) -> u32 {
-        self.counters_mask
-    }
-
-    #[inline]
-    pub const fn is_overlap(&self, other_map: &RawEventToCounterMap) -> bool {
-        self.select_mask == other_map.select_mask
-            && self.raw_event_select == other_map.raw_event_select
-    }
-}
-
-pub(super) fn pmu_firmware_counter_increment(code: u16) {
-    if super::pmu().is_none() {
-        return;
-    }
-    let mut pmu_state = current_state().lock();
-    // Most SBI calls run without firmware event counters enabled.
-    if pmu_state.fw_counter_state == 0 {
-        return;
-    }
-    let event = EventIdx::firmware(code).bits();
-    for fw_idx in 0..PMU_FIRMWARE_COUNTER_MAX {
-        let counter_idx = pmu_state.hw_counters_num + fw_idx;
-        if pmu_state.active_event[counter_idx] == event
-            && pmu_state.is_firmware_event_start(counter_idx)
-        {
-            pmu_state.fw_counter[fw_idx] = pmu_state.fw_counter[fw_idx].wrapping_add(1);
-        }
-    }
-}
-
-/// Reads the event mappings of the PMU selected during platform discovery.
-pub(crate) fn from_node(pmu: FdtNode<'_, '_>) -> Option<SbiPmu> {
-    let mut sbi_pmu = SbiPmu::default();
-    if let Some(property) = pmu.property("riscv,event-to-mhpmevent") {
-        let rows = property_rows::<3>(property.value)?;
-        for row in rows {
-            let event = row[0];
-            let mhpmevent = (u64::from(row[1]) << 32) | u64::from(row[2]);
-            sbi_pmu.insert_event_to_mhpmevent(event, mhpmevent);
-            debug!(
-                "pmu: insert event: 0x{:08x}, mhpmevent: {:#016x}",
-                event, mhpmevent
-            );
-        }
-    }
-
-    if let Some(property) = pmu.property("riscv,event-to-mhpmcounters") {
-        let rows = property_rows::<3>(property.value)?;
-        for row in rows {
-            let event_to_counter = EventToCounterMap::new(row[2], row[0], row[1]);
-            debug!("pmu: insert event_to_mhpmcounter: {:x?}", event_to_counter);
-            sbi_pmu.insert_event_to_mhpmcounter(event_to_counter);
-        }
-    }
-
-    if let Some(property) = pmu.property("riscv,raw-event-to-mhpmcounters") {
-        let rows = property_rows::<5>(property.value)?;
-        for row in rows {
-            let raw_event_select = (u64::from(row[0]) << 32) | u64::from(row[1]);
-            let select_mask = (u64::from(row[2]) << 32) | u64::from(row[3]);
-            let counters_mask = row[4];
-            let raw_event_to_counter =
-                RawEventToCounterMap::new(counters_mask, raw_event_select, select_mask);
-            debug!(
-                "pmu: insert raw_event_to_mhpmcounter: {:x?}",
-                raw_event_to_counter
-            );
-            sbi_pmu.insert_raw_event_to_mhpmcounter(raw_event_to_counter);
-        }
-    }
-    Some(sbi_pmu)
 }

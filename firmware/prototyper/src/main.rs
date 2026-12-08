@@ -45,7 +45,6 @@ fn boot_hart(boot: BootInfo, platform_description: PlatformDescription) -> Resul
     // Publish the per-hart software records before platform discovery seeds
     // features and before secondary harts use any SBI service.
     sbi::features::init()?;
-    sbi::pmu::init();
     // SAFETY:
     // 1. Only the elected boot hart receives the platform description. It
     //    calls this once, with MPRV clear and interrupts masked in M-mode.

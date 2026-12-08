@@ -67,7 +67,11 @@ pub(crate) fn enabled_harts() -> impl Iterator<Item = HartId> {
 
 /// Returns one hart's privileged version and counter mask.
 pub(crate) fn counter_topology(hart: HartId) -> (PrivilegedVersion, u32) {
-    (privileged_version(hart), pmu::hardware_counter_mask(hart))
+    let mut mask = 0u32;
+    for counter in runtime::hart::pmu::PerformanceMonitor::current().counters() {
+        mask |= 1u32 << counter.id().index();
+    }
+    (privileged_version(hart), mask)
 }
 
 pub use runtime::hart::PrivilegedVersion;
@@ -151,8 +155,6 @@ pub(crate) unsafe fn detect_hart_features(hart: HartId) -> Result<()> {
     let has_h = hart::has_hypervisor();
     let version = hart::detect_privileged_version();
     let xlen = hart::supervisor_xlen();
-    // SAFETY: Startup owns local counter state and supplies trap recovery.
-    unsafe { pmu::init_current(hart)? };
     {
         let mut record = features(hart).lock();
         record.hypervisor = has_h;
@@ -197,7 +199,6 @@ pub(crate) unsafe fn configure_hart_environment(hart: HartId) -> Result<()> {
     if hart_priv_version >= PrivilegedVersion::Version1_11 {
         // SAFETY: Startup owns the programmable counters before S-mode entry.
         unsafe { boot::inhibit_programmable_counters() };
-        pmu::reset_overflow_state();
     }
     timer::init_hart(&runtime::irq::disable_local())?;
     // SAFETY: Startup owns the lower-mode environment and recovery is active
