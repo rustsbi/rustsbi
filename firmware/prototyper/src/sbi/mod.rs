@@ -18,6 +18,7 @@ pub mod mpxy;
 pub mod pmu;
 pub mod reset;
 pub mod rfence;
+mod shmem;
 pub(crate) mod sse;
 pub mod sta;
 pub mod suspend;
@@ -98,7 +99,7 @@ pub(crate) fn init(
     let dispatcher: &'static SbiDispatcher = Box::leak(Box::new(SbiDispatcher {
         console,
         cppc: Some(SbiCppc::new()),
-        dbtr: SbiDbtr::new(supervisor_memory)?,
+        dbtr: SbiDbtr::new(),
         fwft: Some(SbiFwft::new()?),
         ipi,
         timer: SbiTimer,

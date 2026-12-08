@@ -2,112 +2,85 @@
 //!
 //! <https://docs.riscv.org/reference/sbi/v3.0/ext-debug-triggers.html>
 
-#![forbid(unsafe_code)]
-
 use alloc::vec::Vec;
 use runtime::{
     Error, Result,
-    debug::{self, Control, Trigger},
-    hart::{HartId, PerHart, Xlen},
-    memory::{PhysAddr, PhysAddrRange, SupervisorMemory},
+    hart::{
+        HartId, PerHart, Xlen,
+        debug::{self, Trigger, TriggerControl},
+    },
+    memory::SupervisorRam,
     rustsbi::{Dbtr, SbiRet},
+    sync::SpinLock,
 };
 use sbi_spec::binary::{SharedPtr, TriggerMask};
-use spin::{Mutex, Once};
+
+use super::shmem;
 
 const ENTRY_WORDS: usize = 4;
 const MAPPED: usize = 1;
 const HAVE_HW_TRIGGER: usize = 1 << 5;
 
-struct Slot {
-    trigger: Trigger,
-    installed: Option<Control>,
-}
-
 #[derive(Default)]
 struct HartState {
-    shmem: Option<PhysAddr>,
-    slots: Option<Vec<Slot>>,
+    shmem: Option<SupervisorRam>,
+    triggers: Option<Vec<Trigger>>,
 }
 
 impl HartState {
-    fn slots(&mut self) -> &mut [Slot] {
-        self.slots.get_or_insert_with(|| {
-            let mut slots = Vec::new();
-            debug::visit_triggers(|trigger| {
-                slots.push(Slot {
-                    trigger,
-                    installed: None,
-                })
-            });
-            slots
-        })
+    fn triggers(&mut self) -> &mut [Trigger] {
+        self.triggers.get_or_insert_with(debug::discover_triggers)
     }
-}
-
-#[derive(Default)]
-struct LocalDbtr {
-    count: Once<usize>,
-    state: Mutex<HartState>,
 }
 
 /// SBI debug-trigger service with per-hart registrations and allocations.
-pub(crate) struct SbiDbtr {
-    harts: PerHart<LocalDbtr>,
-    supervisor_memory: &'static SupervisorMemory,
+pub(super) struct SbiDbtr {
+    harts: PerHart<SpinLock<HartState>>,
 }
 
 impl SbiDbtr {
-    pub(crate) fn new(supervisor_memory: &'static SupervisorMemory) -> Result<Self> {
-        Ok(Self {
-            harts: PerHart::new(|_| LocalDbtr::default())?,
-            supervisor_memory,
-        })
+    pub(super) fn new() -> Self {
+        Self {
+            harts: PerHart::new(|_| SpinLock::new(HartState::default()))
+                .expect("BUG: topology must be published before SbiDbtr::new"),
+        }
     }
 
-    fn with_shmem(&self, f: impl FnOnce(&mut [Slot], Shmem) -> Result<(), SbiRet>) -> SbiRet {
-        let Ok(hart) = HartId::current() else {
-            return SbiRet::failed();
-        };
-        let mut state = self.harts.get(hart).state.lock();
-        let Some(base) = state.shmem else {
+    fn with_shmem(&self, f: impl FnOnce(&mut [Trigger], Shmem) -> Result<(), SbiRet>) -> SbiRet {
+        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let mut state = self.harts.get(hart).lock();
+        let Some(ram) = state.shmem else {
             return SbiRet::no_shmem();
         };
-        let Some(xlen) = super::features::supervisor_xlen(hart) else {
+        let Some(xlen) = hart.supervisor_xlen() else {
             return SbiRet::failed();
         };
-        let shmem = Shmem {
-            base,
-            xlen,
-            memory: self.supervisor_memory,
-        };
-        f(state.slots(), shmem).err().unwrap_or(SbiRet::success(0))
+        let shmem = Shmem { ram, xlen };
+        f(state.triggers(), shmem)
+            .err()
+            .unwrap_or(SbiRet::success(0))
     }
 
     fn modify_mask(
         &self,
-        triggers: TriggerMask,
-        mut f: impl FnMut(&mut Slot, Control) -> Result<()>,
+        triggers_mask: TriggerMask,
+        mut f: impl FnMut(&mut Trigger) -> Result<()>,
     ) -> SbiRet {
-        let Ok(hart) = HartId::current() else {
-            return SbiRet::failed();
-        };
-        let mut state = self.harts.get(hart).state.lock();
-        let slots = state.slots();
-        let (mask, base) = triggers.into_inner();
+        let mut state = self.harts.get(HartId::current().expect("BUG: current hart not in topology")).lock();
+        let triggers = state.triggers();
+        let (mask, base) = triggers_mask.into_inner();
         let selected = (0..usize::BITS as usize)
             .filter(|bit| mask & (1 << bit) != 0)
             .map(|bit| base.saturating_add(bit));
-        if selected
-            .clone()
-            .any(|index| slots.get(index).is_none_or(|slot| slot.installed.is_none()))
-        {
+        if selected.clone().any(|index| {
+            triggers
+                .get(index)
+                .is_none_or(|trigger| trigger.installed().is_none())
+        }) {
             return SbiRet::invalid_param();
         }
         for index in selected {
-            let slot = &mut slots[index];
-            let control = slot.installed.expect("validated mapped trigger");
-            if f(slot, control).is_err() {
+            if f(&mut triggers[index]).is_err() {
                 return SbiRet::failed();
             }
         }
@@ -121,81 +94,62 @@ impl Dbtr for SbiDbtr {
     }
 
     fn num_triggers(&self, tdata1: usize) -> usize {
-        let Ok(hart) = HartId::current() else {
-            return 0;
-        };
-        let local = self.harts.get(hart);
+        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let mut state = self.harts.get(hart).lock();
+        let triggers = state.triggers();
         if tdata1 == 0 {
-            return *local.count.call_once(|| local.state.lock().slots().len());
+            return triggers.len();
         }
-        let mut state = local.state.lock();
-        let slots = state.slots();
-        let Some(xlen) = super::features::supervisor_xlen(hart) else {
+        let Some(xlen) = hart.supervisor_xlen() else {
             return 0;
         };
-        let Ok(control) = Control::from_word(tdata1, xlen) else {
+        let Ok(control) = TriggerControl::from_word(tdata1, xlen) else {
             return 0;
         };
-        slots
+        triggers
             .iter()
-            .filter(|slot| slot.trigger.supports_configuration(control, slot.installed))
+            .filter(|trigger| trigger.supports_configuration(control))
             .count()
     }
 
-    fn set_shmem(&self, shmem: SharedPtr<u8>, flags: usize) -> SbiRet {
-        let Ok(hart) = HartId::current() else {
-            return SbiRet::failed();
-        };
+    fn set_shmem(&self, shared_memory: SharedPtr<u8>, flags: usize) -> SbiRet {
         if flags != 0 {
             return SbiRet::invalid_param();
         }
-        let mut state = self.harts.get(hart).state.lock();
-        let base = PhysAddr::new(shmem.phys_addr_lo());
-        let high = shmem.phys_addr_hi();
-        if high == usize::MAX && base.as_usize() == usize::MAX {
+        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let mut state = self.harts.get(hart).lock();
+        if shmem::is_disable_sentinel(shared_memory) {
             state.shmem = None;
             return SbiRet::success(0);
         }
-
-        let Some(xlen) = super::features::supervisor_xlen(hart) else {
+        let Some(xlen) = hart.supervisor_xlen() else {
             return SbiRet::failed();
         };
-        if !base.is_aligned_to(xlen.bytes()) {
-            return SbiRet::invalid_param();
-        }
-        if high != 0 {
-            return SbiRet::invalid_address();
-        }
-
-        let words = (state.slots().len() * ENTRY_WORDS).max(1);
-        let Ok(range) = PhysAddrRange::from_start_len(base, words * xlen.bytes()) else {
+        let words = (state.triggers().len() * ENTRY_WORDS).max(1);
+        let Some(len) = words.checked_mul(xlen.bytes()) else {
             return SbiRet::invalid_address();
         };
-        if self.supervisor_memory.check_range(range).is_err() {
-            return SbiRet::invalid_address();
-        }
-
-        state.shmem = Some(base);
+        let ram = match shmem::validate_region(shared_memory, xlen.bytes(), len) {
+            Ok(ram) => ram,
+            Err(error) => return error,
+        };
+        state.shmem = Some(ram);
         SbiRet::success(0)
     }
 
     fn read_triggers(&self, base: usize, count: usize) -> SbiRet {
-        self.with_shmem(|slots, shmem| {
+        self.with_shmem(|triggers, shmem| {
+            // SBI v3.0 DBTR defines `SBI_ERR_BAD_RANGE` when `base + count >= trig_max`.
             let end = base
                 .checked_add(count)
-                .filter(|&end| end < slots.len())
+                .filter(|&end| end < triggers.len())
                 .ok_or_else(SbiRet::bad_range)?;
-            for (i, slot) in slots[base..end].iter().enumerate() {
-                let words = if let Some(control) = slot.installed {
-                    let [tdata1, tdata2, tdata3] = slot
-                        .trigger
-                        .read(control, shmem.xlen)
-                        .map_err(|_| SbiRet::failed())?;
-                    let state = MAPPED
-                        | (control.modes() << 1)
-                        | HAVE_HW_TRIGGER
-                        | (slot.trigger.index() << 8);
-                    [state, tdata1, tdata2, tdata3]
+            for (i, trigger) in triggers[base..end].iter().enumerate() {
+                let words = if let Some(control) = trigger.installed() {
+                    let regs = trigger.read(shmem.xlen).map_err(|_| SbiRet::failed())?;
+                    let state =
+                        MAPPED | (control.modes() << 1) | HAVE_HW_TRIGGER | (trigger.index() << 8);
+                    [state, regs.tdata1, regs.tdata2, regs.tdata3]
                 } else {
                     [0; ENTRY_WORDS]
                 };
@@ -206,8 +160,8 @@ impl Dbtr for SbiDbtr {
     }
 
     fn install_triggers(&self, count: usize) -> SbiRet {
-        self.with_shmem(|slots, shmem| {
-            if count >= slots.len() {
+        self.with_shmem(|triggers, shmem| {
+            if count >= triggers.len() {
                 return Err(SbiRet::bad_range());
             }
             let mut entries = Vec::new();
@@ -221,9 +175,9 @@ impl Dbtr for SbiDbtr {
                 if entry.control.chained() && i + 1 == count {
                     return Err(at(SbiRet::invalid_param(), i));
                 }
-                if !slots
+                if !triggers
                     .iter()
-                    .any(|slot| slot.trigger.supports_type(entry.control))
+                    .any(|trigger| trigger.supports_type(entry.control))
                 {
                     return Err(at(SbiRet::not_supported(), i));
                 }
@@ -233,7 +187,7 @@ impl Dbtr for SbiDbtr {
             let mut installed = 0;
             let result = (|| {
                 for group in entries.split_inclusive_mut(|entry| !entry.control.chained()) {
-                    install_group(slots, group, shmem.xlen)
+                    install_group(triggers, group, shmem.xlen)
                         .map_err(|err| at(err, installed + err.value))?;
                     installed += group.len();
                 }
@@ -244,7 +198,7 @@ impl Dbtr for SbiDbtr {
             })();
             if result.is_err() {
                 for entry in entries[..installed].iter().rev() {
-                    let _ = slots[entry.index].clear(entry.control);
+                    let _ = triggers[entry.index].clear();
                 }
             }
             result
@@ -252,97 +206,74 @@ impl Dbtr for SbiDbtr {
     }
 
     fn update_triggers(&self, count: usize) -> SbiRet {
-        self.with_shmem(|slots, shmem| {
-            if count >= slots.len() {
+        self.with_shmem(|triggers, shmem| {
+            if count >= triggers.len() {
                 return Err(SbiRet::bad_range());
             }
             for i in 0..count {
                 let words = shmem.read(i).map_err(|err| at(err, i))?;
-                let slot = slots
+                let trigger = triggers
                     .get_mut(words[0])
                     .ok_or_else(|| at(SbiRet::invalid_param(), i))?;
-                let current = slot.installed.ok_or_else(|| at(SbiRet::failed(), i))?;
-                // An installed trigger can only be updated with its original type.
+                let current = trigger.installed().ok_or_else(|| at(SbiRet::failed(), i))?;
                 let entry =
                     Entry::decode(words, shmem.xlen).map_err(|_| at(SbiRet::invalid_param(), i))?;
                 if !current.matches(entry.control) {
                     return Err(at(SbiRet::invalid_param(), i));
                 }
-                slot.program(&entry, shmem.xlen).map_err(|err| at(err, i))?;
+                trigger
+                    .program(entry.control, entry.tdata2, entry.tdata3, shmem.xlen)
+                    .map_err(|err| at(config_error(err), i))?;
             }
             Ok(())
         })
     }
 
     fn uninstall_triggers(&self, triggers: TriggerMask) -> SbiRet {
-        self.modify_mask(triggers, Slot::clear)
+        self.modify_mask(triggers, Trigger::clear)
     }
 
     fn enable_triggers(&self, triggers: TriggerMask) -> SbiRet {
-        self.modify_mask(triggers, |slot, control| {
-            slot.trigger.set_enabled(control, true)
-        })
+        self.modify_mask(triggers, |trigger| trigger.set_enabled(true))
     }
 
     fn disable_triggers(&self, triggers: TriggerMask) -> SbiRet {
-        self.modify_mask(triggers, |slot, control| {
-            slot.trigger.set_enabled(control, false)
-        })
+        self.modify_mask(triggers, |trigger| trigger.set_enabled(false))
     }
 }
 
-impl Slot {
-    fn clear(&mut self, control: Control) -> Result<()> {
-        self.trigger.clear(control)?;
-        self.installed = None;
-        Ok(())
-    }
-
-    fn program(&mut self, entry: &Entry, xlen: Xlen) -> Result<(), SbiRet> {
-        self.trigger
-            .program(
-                entry.control,
-                entry.tdata2,
-                entry.tdata3,
-                xlen,
-                self.installed,
-            )
-            .map_err(config_error)?;
-        self.installed = Some(entry.control);
-        Ok(())
-    }
-}
-
-fn install_group(slots: &mut [Slot], group: &mut [Entry], xlen: Xlen) -> Result<(), SbiRet> {
+fn install_group(triggers: &mut [Trigger], group: &mut [Entry], xlen: Xlen) -> Result<(), SbiRet> {
     let mut error = SbiRet::failed();
-    for base in 0..=slots.len() - group.len() {
-        let first = slots[base].trigger.index();
-        // A predecessor can remain mapped after uninstalling part of a chain.
+    for base in 0..=triggers.len() - group.len() {
+        let first = triggers[base].index();
         if base > 0 {
-            let previous = &slots[base - 1];
-            if previous.trigger.index() + 1 == first
-                && previous.installed.is_some_and(Control::chained)
+            let previous = &triggers[base - 1];
+            if previous.index() + 1 == first
+                && previous.installed().is_some_and(TriggerControl::chained)
             {
                 continue;
             }
         }
-        let fits = slots[base..]
-            .iter()
-            .zip(group.iter())
-            .enumerate()
-            .all(|(i, (slot, entry))| {
-                slot.trigger.index() == first + i
-                    && slot.installed.is_none()
-                    && slot.trigger.supports_type(entry.control)
-            });
+        let fits =
+            triggers[base..]
+                .iter()
+                .zip(group.iter())
+                .enumerate()
+                .all(|(i, (trigger, entry))| {
+                    trigger.index() == first + i
+                        && trigger.installed().is_none()
+                        && trigger.supports_type(entry.control)
+                });
         if !fits {
             continue;
         }
 
         let mut installed = 0;
         for (index, entry) in (base..).zip(group.iter_mut()) {
-            if let Err(err) = slots[index].program(entry, xlen) {
-                error = at(err, installed);
+            if let Err(err) =
+                triggers[index].program(entry.control, entry.tdata2, entry.tdata3, xlen)
+            {
+                error = at(config_error(err), installed);
                 break;
             }
             entry.index = index;
@@ -352,11 +283,10 @@ fn install_group(slots: &mut [Slot], group: &mut [Entry], xlen: Xlen) -> Result<
             return Ok(());
         }
         for entry in group[..installed].iter().rev() {
-            slots[entry.index]
-                .clear(entry.control)
+            triggers[entry.index]
+                .clear()
                 .map_err(|_| at(SbiRet::failed(), installed))?;
         }
-        // Tinfo describes types. Different slots can implement different optional bits.
         if error.error != SbiRet::not_supported().error {
             return Err(error);
         }
@@ -378,14 +308,14 @@ fn config_error(error: Error) -> SbiRet {
 
 struct Entry {
     index: usize,
-    control: Control,
+    control: TriggerControl,
     tdata2: usize,
     tdata3: usize,
 }
 
 impl Entry {
     fn decode([index, tdata1, tdata2, tdata3]: [usize; ENTRY_WORDS], xlen: Xlen) -> Result<Self> {
-        let control = Control::from_word(tdata1, xlen)?;
+        let control = TriggerControl::from_word(tdata1, xlen)?;
         Ok(Self {
             index,
             control,
@@ -396,15 +326,14 @@ impl Entry {
 }
 
 struct Shmem {
-    base: PhysAddr,
+    ram: SupervisorRam,
     xlen: Xlen,
-    memory: &'static SupervisorMemory,
 }
 
 impl Shmem {
-    fn addr(&self, index: usize) -> Result<PhysAddr, SbiRet> {
-        self.base
-            .checked_add(index * ENTRY_WORDS * self.xlen.bytes())
+    fn offset(&self, index: usize) -> Result<usize, SbiRet> {
+        index
+            .checked_mul(ENTRY_WORDS * self.xlen.bytes())
             .ok_or_else(SbiRet::invalid_address)
     }
 
@@ -412,8 +341,8 @@ impl Shmem {
         let width = self.xlen.bytes();
         let mut raw = [0; ENTRY_WORDS * size_of::<usize>()];
         let bytes = &mut raw[..ENTRY_WORDS * width];
-        self.memory
-            .read(self.addr(index)?, bytes)
+        self.ram
+            .read_bytes(self.offset(index)?, bytes)
             .map_err(|_| SbiRet::invalid_address())?;
         let mut words = [0; ENTRY_WORDS];
         for (word, bytes) in words.iter_mut().zip(bytes.chunks_exact(width)) {
@@ -431,8 +360,8 @@ impl Shmem {
         for (word, bytes) in words.iter().zip(bytes.chunks_exact_mut(width)) {
             bytes.copy_from_slice(&word.to_le_bytes()[..width]);
         }
-        self.memory
-            .write(self.addr(index)?, bytes)
+        self.ram
+            .write_bytes(self.offset(index)?, bytes)
             .map_err(|_| SbiRet::invalid_address())
     }
 }

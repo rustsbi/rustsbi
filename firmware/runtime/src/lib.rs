@@ -28,7 +28,6 @@ pub mod trap;
 cfg_select! {
     any(target_arch = "riscv32", target_arch = "riscv64") => {
         pub mod boot;
-        pub mod debug;
         pub mod fwft;
         pub mod hart;
         pub mod instruction;

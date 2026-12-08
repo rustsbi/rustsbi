@@ -4,6 +4,7 @@
 
 use crate::{Error, Result};
 use csr::{Read, standard::isa::privileged::machine::Mhartid};
+pub mod debug;
 mod error;
 mod features;
 mod isa;
