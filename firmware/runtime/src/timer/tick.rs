@@ -1,32 +1,21 @@
 //! Selection of this hart's time CSR or the platform timer device.
 
-use super::TimerDevice;
-use crate::{Error, Result, irq};
 use csr::{Read, standard::isa::unprivileged::Time};
-use spin::Once;
 
+use super::TimerDevice;
+use crate::{Result, irq::DisabledLocalIrqGuard};
+
+#[derive(Clone, Copy)]
 pub(super) enum Tick {
-    /// The architectural `time` CSR.
     Csr,
-    /// A counter read through the registered machine timer device.
     Device,
 }
 
 impl Tick {
-    pub(super) fn get(slot: &Once<Self>) -> Result<&Self> {
-        if let Some(tick) = slot.get() {
-            return Ok(tick);
-        }
-        irq::with_local_disabled(|_| {
-            slot.try_call_once(|| {
-                if !crate::recovery::is_ready() {
-                    return Err(Error::NotReady);
-                }
-                // SAFETY: Recovery is ready and local interrupts cannot reenter this probe.
-                let present = unsafe { Time::try_read() }.is_ok();
-                Ok(if present { Self::Csr } else { Self::Device })
-            })
-        })
+    pub(super) fn detect(_irq: &DisabledLocalIrqGuard) -> Self {
+        // SAFETY: `.ex_table` handles absent `time` CSR with local IRQs disabled.
+        let present = unsafe { Time::try_read() }.is_ok();
+        if present { Self::Csr } else { Self::Device }
     }
 
     pub(super) fn read(&self, device: Option<&dyn TimerDevice>) -> Result<Option<u64>> {

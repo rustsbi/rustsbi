@@ -200,7 +200,7 @@ pub(crate) unsafe fn configure_hart_environment(hart: HartId) -> Result<()> {
         unsafe { boot::inhibit_programmable_counters() };
         pmu::reset_overflow_state();
     }
-    timer::init_hart()?;
+    timer::init_hart(&runtime::irq::disable_local())?;
     // SAFETY: Startup owns the lower-mode environment and recovery is active
     // if the hart lacks an environment-configuration CSR.
     unsafe { boot::configure_supervisor_envcfg(extensions.envcfg) }?;

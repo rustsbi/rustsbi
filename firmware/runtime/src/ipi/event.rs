@@ -1,23 +1,20 @@
 //! Registration and dispatch of firmware IPI events.
 
-use super::{Device, Ipi};
-use crate::{
-    Error, Result, events,
-    hart::{self, HartId, PerHart},
-    instruction::fence_all,
-    irq::LocalIrqDisabled,
-};
 use core::sync::atomic::{
     AtomicUsize,
     Ordering::{Acquire, Release},
 };
-use csr::{Set, Write, standard::isa::privileged::machine::Mip};
-use spin::Once;
+
+use super::{Device, Ipi};
+use crate::{
+    Error, Result,
+    hart::{HartId, PerHart},
+    instruction::fence_all,
+    irq::DisabledLocalIrqGuard,
+    sync::Once,
+};
 
 /// An event that can be sent through the firmware IPI service.
-///
-/// Pending requests for the same event may be coalesced.
-/// A handler that owns a work queue must drain it before returning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(usize)]
 pub enum IpiEvent {
@@ -28,7 +25,7 @@ pub enum IpiEvent {
 }
 
 pub(super) const EVENT_COUNT: usize = 2;
-// Process the snapshot's firmware work before requesting a supervisor interrupt.
+// Process firmware work before requesting a supervisor interrupt.
 const PROCESS_ORDER: [IpiEvent; EVENT_COUNT] = [IpiEvent::Rfence, IpiEvent::Supervisor];
 const _: () = assert!(EVENT_COUNT <= usize::BITS as usize);
 
@@ -38,41 +35,27 @@ impl IpiEvent {
     }
 }
 
-fn handle_supervisor(_hart: HartId) {
-    // SAFETY:
-    // 1. Runtime invokes the handler on the target hart in M-mode.
-    // 2. Runtime owns this hart's SSIP and excludes local interrupt reentry.
-    unsafe { Mip::write(Set(Mip::SSIP)) };
-}
-
 impl Ipi {
-    pub(super) fn new(device: Device) -> Result<Self> {
-        let ipi = Self {
+    pub(super) fn new(device: Device) -> Self {
+        Self {
             device,
-            pending: PerHart::new(|_| AtomicUsize::new(0))?,
+            pending: PerHart::new(|_| AtomicUsize::new(0))
+                .expect("BUG: topology must be published before Ipi::new"),
             handlers: [const { Once::new() }; EVENT_COUNT],
-        };
-        ipi.handlers[IpiEvent::Supervisor as usize].call_once(|| handle_supervisor);
-        Ok(ipi)
+        }
     }
 
     /// Registers a permanent handler for a firmware IPI event.
     ///
     /// Runtime invokes the handler on the target hart in M-mode with local
     /// machine interrupts disabled.
-    /// The supervisor event is registered by Runtime.
-    /// Returns [`Error::AlreadyInitialized`] if the event already has a handler.
     pub fn register(&self, event: IpiEvent, handler: fn(HartId)) -> Result<()> {
         let mut registered = false;
         self.handlers[event as usize].call_once(|| {
             registered = true;
             handler
         });
-        if registered {
-            Ok(())
-        } else {
-            Err(Error::AlreadyInitialized)
-        }
+        registered.then_some(()).ok_or(Error::AlreadyInitialized)
     }
 
     pub(super) fn handler(&self, event: IpiEvent) -> Option<fn(HartId)> {
@@ -83,15 +66,10 @@ impl Ipi {
         self.pending.get(hart).fetch_or(event.mask(), Release);
     }
 
-    pub(crate) fn process_pending(&self, _irq: &LocalIrqDisabled) {
+    pub(crate) fn process_pending(&self, _irq: &DisabledLocalIrqGuard) {
         fence_all();
-        let hart = hart::current_hart();
+        let hart = HartId::current().expect("BUG: current hart not in topology");
         let pending = self.pending.get(hart).swap(0, Acquire);
-        if pending & IpiEvent::Supervisor.mask() != 0
-            && let Some(counters) = events::get()
-        {
-            counters.record_supervisor_ipi();
-        }
         for event in PROCESS_ORDER {
             if pending & event.mask() != 0 {
                 let handler = self
