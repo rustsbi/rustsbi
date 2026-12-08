@@ -15,6 +15,11 @@
 //! - [Allwinner V821 BSP, `ads_rv32/mmu.c`](https://github.com/sam-yangjj/tina-v821-v1.3-brandy/blob/34809037526678ccda1720cb4b4ec7ee32272c38/brandy-2.0/spl/arch/riscv/cpu/ads_rv32/mmu.c):
 //!   V821 use of `McacheCtl`, `Ucctlbeginaddr`, and `Ucctlcommand`.
 
+use crate::standard::isa::privileged::machine::Identifier;
+
+/// JEDEC `mvendorid` assigned to Andes Technology.
+pub const VENDOR_ID: Identifier = Identifier::from_bits(0x31e);
+
 field_value! {
     /// One 8-bit Andes PMA entry configuration byte.
     pub struct PmaEntryConfig(u8);
