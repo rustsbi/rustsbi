@@ -10,7 +10,7 @@
 #![warn(missing_docs)]
 #![cfg_attr(
     any(target_arch = "riscv32", target_arch = "riscv64"),
-    feature(negative_impls, riscv_ext_intrinsics)
+    feature(alloc_error_handler, negative_impls, riscv_ext_intrinsics)
 )]
 
 extern crate alloc;
