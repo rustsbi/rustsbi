@@ -9,14 +9,21 @@
 
 mod address;
 mod handoff;
+mod image;
+mod map;
 mod mmio;
-mod region;
+mod range;
 mod registry;
 mod supervisor;
 
+pub use crate::instruction::fence_all as io_barrier;
 pub use address::PhysAddr;
 pub use handoff::HandoffBuffer;
+pub(crate) use image::LinkedImage;
+pub(crate) use map::PhysicalMemoryMap;
+pub(crate) use mmio::MmioAllocator;
 pub use mmio::{MmioRegion, MmioValue};
-pub use region::{PhysAddrRange, RegRange};
+pub use range::{PhysAddrRange, RegRange};
 pub use registry::MemoryRegistry;
-pub use supervisor::SupervisorMemory;
+pub(crate) use supervisor::{SupervisorMap, write_external_byte};
+pub use supervisor::{SupervisorMemory, SupervisorRam};

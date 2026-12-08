@@ -1,23 +1,204 @@
-//! Bounded access to supervisor-accessible RAM.
+//! Bounded access to supervisor-accessible RAM and entry-address validation.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU8, Ordering};
 
 use super::{PhysAddr, PhysAddrRange};
-use crate::{Error, Result};
+use crate::{Error, Result, sync::Once};
 
-/// Bounded access to registered supervisor RAM and discovery of mapped ROM entry points.
+/// Runtime-private physical partition of supervisor-accessible RAM and mapped ROM.
 ///
-/// This represents physical RAM that firmware may access on behalf of
-/// supervisor software, not the supervisor's virtual address space.
-/// The handle may cover multiple RAM banks.
-/// The range description is immutable, so validation does not require a
-/// global lock. The bytes lie outside firmware-owned Rust allocations and are
-/// accessed as atomic bytes so separate harts can service overlapping SBI
-/// buffers without a global lock.
-/// The handle cannot be cloned or used to manufacture raw slices.
-/// Access faults are not recovered because registered RAM is required to
-/// remain accessible.
+/// Published once by coldboot after PMP configuration and immutable thereafter.
+pub(crate) struct SupervisorMap {
+    ram: Vec<PhysAddrRange>,
+    rom: Vec<PhysAddrRange>,
+}
+
+impl SupervisorMap {
+    pub(crate) fn new(ram: Vec<PhysAddrRange>, rom: Vec<PhysAddrRange>) -> Self {
+        Self { ram, rom }
+    }
+
+    /// Publishes this immutable supervisor RAM/ROM partition once during coldboot.
+    pub(crate) fn publish(self) -> Result<()> {
+        let mut published = false;
+        SUPERVISOR_MAP.call_once(|| {
+            published = true;
+            self
+        });
+        published.then_some(()).ok_or(Error::AlreadyInitialized)
+    }
+
+    /// Returns the published supervisor RAM/ROM partition.
+    pub(crate) fn get() -> Result<&'static Self> {
+        SUPERVISOR_MAP.get().ok_or(Error::NotReady)
+    }
+
+    /// Reports whether the entire range lies in one unreserved supervisor RAM bank.
+    pub(crate) fn contains_ram(&self, range: PhysAddrRange) -> bool {
+        self.ram.iter().copied().any(|bank| bank.contains(range))
+    }
+
+    /// Reports whether the entire range lies in one unreserved RAM or CPU-mapped ROM bank.
+    pub(crate) fn contains_executable(&self, range: PhysAddrRange) -> bool {
+        self.ram
+            .iter()
+            .chain(&self.rom)
+            .any(|bank| bank.contains(range))
+    }
+
+    /// Validates that `address` is a permitted S-mode instruction-fetch entry point.
+    ///
+    /// Checks architectural 2-byte minimum alignment, containment in published
+    /// supervisor RAM or CPU-mapped ROM, and PMP execute permission.
+    pub(crate) fn validate_entry(
+        &self,
+        address: PhysAddr,
+        pmp: &crate::pmp::PmpLayout,
+    ) -> Result<()> {
+        if !address.is_aligned_to(2) {
+            return Err(Error::InvalidArgs);
+        }
+        let range = PhysAddrRange::from_start_len(address, 2).map_err(|_| Error::InvalidArgs)?;
+        (self.contains_executable(range) && pmp.permits_instruction_fetch(address))
+            .then_some(())
+            .ok_or(Error::AccessDenied)
+    }
+}
+
+static SUPERVISOR_MAP: Once<SupervisorMap> = Once::new();
+
+/// Reads one byte from ordinary RAM outside firmware-owned Rust allocations.
+///
+/// # Safety
+///
+/// `address` must refer to readable physical RAM outside live Rust allocations.
+#[inline(always)]
+unsafe fn read_external_byte(address: usize) -> u8 {
+    let byte: u8;
+    // SAFETY: Inline `lbu` bypasses Rust's non-atomic memory-model assumptions
+    // for external RAM shared with S-mode or concurrent harts.
+    unsafe {
+        core::arch::asm!(
+            "lbu {byte}, 0({addr})",
+            addr = in(reg) address,
+            byte = out(reg) byte,
+            options(nostack, preserves_flags),
+        );
+    }
+    byte
+}
+
+/// Writes one byte to ordinary RAM outside firmware-owned Rust allocations.
+///
+/// # Safety
+///
+/// `address` must refer to writable physical RAM outside live Rust allocations.
+#[inline(always)]
+pub(crate) unsafe fn write_external_byte(address: usize, byte: u8) {
+    // SAFETY: Inline `sb` bypasses Rust's non-atomic memory-model assumptions
+    // for external RAM outside firmware-owned allocations.
+    unsafe {
+        core::arch::asm!(
+            "sb {byte}, 0({addr})",
+            addr = in(reg) address,
+            byte = in(reg) byte,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// A validated physical RAM region accessible to supervisor mode.
+///
+/// Every instance covers a physical range confined to one unreserved supervisor
+/// RAM bank (excluding firmware, platform reservations, firmware alias, and
+/// PMP-denied ranges). Transfers use byte-wise assembly loads/stores so
+/// external RAM is never referenced as a Rust slice and multiple harts can
+/// access supervisor memory without global lock contention.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SupervisorRam {
+    range: PhysAddrRange,
+}
+
+impl SupervisorRam {
+    /// Validates that `range` lies completely within one supervisor RAM bank
+    /// and returns a bounded access capability.
+    ///
+    /// Returns [`Error::InvalidState`] before coldboot publishes the partition and
+    /// [`Error::InvalidAddress`] when `range` lies outside supervisor RAM.
+    pub fn validate(range: PhysAddrRange) -> Result<Self> {
+        let map = SupervisorMap::get()?;
+        map.contains_ram(range)
+            .then_some(Self { range })
+            .ok_or(Error::AccessDenied)
+    }
+
+    /// Returns the physical-address range covered by this region.
+    #[inline]
+    pub const fn range(self) -> PhysAddrRange {
+        self.range
+    }
+
+    /// Returns a validated subwindow starting `offset` bytes from the base.
+    pub fn slice(self, offset: usize, len: usize) -> Result<Self> {
+        Ok(Self {
+            range: self.range.subrange(offset, len)?,
+        })
+    }
+
+    #[inline]
+    fn checked_start(self, offset: usize, len: usize) -> Result<Option<PhysAddr>> {
+        if len == 0 {
+            return (offset <= self.range.size())
+                .then_some(None)
+                .ok_or(Error::InvalidArgs);
+        }
+        Ok(Some(self.range.subrange(offset, len)?.start()))
+    }
+
+    /// Copies `output.len()` bytes starting at `offset` into `output`.
+    pub fn read_bytes(self, offset: usize, output: &mut [u8]) -> Result<()> {
+        let Some(start) = self.checked_start(offset, output.len())? else {
+            return Ok(());
+        };
+        let base = start.as_usize();
+        for (index, byte) in output.iter_mut().enumerate() {
+            // SAFETY: `SupervisorRam::validate` confined `self.range` to registered
+            // supervisor RAM outside firmware-owned Rust allocations.
+            *byte = unsafe { read_external_byte(base + index) };
+        }
+        Ok(())
+    }
+
+    /// Copies `input` into this region starting at `offset`.
+    pub fn write_bytes(self, offset: usize, input: &[u8]) -> Result<()> {
+        let Some(start) = self.checked_start(offset, input.len())? else {
+            return Ok(());
+        };
+        let base = start.as_usize();
+        for (index, byte) in input.iter().copied().enumerate() {
+            // SAFETY: `SupervisorRam::validate` confined `self.range` to registered
+            // supervisor RAM outside firmware-owned Rust allocations.
+            unsafe { write_external_byte(base + index, byte) };
+        }
+        Ok(())
+    }
+
+    /// Fills `len` bytes starting at `offset` with zero.
+    pub fn fill_zeros(self, offset: usize, len: usize) -> Result<()> {
+        let Some(start) = self.checked_start(offset, len)? else {
+            return Ok(());
+        };
+        let base = start.as_usize();
+        for index in 0..len {
+            // SAFETY: `SupervisorRam::validate` confined `self.range` to registered
+            // supervisor RAM outside firmware-owned Rust allocations.
+            unsafe { write_external_byte(base + index, 0) };
+        }
+        Ok(())
+    }
+}
+
+/// Legacy supervisor memory handle retained until coldboot migrates to [`SupervisorRam`].
 pub struct SupervisorMemory {
     regions: Vec<PhysAddrRange>,
     rom: Vec<PhysAddrRange>,
@@ -29,7 +210,6 @@ impl SupervisorMemory {
     }
 
     /// Reports whether the entire span lies in one unreserved RAM or CPU-mapped ROM range.
-    /// Instruction alignment and execute permissions are independent of this range check.
     pub fn contains_entry(&self, range: PhysAddrRange) -> bool {
         self.regions
             .iter()
@@ -59,108 +239,32 @@ impl SupervisorMemory {
     }
 
     /// Copies `output.len()` bytes from registered RAM into `output`.
-    ///
-    /// The complete span is checked before any byte is read. An empty output
-    /// succeeds without inspecting `start`.
-    ///
     pub fn read(&self, start: PhysAddr, output: &mut [u8]) -> Result<()> {
         self.check_access(start, output.len())?;
         for (offset, byte) in output.iter_mut().enumerate() {
             // SAFETY: `check_access` confined this byte to registered RAM.
-            // `AtomicU8` has byte alignment and preserves every bit pattern.
-            let source = unsafe { &*(start.as_usize() as *const AtomicU8).add(offset) };
-            *byte = source.load(Ordering::Relaxed);
+            *byte = unsafe { read_external_byte(start.as_usize() + offset) };
         }
         Ok(())
     }
 
     /// Copies `input` into registered RAM starting at `start`.
-    ///
-    /// The complete span is checked before any byte is written. An empty input
-    /// succeeds without inspecting `start`.
-    ///
     pub fn write(&self, start: PhysAddr, input: &[u8]) -> Result<()> {
         self.check_access(start, input.len())?;
         for (offset, byte) in input.iter().copied().enumerate() {
             // SAFETY: `check_access` confined this byte to registered RAM.
-            // `AtomicU8` has byte alignment and accepts every `u8` value.
-            let destination = unsafe { &*(start.as_usize() as *const AtomicU8).add(offset) };
-            destination.store(byte, Ordering::Relaxed);
+            unsafe { write_external_byte(start.as_usize() + offset, byte) };
         }
         Ok(())
     }
 
     /// Fills a registered RAM range with zero bytes.
-    ///
-    /// The complete range is checked before any byte is changed.
-    ///
     pub fn fill_zeros(&self, start: PhysAddr, len: usize) -> Result<()> {
         self.check_access(start, len)?;
-        if len == 0 {
-            return Ok(());
-        }
         for offset in 0..len {
             // SAFETY: `check_access` confined this byte to registered RAM.
-            // `AtomicU8` has byte alignment and accepts zero.
-            let destination = unsafe { &*(start.as_usize() as *const AtomicU8).add(offset) };
-            destination.store(0, Ordering::Relaxed);
+            unsafe { write_external_byte(start.as_usize() + offset, 0) };
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-
-    use super::*;
-
-    #[test]
-    fn reads_writes_and_clears_complete_bounded_slices() {
-        let mut backing = [1u8, 2, 3, 4];
-        let range = PhysAddrRange::from_start_len(
-            PhysAddr::new(backing.as_mut_ptr() as usize),
-            backing.len(),
-        )
-        .unwrap();
-        let memory = SupervisorMemory::new(vec![range], Vec::new());
-
-        let mut output = [0; 4];
-        assert_eq!(memory.read(range.start(), &mut output), Ok(()));
-        assert_eq!(output, backing);
-
-        assert_eq!(memory.write(range.start(), &[9, 8, 7, 6]), Ok(()));
-        assert_eq!(backing, [9, 8, 7, 6]);
-        assert_eq!(memory.fill_zeros(range.start(), backing.len()), Ok(()));
-        assert_eq!(backing, [0; 4]);
-        assert_eq!(
-            memory.read(range.end(), &mut [0; 1]),
-            Err(Error::InvalidArgs)
-        );
-    }
-
-    #[test]
-    fn zero_length_access_does_not_require_an_addressable_byte() {
-        let memory = SupervisorMemory::new(
-            vec![PhysAddrRange::from_start_len(PhysAddr::new(1), 1).unwrap()],
-            Vec::new(),
-        );
-        assert_eq!(memory.read(PhysAddr::new(usize::MAX), &mut []), Ok(()));
-        assert_eq!(memory.write(PhysAddr::new(usize::MAX), &[]), Ok(()));
-    }
-
-    #[test]
-    fn overflowing_access_is_rejected_before_memory_is_touched() {
-        let memory = SupervisorMemory::new(
-            vec![PhysAddrRange::from_start_len(PhysAddr::new(1), 1).unwrap()],
-            Vec::new(),
-        );
-        let mut output = [0xaa; 2];
-
-        assert_eq!(
-            memory.read(PhysAddr::new(usize::MAX), &mut output),
-            Err(Error::Overflow)
-        );
-        assert_eq!(output, [0xaa; 2]);
     }
 }

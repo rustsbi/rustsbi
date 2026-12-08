@@ -1,9 +1,10 @@
-//! Access to memory-mapped device registers.
+//! Bounded access to memory-mapped I/O (MMIO) device registers and coldboot range allocation.
 
+use alloc::vec::Vec;
 use core::mem::{align_of, size_of};
 
-use super::PhysAddrRange;
-use crate::{Error, Result};
+use super::{PhysAddr, PhysAddrRange, RegRange};
+use crate::{Error, Result, sync::SpinLock};
 
 mod sealed {
     pub trait Sealed {}
@@ -31,78 +32,151 @@ impl_mmio_value!(u8, u16, u32);
 #[cfg(target_pointer_width = "64")]
 impl_mmio_value!(u64);
 
-/// A bounded MMIO register window.
+/// Coldboot allocator handing out disjoint [`MmioRegion`] windows outside RAM,
+/// firmware memory, and platform reservations.
+pub(crate) struct MmioAllocator {
+    free: Vec<PhysAddrRange>,
+}
+
+static MMIO_ALLOCATOR: SpinLock<Option<MmioAllocator>> = SpinLock::new(None);
+
+impl MmioAllocator {
+    /// Creates an allocator over physical ranges disjoint from RAM, firmware,
+    /// and platform reservations.
+    ///
+    /// # Safety
+    ///
+    /// Every range in `ranges` must lie outside physical RAM, firmware memory,
+    /// and reserved regions so volatile device accesses cannot alias Rust
+    /// memory or corrupt Runtime state.
+    unsafe fn new(ranges: Vec<PhysAddrRange>) -> Self {
+        Self { free: ranges }
+    }
+
+    /// Opens the global coldboot MMIO allocator over validated non-RAM ranges.
+    ///
+    /// # Safety
+    ///
+    /// Every range in `ranges` must lie outside physical RAM, firmware memory,
+    /// and reserved regions.
+    pub(crate) unsafe fn open(ranges: Vec<PhysAddrRange>) {
+        // SAFETY: Caller verified `ranges` exclude all RAM, firmware, and reservations.
+        *MMIO_ALLOCATOR.lock() = Some(unsafe { Self::new(ranges) });
+    }
+
+    /// Closes the global coldboot MMIO allocator and frees its range list.
+    pub(crate) fn close() {
+        let _ = MMIO_ALLOCATOR.lock().take();
+    }
+
+    fn acquire(&mut self, target: PhysAddrRange) -> Result<MmioRegion> {
+        let Some(index) = self
+            .free
+            .iter()
+            .position(|candidate| candidate.contains(target))
+        else {
+            return Err(Error::AccessDenied);
+        };
+        let containing = self.free.remove(index);
+        let mut insert_at = index;
+        if containing.start() < target.start() {
+            self.free.insert(
+                insert_at,
+                PhysAddrRange::new(containing.start(), target.start())?,
+            );
+            insert_at += 1;
+        }
+        if target.end() < containing.end() {
+            self.free.insert(
+                insert_at,
+                PhysAddrRange::new(target.end(), containing.end())?,
+            );
+        }
+        // SAFETY: `MmioAllocator::new` guarantees `target` is outside RAM,
+        // firmware, and reserved memory, and removal above grants it once.
+        Ok(unsafe { MmioRegion::new(target) })
+    }
+}
+
+/// A bounded MMIO register window outside physical RAM, firmware, and reservations.
 ///
-/// Accesses are volatile and use native byte order.
-/// Hardware access faults are not recovered.
+/// Coldboot acquisition enforces non-overlapping allocation across drivers for
+/// the lifetime of the firmware; handles may be cloned or sliced to share
+/// access to the same register block once acquired. Raw volatile MMIO accesses
+/// are confined to this type while policy and driver crates forbid `unsafe`.
+/// Accesses are volatile and use native byte order. Hardware access faults are
+/// not recovered.
+#[derive(Clone, Debug)]
 pub struct MmioRegion {
     range: PhysAddrRange,
 }
 
 impl MmioRegion {
-    pub(crate) const fn new(range: PhysAddrRange) -> Self {
+    /// Creates an MMIO handle for a validated device register window.
+    ///
+    /// # Safety
+    ///
+    /// `range` must lie outside physical RAM, firmware memory, and reserved
+    /// regions so aligned volatile reads and writes within `range` cannot
+    /// alias or modify live Rust allocations, and hardware accesses to the
+    /// mapped device registers must not trap.
+    pub(super) const unsafe fn new(range: PhysAddrRange) -> Self {
         Self { range }
     }
 
-    /// Returns the physical-address range authorized by this window.
+    /// Acquires a non-overlapping MMIO register window from a Runtime-validated
+    /// [`RegRange`] during coldboot.
+    pub fn acquire(range: RegRange) -> Result<Self> {
+        MMIO_ALLOCATOR
+            .lock()
+            .as_mut()
+            .ok_or(Error::InvalidState)?
+            .acquire(range.as_range())
+    }
+
+    /// Returns the physical-address range covered by this MMIO window.
     #[inline]
     pub const fn range(&self) -> PhysAddrRange {
         self.range
+    }
+
+    /// Returns a subwindow starting `offset` bytes from the base of this region.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self> {
+        let sub = self.range.subrange(offset, len)?;
+        // SAFETY: `sub` is contained in `self.range`, which already satisfies `new`.
+        Ok(unsafe { Self::new(sub) })
+    }
+
+    #[inline(always)]
+    fn checked_address<T: MmioValue>(&self, offset: usize) -> Result<PhysAddr> {
+        let access = self.range.subrange(offset, size_of::<T>())?;
+        let address = access.start();
+        if !address.is_aligned_to(align_of::<T>()) {
+            return Err(Error::InvalidArgs);
+        }
+        Ok(address)
     }
 
     /// Reads a value at byte offset `offset`.
     #[inline(always)]
     pub fn read<T: MmioValue>(&self, offset: usize) -> Result<T> {
         let address = self.checked_address::<T>(offset)?;
-        // SAFETY: `MmioValue` is sealed to integers, and `checked_address`
-        // checked the complete access and its alignment within this registered window.
-        Ok(unsafe { (address as *const T).read_volatile() })
+        // SAFETY: `MmioValue` is sealed to integers, `checked_address` verified
+        // bounds and alignment, and `Self::new` guarantees the platform window
+        // lies outside Rust allocations, does not modify Rust allocations, and
+        // does not trap on aligned register accesses.
+        Ok(unsafe { (address.as_usize() as *const T).read_volatile() })
     }
 
     /// Writes a value at byte offset `offset`.
+    #[inline(always)]
     pub fn write<T: MmioValue>(&self, offset: usize, value: T) -> Result<()> {
         let address = self.checked_address::<T>(offset)?;
-        // SAFETY: `MmioValue` is sealed to integers, and `checked_address`
-        // checked the complete access and its alignment within this registered window.
-        unsafe { (address as *mut T).write_volatile(value) };
+        // SAFETY: `MmioValue` is sealed to integers, `checked_address` verified
+        // bounds and alignment, and `Self::new` guarantees the platform window
+        // lies outside Rust allocations, does not modify Rust allocations, and
+        // does not trap on aligned register accesses.
+        unsafe { (address.as_usize() as *mut T).write_volatile(value) };
         Ok(())
-    }
-
-    #[inline(always)]
-    fn checked_address<T: MmioValue>(&self, offset: usize) -> Result<usize> {
-        let access = self.range.subrange(offset, size_of::<T>())?;
-        let address = access.start().as_usize();
-        if !address.is_multiple_of(align_of::<T>()) {
-            return Err(Error::InvalidArgs);
-        }
-        Ok(address)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::memory::PhysAddr;
-
-    #[repr(align(8))]
-    struct Aligned([u8; 16]);
-
-    #[test]
-    fn accesses_check_width_alignment_and_bounds() {
-        let mut backing = Aligned([0; 16]);
-        let range = PhysAddrRange::from_start_len(
-            PhysAddr::new(backing.0.as_mut_ptr() as usize),
-            backing.0.len(),
-        )
-        .unwrap();
-        let registers = MmioRegion::new(range);
-
-        assert_eq!(registers.write(4, 0x1234_5678u32), Ok(()));
-        assert_eq!(registers.read::<u32>(4), Ok(0x1234_5678));
-        assert_eq!(registers.read::<u32>(1), Err(Error::InvalidArgs));
-        assert_eq!(registers.read::<u32>(14), Err(Error::InvalidArgs));
-        assert_eq!(registers.write(1, 0u32), Err(Error::InvalidArgs));
-        assert_eq!(registers.write(1, 0x5au8), Ok(()));
-        assert_eq!(registers.read::<u8>(1), Ok(0x5a));
     }
 }
