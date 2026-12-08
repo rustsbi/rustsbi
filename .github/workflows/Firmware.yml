@@ -81,9 +81,7 @@ jobs:
         run: cargo prototyper build
 
       - name: Run test
-        run: |
-          cargo test --locked -p rustsbi-prototyper -p rustsbi-runtime-macros
-          cargo test --locked -p rustsbi-firmware-runtime --lib
+        run: cargo test --locked -p rustsbi-runtime-macros -p rustsbi-fdt-patch
 
       - name: Run rust-clippy (Prototyper)
         shell: bash

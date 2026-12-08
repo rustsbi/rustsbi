@@ -86,13 +86,17 @@ pub fn run_test(scope: &ScopeInfo) -> Vec<CheckResult> {
     let mut results = Vec::new();
     for pkg in &scope.affected_packages {
         match pkg.as_str() {
-            // CI convention: --lib only (firmware doc tests need RISC-V).
             "rustsbi" => {
                 for feats in RUSTSBI_TEST_FEATURES {
                     results.push(check_test("rustsbi", feats, false));
                 }
             }
-            "rustsbi-firmware-runtime" => results.push(check_test(pkg, "", true)),
+            // Bare-metal RISC-V crates have test=false; run host-testable runtime support crates.
+            "rustsbi-firmware-runtime" => {
+                results.push(check_test("rustsbi-fdt-patch", "", false));
+                results.push(check_test("rustsbi-runtime-macros", "", false));
+            }
+            "rustsbi-csr" => {}
             // Prototyper bin has test=false; only macros are tested.
             "rustsbi-prototyper" => results.push(check_test("rustsbi-runtime-macros", "", false)),
             _ => results.push(check_test(pkg, "", false)),

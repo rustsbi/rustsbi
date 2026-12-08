@@ -552,6 +552,7 @@ dependencies = [
  "riscv-decode",
  "rustsbi",
  "rustsbi-csr",
+ "rustsbi-fdt-patch",
  "rustsbi-runtime-macros",
  "spin",
 ]
