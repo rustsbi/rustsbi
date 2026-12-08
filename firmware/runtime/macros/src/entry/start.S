@@ -11,6 +11,7 @@
 //    fail-stop vector: any trap before per-hart initialization parks.
 csrw    mie, zero
 csrw    mscratch, zero
+mv      tp, zero
 lla     t0, {early_vector}
 csrw    mtvec, t0
 
@@ -71,7 +72,7 @@ csrw    mtvec, t0
     lw      t1, 0(t0)
     bnez    t1, 10f
     la      sp, {boot_stack}
-    li      t0, {stack_size}
+    li      t0, {stack_size} - 16
     add     sp, sp, t0
     mv      a0, s1
     mv      a1, s2

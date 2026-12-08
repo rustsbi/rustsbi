@@ -12,7 +12,7 @@ use csr::{Read, standard::isa::privileged::machine::Mhartid};
 
 use spin::Once;
 
-use crate::hart::{HART_TABLE, HartEntry};
+use crate::hart::{HART_TABLE, HartEntry, STACK_HEADER_BYTES};
 use crate::memory::{PhysAddr, PhysAddrRange};
 use crate::trap::entry::FRAME_BYTES;
 use crate::{Error, PlatformDescription, Result};
@@ -105,6 +105,7 @@ pub unsafe fn initialize_stacks<const SIZE: usize>(
             entries.push(HartEntry {
                 raw_id: raw_id?,
                 stack_top: 0,
+                hart_local: 0,
             });
         }
         Ok(entries)
@@ -150,10 +151,10 @@ pub unsafe fn initialize_stacks<const SIZE: usize>(
     let mut top = image_end;
     for (index, entry) in entries.iter_mut().enumerate() {
         entry.stack_top = if index == boot_index {
-            boot_top
+            boot_top - STACK_HEADER_BYTES
         } else {
             top += SIZE;
-            top
+            top - STACK_HEADER_BYTES
         };
     }
     FIRMWARE_END.call_once(|| end);
@@ -199,8 +200,10 @@ pub unsafe extern "C" fn locate_stack() {
         "2:",
         ".if {xlen} == 64",
         "ld sp, 8(t2)",
+        "ld tp, 16(t2)",
         ".else",
         "lw sp, 4(t2)",
+        "lw tp, 8(t2)",
         ".endif",
         "ret",
         xlen = const usize::BITS,

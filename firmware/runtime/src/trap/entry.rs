@@ -53,6 +53,11 @@ macro_rules! trap_vector {
                 store!( "ra", "0", "sp"),
                 store!( "gp", "2", "sp"),
                 store!( "tp", "3", "sp"),
+                // Reload M-mode `.hart_local` base from the stack-top header on
+                // payload traps (`t0 != 0`). Nested M-mode traps keep live `tp`.
+                "beqz t0, 5f",
+                load!( "tp", "0", "t0"),
+                "5:",
                 store!( "t1", "5", "sp"),
                 store!( "t2", "6", "sp"),
                 store!( "s0", "7", "sp"),
