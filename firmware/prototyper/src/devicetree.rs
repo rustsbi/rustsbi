@@ -134,11 +134,35 @@ pub(crate) struct CpuInterruptSource {
     pub(crate) controller_enabled: bool,
     pub(crate) interrupt_id: u32,
     pub(crate) slot: u32,
+    pub(crate) index: u32,
+}
+
+pub(crate) trait InterruptFdtView<'tree> {
+    fn find_cpus<'a>(&'a self) -> Option<FdtNode<'a, 'tree>>;
+    fn parse_hart_id(node: FdtNode<'_, '_>) -> Result<usize>;
+}
+
+impl<'tree> InterruptFdtView<'tree> for PlatformView<'tree> {
+    fn find_cpus<'a>(&'a self) -> Option<FdtNode<'a, 'tree>> {
+        self.find_enabled_node("/cpus")
+    }
+    fn parse_hart_id(node: FdtNode<'_, '_>) -> Result<usize> {
+        PlatformView::hart_id(node)
+    }
+}
+
+impl<'tree> InterruptFdtView<'tree> for DeviceTreeView<'tree> {
+    fn find_cpus<'a>(&'a self) -> Option<FdtNode<'a, 'tree>> {
+        self.find_enabled_node("/cpus")
+    }
+    fn parse_hart_id(node: FdtNode<'_, '_>) -> Result<usize> {
+        DeviceTreeView::cpu_hart_id(node)
+    }
 }
 
 /// Resolves each `interrupts-extended` phandle to its CPU and hart position.
-pub(crate) fn resolve_interrupts_extended(
-    platform: &PlatformView<'_>,
+pub(crate) fn resolve_interrupts_extended<'tree, V: InterruptFdtView<'tree>>(
+    platform: &V,
     node: FdtNode<'_, '_>,
 ) -> Result<Vec<CpuInterruptSource>> {
     let property = node
@@ -156,11 +180,13 @@ pub(crate) fn resolve_interrupts_extended(
                 .iter()
                 .find(|controller| controller.phandle == phandle)
                 .ok_or(Error::InvalidArgs)?;
+            let idx = u32::try_from(slot).map_err(|_| Error::InvalidArgs)?;
             Ok(CpuInterruptSource {
                 hart: HartId::from_raw(controller.hart_id).ok(),
                 controller_enabled: controller.enabled,
                 interrupt_id: interrupt,
-                slot: u32::try_from(slot).map_err(|_| Error::InvalidArgs)?,
+                slot: idx,
+                index: idx,
             })
         })
         .collect()
@@ -177,13 +203,13 @@ struct CpuInterruptController {
     enabled: bool,
 }
 
-fn cpu_interrupt_controllers(platform: &PlatformView<'_>) -> Result<Vec<CpuInterruptController>> {
-    let cpus = platform
-        .find_enabled_node("/cpus")
-        .ok_or(Error::InvalidArgs)?;
+fn cpu_interrupt_controllers<'tree, V: InterruptFdtView<'tree>>(
+    platform: &V,
+) -> Result<Vec<CpuInterruptController>> {
+    let cpus = platform.find_cpus().ok_or(Error::InvalidArgs)?;
     let mut controllers = Vec::new();
     for cpu in cpus.children().filter(|node| is_cpu_node(*node)) {
-        let hart_id = PlatformView::hart_id(cpu)?;
+        let hart_id = V::parse_hart_id(cpu)?;
         controllers.extend(cpu.children().filter_map(|node| {
             if node.name.split('@').next() != Some("interrupt-controller")
                 || !is_compatible(node, "riscv,cpu-intc")
