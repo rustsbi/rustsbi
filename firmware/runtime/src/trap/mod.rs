@@ -1,70 +1,67 @@
 //! Machine trap entry, dispatch, instruction emulation, and S/HS/VS forwarding.
-//! Return state and original trap facts remain private to this subsystem.
-//! Dispatch owns recovery and forwarding; emulation commits successful
-//! instructions using the timer service or bounded lower-mode memory access.
 
+use csr::{
+    Read,
+    standard::isa::privileged::machine::{Mcause, Mepc, Mtval},
+};
 use riscv_csr_spec::standard::isa::values::{
     address::Address,
-    trap::{CauseValue, TrapValueBits},
+    trap::{CauseValue, Exception, TrapValueBits},
 };
 
-cfg_select! {
-    any(target_arch = "riscv32", target_arch = "riscv64") => {
-        mod access;
-        mod decode;
-        mod dispatch;
-        mod emulate;
-        pub(crate) mod entry;
-        mod ex_table;
-        mod frame;
-        mod handlers;
-        mod memory;
-        mod redirect;
-        mod sse;
-        pub use dispatch::current_fault_snapshot;
-        pub use riscv_csr_spec::standard::isa::values::trap::Exception as TrapException;
+use crate::{Error as RuntimeError, Result, sync::Once};
 
-        static EXCEPTION_OBSERVER: crate::sync::Once<fn(TrapException)> = crate::sync::Once::new();
+mod decode;
+mod dispatch;
+mod ecall;
+mod emulate;
+pub(crate) mod entry;
+mod ex_table;
+mod frame;
+mod memory;
+mod redirect;
+mod sse;
+mod vector;
 
-        /// Registers a single observer invoked on lower-mode synchronous exceptions
-        /// handled or forwarded by Runtime.
-        pub fn set_exception_observer(observer: fn(TrapException)) -> crate::Result<()> {
-            let mut installed = false;
-            EXCEPTION_OBSERVER.call_once(|| {
-                installed = true;
-                observer
-            });
-            installed
-                .then_some(())
-                .ok_or(crate::Error::AlreadyInitialized)
-        }
+pub use riscv_csr_spec::standard::isa::values::trap::Exception as TrapException;
 
-        #[inline]
-        pub(super) fn observe_exception(exception: TrapException) {
-            if let Some(&observer) = EXCEPTION_OBSERVER.get() {
-                observer(exception);
-            }
-        }
+#[cfg(target_arch = "riscv64")]
+pub(crate) use vector::install_erratum_vector;
+pub(crate) use vector::{delegate_supervisor_traps, install_for_startup};
 
-        use riscv_csr_spec::standard::isa::values::trap::Exception;
+static EXCEPTION_OBSERVER: Once<fn(Exception)> = Once::new();
 
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        struct Fault {
-            cause: Exception,
-            address: Address,
-        }
+/// Registers a single observer invoked on lower-mode synchronous exceptions
+/// handled or forwarded by Runtime (used for SBI PMU firmware event counters).
+pub fn set_exception_observer(observer: fn(Exception)) -> Result<()> {
+    let mut installed = false;
+    EXCEPTION_OBSERVER.call_once(|| {
+        installed = true;
+        observer
+    });
+    installed
+        .then_some(())
+        .ok_or(RuntimeError::AlreadyInitialized)
+}
 
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        enum Error {
-            Unsupported,
-            Fault(Fault),
-            Runtime(crate::Error),
-        }
+#[inline]
+pub(super) fn observe_exception(exception: Exception) {
+    if let Some(&observer) = EXCEPTION_OBSERVER.get() {
+        observer(exception);
     }
-    test => {
-        mod decode;
-    }
-    _ => {}
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Fault {
+    cause: Exception,
+    address: Address,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Error {
+    Unsupported,
+    Fault(Fault),
+    Runtime(RuntimeError),
 }
 
 /// Raw machine-trap CSR state read on the current hart for fatal diagnostics.
@@ -76,4 +73,16 @@ pub struct FaultSnapshot {
     pub mepc: Address,
     /// Additional exception information from `mtval`, interpreted according to `mcause`.
     pub mtval: TrapValueBits,
+}
+
+impl FaultSnapshot {
+    /// Reads `mcause`, `mepc`, and `mtval` from the current hart.
+    #[inline]
+    pub fn capture() -> Self {
+        Self {
+            mcause: Mcause::read(),
+            mepc: Mepc::read(),
+            mtval: Mtval::read(),
+        }
+    }
 }

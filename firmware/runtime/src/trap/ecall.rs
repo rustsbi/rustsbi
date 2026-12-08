@@ -1,14 +1,9 @@
-//! SBI and machine interrupt handlers selected by trap dispatch.
+//! SBI `ecall` dispatch, RV32 argument widening, and SSE completion handoff.
+
+use riscv_csr_spec::standard::isa::values::xlen::Xlen;
+
 use super::frame::{TrapFrame, TrapInfo};
-use crate::rustsbi::{SbiRet, spec::sse};
-use crate::{
-    boot::{self, NextStage},
-    hart::{self, HartEvent},
-    instruction,
-    ipi::{self, Ipi},
-    irq::LocalIrqDisabled,
-};
-use riscv_csr_spec::standard::isa::values::{trap::Interrupt, xlen::Xlen};
+use crate::{irq::DisabledLocalIrqGuard, rustsbi::SbiRet};
 
 // The firmware supplies this symbol through `#[runtime::sbi_policy]`.
 // Both crates use the same Rust ABI and SBI types in the final firmware.
@@ -20,23 +15,25 @@ unsafe extern "Rust" {
     ) -> SbiRet;
 }
 
-pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen) {
+pub(super) fn handle(
+    frame: &mut TrapFrame,
+    info: &TrapInfo,
+    xlen: Xlen,
+    irq: &DisabledLocalIrqGuard,
+) {
     let regs = &mut frame.general;
     let (extension, function) = (regs.a7, regs.a6);
     let args = [regs.a0, regs.a1, regs.a2, regs.a3, regs.a4, regs.a5];
     let args = if xlen != Xlen::NATIVE {
-        native_args_from_rv32(extension, function, args)
+        widen_rv32_args(extension, function, args)
     } else {
         args
     };
     // SAFETY: The firmware's `sbi_policy` symbol has the declared ABI and
     // handles ecalls only after its policy state has been initialized.
     let ret = unsafe { __rustsbi_runtime_handle_ecall(extension, function, args) };
-    if extension == sse::EID_SSE
-        && function == sse::COMPLETE
-        && crate::sse::take_completion_request()
-        && super::sse::complete(frame, info, xlen)
-    {
+    if let Some(saved) = crate::sse::take_staged_completion(irq) {
+        super::sse::complete(frame, info, xlen, saved);
         return;
     }
     let regs = &mut frame.general;
@@ -52,7 +49,7 @@ pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen) {
 /// The [SBI binary encoding](https://docs.riscv.org/reference/sbi/v3.0/binary-encoding.html)
 /// places the low word of a double-width value first. Individual extensions
 /// define which all-ones arguments must remain all ones after widening.
-fn native_args_from_rv32(extension: usize, function: usize, args: [usize; 6]) -> [usize; 6] {
+fn widen_rv32_args(extension: usize, function: usize, args: [usize; 6]) -> [usize; 6] {
     use crate::rustsbi::spec::{cppc, dbcn, dbtr, mpxy, nacl, pmu, rfnc, spi, sse, sta, time};
 
     const ALL: usize = u32::MAX as usize;
@@ -101,59 +98,4 @@ fn native_args_from_rv32(extension: usize, function: usize, args: [usize; 6]) ->
         _ => {}
     }
     args
-}
-
-fn deliver_event(frame: &mut TrapFrame, ipi: Option<&Ipi>, irq: &LocalIrqDisabled) {
-    let event = hart::take_local_event(irq);
-    if let Some(ipi) = ipi {
-        ipi.process_pending(irq);
-    }
-    match event {
-        HartEvent::Start(next) => enter_next_stage(frame, next),
-        HartEvent::Park => {
-            if let Some(ipi) = ipi {
-                ipi.enable_interrupt(irq);
-            }
-            instruction::wait_for_interrupt();
-        }
-        HartEvent::None => {}
-    }
-}
-
-pub(super) fn software_interrupt(
-    frame: &mut TrapFrame,
-    irq: &LocalIrqDisabled,
-) -> crate::Result<()> {
-    let ipi = match ipi::get() {
-        Some(device) if device.acknowledge_source(Interrupt::MachineSoftware, irq)? => Some(device),
-        _ => None,
-    };
-    deliver_event(frame, ipi, irq);
-    Ok(())
-}
-
-pub(super) fn external_interrupt(
-    frame: &mut TrapFrame,
-    irq: &LocalIrqDisabled,
-) -> crate::Result<()> {
-    if let Some(device) = ipi::get()
-        && device.acknowledge_source(Interrupt::MachineExternal, irq)?
-    {
-        deliver_event(frame, Some(device), irq);
-    }
-    Ok(())
-}
-
-fn enter_next_stage(frame: &mut TrapFrame, next: NextStage) {
-    // SAFETY: Dispatch owns this hart's trap state, with MIE masked.
-    unsafe { boot::prepare_supervisor() };
-    boot::set_return_mode(&mut frame.status, next.next_mode);
-    frame.leave_virtualization();
-    // A new entry point has no pending landing-pad check from the prior context.
-    frame.take_previous_landing_pad();
-    frame.epc = next.start_addr;
-    frame.general = Default::default();
-    frame.general.a0 = hart::current_hart().as_usize();
-    frame.general.a1 = next.opaque;
-    instruction::fence_i();
 }

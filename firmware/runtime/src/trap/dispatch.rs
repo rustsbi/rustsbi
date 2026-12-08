@@ -1,173 +1,137 @@
 //! Machine trap classification and selection of the handling path.
 
-use crate::{boot, events, irq::LocalIrqDisabled, timer};
 use csr::{
     Read, Write,
     standard::isa::{
-        privileged::machine::{Mcause, Mepc, Mie, Mtinst, Mtval, Mtval2, Mtvec},
+        privileged::machine::{Mcause, Mepc, Mtinst, Mtval, Mtval2},
         values::{
             address::Address,
-            status::{Privilege, SupervisorPrivilege},
+            status::Privilege,
             trap::{
                 CauseValue, Exception, Interrupt, TrapCause, TrapInstructionBits, TrapValueBits,
             },
-            vector::{VectorBase, VectorMode},
         },
     },
 };
 
 use super::{
-    Error, FaultSnapshot, emulate,
-    frame::{GeneralRegs, SavedTrap, TrapFrame, TrapInfo},
-    handlers, redirect, sse,
+    Error, ecall, emulate,
+    ex_table::ExTable,
+    frame::{GeneralRegs, TrapFrame, TrapInfo},
+    observe_exception, redirect, sse, vector,
 };
-
-/// Reads `mcause`, `mepc`, and `mtval` from the current hart.
-///
-/// A nested trap can replace these CSRs between reads. Capture them with
-/// nested traps excluded when a coherent report is required.
-#[inline]
-pub fn current_fault_snapshot() -> FaultSnapshot {
-    FaultSnapshot {
-        mcause: Mcause::read(),
-        mepc: Mepc::read(),
-        mtval: Mtval::read(),
-    }
-}
+use crate::{ipi, irq::DisabledLocalIrqGuard, timer};
 
 /// Dispatches the current hart's saved machine trap.
 ///
 /// # Safety
 ///
-/// 1. Enter through `entry` with a complete, matching trap record on the Runtime stack.
-/// 2. Keep `MIE` and `MPRV` clear and `mscratch` zero on entry.
-/// 3. Every optional CSR indicated by the record must exist on this hart.
-pub(super) unsafe extern "C" fn trap_dispatch(saved: &mut SavedTrap) {
-    let frame = &mut saved.frame;
-    let info = &saved.info;
-    // The hardware uses this exception code only for S-mode or HS-mode ecalls.
+/// 1. Enter through `entry` with a complete, matching trap frame on the Runtime stack.
+/// 2. Keep `MIE` and `MPRV` clear, `mscratch` zero, and `tp` initialized on entry.
+pub(super) unsafe extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
+    // SAFETY: Hardware trap entry clears MIE and Runtime keeps it clear throughout dispatch.
+    let irq = unsafe { DisabledLocalIrqGuard::assume_disabled() };
+    let info = TrapInfo::capture(frame);
+
+    // Fast path for S-mode / HS-mode SBI ecalls.
     if info.cause == Exception::SupervisorEcall.code()
-        && !info.virtualized()
+        && !info.is_virtualized()
         && let Some(xlen) = info.xlen(Privilege::Supervisor)
     {
-        record_exception(Exception::SupervisorEcall);
-        handlers::sbi_ecall(frame, info, xlen);
-        sse::deliver(frame, info);
+        observe_exception(Exception::SupervisorEcall);
+        ecall::handle(frame, &info, xlen, &irq);
+        sse::deliver(frame, &info, &irq);
         return;
     }
+
     match info.cause() {
         TrapCause::Interrupt(interrupt) => {
-            // SAFETY: Runtime entry keeps MIE clear throughout interrupt dispatch.
-            let irq = unsafe { LocalIrqDisabled::assume_disabled() };
             let result = match interrupt {
-                Interrupt::MachineSoftware => handlers::software_interrupt(frame, &irq),
+                Interrupt::MachineSoftware | Interrupt::MachineExternal => {
+                    ipi::get().map_or(Ok(()), |device| {
+                        if device.acknowledge_source(interrupt, &irq)? {
+                            device.process_pending(&irq);
+                        }
+                        Ok(())
+                    })
+                }
                 Interrupt::MachineTimer => {
                     timer::on_interrupt(&irq);
                     Ok(())
                 }
-                Interrupt::MachineExternal => handlers::external_interrupt(frame, &irq),
-                Interrupt::CounterOverflow if crate::sse::pmu_overflow() => Ok(()),
-                _ => fatal(&frame.general, info, None),
+                Interrupt::CounterOverflow if crate::sse::pmu_overflow(&irq) => Ok(()),
+                _ => fatal(&frame.general, &info, None, &irq),
             };
             if let Err(error) = result {
-                fatal(&frame.general, info, Some(error));
+                fatal(&frame.general, &info, Some(error), &irq);
             }
         }
         TrapCause::Exception(exception) => {
-            if exception == Exception::DoubleTrap && !info.virtualized() {
-                if sse::double_trap(frame, info) {
+            if exception == Exception::DoubleTrap && !info.is_virtualized() {
+                if sse::double_trap(frame, &info, &irq) {
                     return;
                 }
-                // Ssdbltrp implements mtval2 even on harts without H.
                 let info = TrapInfo {
                     tval2: Mtval2::read().bits(),
-                    ..*info
+                    ..info
                 };
-                fatal(&frame.general, &info, None);
+                fatal(&frame.general, &info, None, &irq);
             }
-            let privilege = match info.origin() {
-                Ok(Privilege::Machine) => {
-                    let Some(pc) = super::ex_table::ExTable::find_recovery_pc(info.epc) else {
-                        fatal(&frame.general, info, None);
+            match info.previous_privilege() {
+                Some(Privilege::Machine) => {
+                    let Some(pc) = ExTable::find_recovery_pc(info.epc) else {
+                        fatal(&frame.general, &info, None, &irq);
                     };
                     frame.epc = pc;
                     return;
                 }
-                Ok(Privilege::User) => SupervisorPrivilege::User,
-                Ok(Privilege::Supervisor) => SupervisorPrivilege::Supervisor,
-                Err(_) => fatal(&frame.general, info, None),
-            };
-            // SAFETY: Entry preserved the return context and established Runtime recovery.
-            unsafe { handle_lower_exception(frame, info, exception, privilege) };
+                Some(Privilege::User | Privilege::Supervisor) => {}
+                None => fatal(&frame.general, &info, None, &irq),
+            }
+            // SAFETY: Entry preserved the return context with local IRQs masked.
+            unsafe { handle_lower_exception(frame, &info, exception, &irq) };
         }
     }
-    sse::deliver(frame, info);
+    sse::deliver(frame, &info, &irq);
 }
 
-/// Handles a lower-mode exception or forwards it to the appropriate supervisor.
-///
-/// # Safety
-///
-/// Retain the trap entry state and recovery ABI required by [`redirect::redirect_trap`].
-/// `privilege` and `exception` must describe the interrupted context in `info`.
 unsafe fn handle_lower_exception(
     frame: &mut TrapFrame,
     info: &TrapInfo,
     exception: Exception,
-    privilege: SupervisorPrivilege,
+    irq: &DisabledLocalIrqGuard,
 ) {
-    record_exception(exception);
-    // Guests always forward to HS or VS; their ecalls never invoke machine SBI.
-    let result = if info.virtualized() {
+    observe_exception(exception);
+    let result = if info.is_virtualized() {
         Err(Error::Unsupported)
     } else {
         match exception {
-            Exception::IllegalInstruction => emulate::emulate_time_read(frame, info),
-            Exception::LoadMisaligned => emulate::emulate_load(frame, info),
-            Exception::StoreMisaligned => emulate::emulate_store(frame, info),
+            Exception::IllegalInstruction => emulate::time_read(frame, info),
+            Exception::LoadMisaligned => emulate::load(frame, info),
+            Exception::StoreMisaligned => emulate::store(frame, info),
             _ => Err(Error::Unsupported),
         }
     };
     if let Err(error) = result {
-        let secondary = match error {
-            Error::Fault(fault) => Some(fault),
-            Error::Unsupported => None,
-            Error::Runtime(error) => fatal(&frame.general, info, Some(error)),
+        let trap = match error {
+            Error::Fault(fault) => info.with_fault(fault),
+            Error::Unsupported => *info,
+            Error::Runtime(error) => fatal(&frame.general, info, Some(error), irq),
         };
-        if let Err(error) =
-            // SAFETY: Dispatch retains the original context and recovery vector,
-            // with machine interrupts masked and MPRV clear.
-            unsafe { redirect::redirect_trap(frame, info, privilege, exception, secondary) }
-        {
-            fatal(&frame.general, info, Some(error));
+        // SAFETY: Dispatch retains the original context with MIE and MPRV clear.
+        if let Err(error) = unsafe { redirect::forward(frame, trap, irq) } {
+            fatal(&frame.general, info, Some(error), irq);
         }
     }
 }
 
-fn record_exception(exception: Exception) {
-    if let Some(counters) = events::get() {
-        counters.record(exception);
-    }
-}
-
-/// Delivers a software-detected S/HS double trap to Runtime's fatal M-mode handler.
 #[cold]
 pub(super) fn fatal_double_trap(
-    frame: &TrapFrame,
+    registers: &GeneralRegs,
     info: &TrapInfo,
-    unexpected: Exception,
-    tval: usize,
-    instruction: usize,
+    irq: &DisabledLocalIrqGuard,
 ) -> ! {
-    let info = TrapInfo {
-        cause: Exception::DoubleTrap.code(),
-        tval,
-        tval2: unexpected.code(),
-        instruction,
-        ..*info
-    };
-    // SAFETY: SDT was set, so Ssdbltrp supplies mtval2. Dispatch owns the
-    // trap CSRs through fail-stop, including the fault snapshot read by panic.
+    // SAFETY: SDT was set, so Ssdbltrp supplies mtval2.
     unsafe {
         Mepc::write(Address::from_bits(info.epc));
         Mcause::write(CauseValue::from_bits(info.cause));
@@ -177,26 +141,17 @@ pub(super) fn fatal_double_trap(
             Mtinst::write(TrapInstructionBits::from_bits(info.instruction));
         }
     }
-    fatal(&frame.general, &info, None)
+    fatal(registers, info, None, irq)
 }
 
-/// Terminates this hart after an unhandled trap.
 #[cold]
-fn fatal(registers: &GeneralRegs, info: &TrapInfo, error: Option<crate::Error>) -> ! {
-    let mut vector = Mtvec::zero();
-    vector.set(
-        Mtvec::BASE,
-        VectorBase::new(Address::from_bits(boot::fail_stop as *const () as usize))
-            .expect("aligned fail-stop vector"),
-    );
-    vector.set(Mtvec::MODE, VectorMode::Direct);
-    // SAFETY:
-    // 1. fail_stop needs no stack and never returns, including during panic reporting.
-    // 2. Disabling machine interrupt sources preserves the current exclusion.
-    unsafe {
-        Mtvec::write(vector);
-        Mie::write(Mie::zero());
-    }
+fn fatal(
+    registers: &GeneralRegs,
+    info: &TrapInfo,
+    error: Option<crate::Error>,
+    irq: &DisabledLocalIrqGuard,
+) -> ! {
+    vector::install_halt(irq);
     panic!(
         "unhandled machine trap: pc={:#x}, status={:#x}, cause={:#x}, tval={:#x}, tval2={:#x}, instruction={:#x}, error={error:?}\n{:#x?}",
         info.epc,

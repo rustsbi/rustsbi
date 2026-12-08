@@ -89,9 +89,7 @@ pub(crate) fn init(
 ) -> Result<()> {
     let ipi = runtime_ipi::get().map(|_| SbiIpi);
     events::install(pmu.as_ref().map(|_| pmu::runtime_counters()));
-    let sse = runtime_ipi::get()
-        .map(|ipi| SbiSse::new(supervisor_memory, ipi, pmu.is_some()))
-        .transpose()?;
+    let sse = runtime_ipi::get().map(SbiSse::new).transpose()?;
 
     let console = runtime_console::get().map(|_| SbiConsole::new(supervisor_memory));
     let ipi_available = ipi.is_some();

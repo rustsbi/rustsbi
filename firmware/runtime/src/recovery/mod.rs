@@ -12,7 +12,6 @@ use csr::{
 pub(crate) fn is_ready() -> bool {
     let vector = Mtvec::read();
     vector.get(Mtvec::MODE) == Ok(VectorMode::Direct)
-        && crate::trap::entry::is_runtime_entry(vector.get(Mtvec::BASE).address().bits())
         && !Mstatus::read().get(Mstatus::MPRV)
         && Mscratch::read() == 0
 }

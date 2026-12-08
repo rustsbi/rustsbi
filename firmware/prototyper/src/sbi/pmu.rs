@@ -22,11 +22,6 @@ use spin::{Mutex, Once};
 use super::features::{PrivilegedVersion, privileged_version, supervisor_xlen};
 use crate::devicetree::property_rows;
 
-mod handler;
-pub(super) use handler::{
-    PmuHandler, acknowledge_sse_overflow, set_overflow_handler, supports_sse_overflow,
-};
-
 // Keep the SBI constants' public usize type and check their 16-bit encoding at compile time.
 macro_rules! firmware_event_code {
     ($name:ident) => {
@@ -98,9 +93,6 @@ pub(super) unsafe fn init_current(hart: HartId) -> Result<()> {
     };
     let mut state = state(hart).lock();
     state.reset(widths);
-    state.sse_overflow_supported.get_or_insert_with(|| {
-        runtime::sse::with_local(|context| context.can_receive_pmu_overflow())
-    });
     Ok(())
 }
 
@@ -156,10 +148,6 @@ pub struct PmuState {
     /// Counters whose event selectors must be reprogrammed before they can start.
     event_config_failed: u32,
     hw_counters_num: usize,
-    /// Whether this hart can deliver PMU overflow through SSE.
-    sse_overflow_supported: Option<bool>,
-    /// Handling mode for this hart's PMU overflow interrupt.
-    overflow_handler: handler::PmuHandler,
 }
 
 impl PmuState {
@@ -167,8 +155,6 @@ impl PmuState {
         let mut next = Self::new(widths);
         next.sscofpmf = Some(self.sscofpmf.unwrap_or_else(pmu::has_sscofpmf));
         next.event_config_failed = self.event_config_failed & next.mhpm_mask;
-        next.sse_overflow_supported = self.sse_overflow_supported;
-        next.overflow_handler = self.overflow_handler;
         *self = next;
     }
 
@@ -199,13 +185,7 @@ impl PmuState {
             widths,
             event_config_failed: 0,
             hw_counters_num,
-            sse_overflow_supported: None,
-            overflow_handler: handler::PmuHandler::SupervisorTrap,
         }
-    }
-
-    fn uses_sse_overflow_handler(&self) -> bool {
-        matches!(self.overflow_handler, handler::PmuHandler::Sse)
     }
 
     /// Returns the first firmware counter index.

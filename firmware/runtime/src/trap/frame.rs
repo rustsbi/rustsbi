@@ -1,16 +1,20 @@
 //! Saved integer context and immutable facts for one machine trap.
 
-use riscv_csr_spec::{
-    ReadMode, WriteMode,
+use csr::{
+    Read,
     standard::isa::{
-        privileged::machine::Mstatus,
+        privileged::machine::{Mcause, Mstatus, Mtinst, Mtval, Mtval2},
         values::{
-            status::{Endianness, Privilege},
-            trap::{CauseValue, TrapCause},
+            status::{Endianness, Privilege, SupervisorPrivilege},
+            trap::{CauseValue, Exception, TrapCause},
             xlen::Xlen,
         },
     },
 };
+use riscv_csr_spec::{ReadMode, WriteMode};
+
+use super::Fault;
+use crate::hart::HartId;
 
 // The upper status fields live in mstatush on RV32 and in mstatus on RV64.
 cfg_select! {
@@ -20,6 +24,12 @@ cfg_select! {
         impl TrapInfo {
             fn upper_status(&self) -> UpperStatus<ReadMode> {
                 self.status_high
+            }
+
+            fn clear_guest_address(&mut self) {
+                let mut high = self.status_high.into_write();
+                high.set(UpperStatus::GVA, false);
+                self.status_high = high.into_read();
             }
 
             pub(super) fn xlen(&self, privilege: Privilege) -> Option<Xlen> {
@@ -39,6 +49,12 @@ cfg_select! {
         impl TrapInfo {
             fn upper_status(&self) -> UpperStatus<ReadMode> {
                 self.status
+            }
+
+            fn clear_guest_address(&mut self) {
+                let mut status = self.status.into_write();
+                status.set(UpperStatus::GVA, false);
+                self.status = status.into_read();
             }
 
             pub(super) fn xlen(&self, privilege: Privilege) -> Option<Xlen> {
@@ -84,6 +100,36 @@ impl TrapFrame {
 
     pub(super) fn set_previous_landing_pad(&mut self, pending: bool) {
         self.upper_status_mut().set(UpperStatus::MPELP, pending);
+    }
+
+    /// Rewrites this frame to return into a VS trap vector while keeping `MPV` set.
+    pub(super) fn enter_virtual_supervisor_trap(&mut self, entry_pc: usize) {
+        self.status.set(Mstatus::MPP, Privilege::Supervisor);
+        self.epc = entry_pc;
+    }
+
+    /// Rewrites this frame to enter an S/HS trap vector with supervisor trap status updated.
+    pub(super) fn enter_supervisor_trap(
+        &mut self,
+        entry_pc: usize,
+        previous: SupervisorPrivilege,
+        previous_sie: bool,
+        enable_double_trap: bool,
+        has_landing_pad: bool,
+    ) {
+        self.status.set(Mstatus::SPIE, previous_sie);
+        self.status.set(Mstatus::SIE, false);
+        self.status.set(Mstatus::SPP, previous);
+        if enable_double_trap {
+            self.status.set(Mstatus::SDT, true);
+        }
+        if has_landing_pad {
+            let landing_pad = self.take_previous_landing_pad();
+            self.status.set(Mstatus::SPELP, landing_pad);
+        }
+        self.status.set(Mstatus::MPP, Privilege::Supervisor);
+        self.leave_virtualization();
+        self.epc = entry_pc;
     }
 }
 
@@ -132,15 +178,14 @@ general_regs! {
     t3 = 28, t4 = 29, t5 = 30, t6 = 31,
 }
 
-/// Original machine-trap facts, unchanged by nested recovery.
-#[repr(C)]
-#[derive(Debug)]
+/// Original machine-trap facts captured at dispatch entry before any nested recovery.
+#[derive(Clone, Copy, Debug)]
 pub(super) struct TrapInfo {
     pub(super) epc: usize,
     pub(super) status: Mstatus<ReadMode>,
     #[cfg(target_pointer_width = "32")]
     pub(super) status_high: UpperStatus<ReadMode>,
-    /// Whether entry saved the H extension's trap metadata.
+    /// Whether this hart implements the H extension and supplied `mtval2`/`mtinst`.
     pub(super) has_hypervisor: bool,
     pub(super) cause: usize,
     pub(super) tval: usize,
@@ -148,7 +193,7 @@ pub(super) struct TrapInfo {
     pub(super) instruction: usize,
 }
 
-/// Integer registers and machine state restored on trap return.
+/// Integer registers and machine state saved and restored by trap entry assembly.
 // Entry must initialize every field before Rust borrows this frame.
 #[repr(C)]
 #[derive(Debug)]
@@ -158,20 +203,49 @@ pub(super) struct TrapFrame {
     pub(super) status: Mstatus<WriteMode>,
     #[cfg(target_pointer_width = "32")]
     pub(super) status_high: UpperStatus<WriteMode>,
-}
-
-/// Return context and original facts for one machine trap.
-// Entry initializes both parts before dispatch borrows them separately.
-#[repr(C)]
-#[derive(Debug)]
-pub(super) struct SavedTrap {
-    pub(super) frame: TrapFrame,
-    pub(super) info: TrapInfo,
     /// Clean Runtime stack top before entry, or zero for a nested Runtime trap.
     pub(super) runtime_stack: usize,
 }
 
 impl TrapInfo {
+    /// Captures the original machine-trap CSRs and return status at dispatch entry.
+    pub(super) fn capture(frame: &TrapFrame) -> Self {
+        let has_hypervisor = HartId::current().expect("BUG: current hart not in topology").has_hypervisor();
+        let (tval2, instruction) = if has_hypervisor {
+            (Mtval2::read().bits(), Mtinst::read().bits())
+        } else {
+            (0, 0)
+        };
+        Self {
+            epc: frame.epc,
+            status: frame.status.into_read(),
+            #[cfg(target_pointer_width = "32")]
+            status_high: frame.status_high.into_read(),
+            has_hypervisor,
+            cause: Mcause::read().bits(),
+            tval: Mtval::read().bits(),
+            tval2,
+            instruction,
+        }
+    }
+
+    /// Replaces the trap metadata with a secondary emulation fault and clears `GVA`.
+    pub(super) fn with_fault(mut self, fault: Fault) -> Self {
+        self.clear_guest_address();
+        self.cause = fault.cause.code();
+        self.tval = fault.address.bits();
+        self.tval2 = 0;
+        self.instruction = 0;
+        self
+    }
+
+    /// Escalates an unexpected exception into a double trap carrying `original` in `tval2`.
+    pub(super) fn escalate_double_trap(mut self, original: Exception) -> Self {
+        self.cause = Exception::DoubleTrap.code();
+        self.tval2 = original.code();
+        self
+    }
+
     pub(super) fn status_bits(&self) -> u64 {
         let bits = self.status.bits() as u64;
         #[cfg(target_pointer_width = "32")]
@@ -183,23 +257,31 @@ impl TrapInfo {
         CauseValue::from_bits(self.cause).cause(Xlen::NATIVE)
     }
 
-    pub(super) fn origin(&self) -> Result<Privilege, usize> {
-        self.status.get(Mstatus::MPP)
+    pub(super) fn previous_privilege(&self) -> Option<Privilege> {
+        self.status.get(Mstatus::MPP).ok()
+    }
+
+    pub(super) fn supervisor_privilege(&self) -> Option<SupervisorPrivilege> {
+        match self.previous_privilege()? {
+            Privilege::User => Some(SupervisorPrivilege::User),
+            Privilege::Supervisor => Some(SupervisorPrivilege::Supervisor),
+            Privilege::Machine => None,
+        }
     }
 
     /// Returns the saved non-virtualized S/U context's effective register width.
     pub(super) fn lower_xlen(&self) -> Option<Xlen> {
-        if self.virtualized() {
+        if self.is_virtualized() {
             return None;
         }
-        self.xlen(self.origin().ok()?)
+        self.xlen(self.previous_privilege()?)
     }
 
-    pub(super) fn virtualized(&self) -> bool {
+    pub(super) fn is_virtualized(&self) -> bool {
         self.upper_status().get(UpperStatus::MPV)
     }
 
-    pub(super) fn guest_address(&self) -> bool {
+    pub(super) fn is_guest_address(&self) -> bool {
         self.upper_status().get(UpperStatus::GVA)
     }
 

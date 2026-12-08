@@ -94,6 +94,12 @@ impl HartId {
         topology::all()
     }
 
+    /// Reports whether `self` can receive IPIs (started or retentive-suspended).
+    #[inline]
+    pub fn can_receive_ipi(self) -> bool {
+        lifecycle::can_receive_ipi(self)
+    }
+
     /// Returns the exclusive upper bound of the enabled hardware IDs.
     pub fn raw_id_limit() -> Result<usize> {
         Self::upper_bound()

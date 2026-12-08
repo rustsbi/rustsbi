@@ -153,7 +153,6 @@ pub(crate) unsafe fn detect_hart_features(hart: HartId) -> Result<()> {
     let xlen = hart::supervisor_xlen();
     // SAFETY: Startup owns local counter state and supplies trap recovery.
     unsafe { pmu::init_current(hart)? };
-    runtime::sse::init_current();
     {
         let mut record = features(hart).lock();
         record.hypervisor = has_h;
