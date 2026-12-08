@@ -66,6 +66,12 @@ impl HartId {
 
     /// Returns the hardware identifier used by platform devices.
     #[inline]
+    pub const fn raw(self) -> usize {
+        self.raw
+    }
+
+    /// Returns the hardware identifier used by platform devices.
+    #[inline]
     pub const fn as_usize(self) -> usize {
         self.raw
     }
@@ -84,6 +90,11 @@ impl HartId {
     /// Iterates over enabled harts in ascending hardware-ID order.
     pub fn all() -> impl DoubleEndedIterator<Item = Self> + ExactSizeIterator {
         topology::all()
+    }
+
+    /// Returns the exclusive upper bound of the enabled hardware IDs.
+    pub fn raw_id_limit() -> Result<usize> {
+        Self::upper_bound()
     }
 
     /// Returns the exclusive upper bound of the enabled hardware IDs.
