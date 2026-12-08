@@ -13,8 +13,6 @@ static NEXT_ARENA_ID: AtomicUsize = AtomicUsize::new(0);
 ///
 /// Safe code cannot copy slots or construct them from addresses. Splitting
 /// consumes ownership, and merging requires adjacent parts of the same initial slot.
-/// Dropping a slot does not return it to an allocator. Borrowed backing can be
-/// reused once all its slots and lists are gone.
 #[derive(Debug)]
 pub struct HeapSlot<'a> {
     pub(super) pointer: NonNull<u8>,
@@ -56,9 +54,9 @@ impl HeapArena {
     /// Recreates the slot relinquished to a Rust allocation.
     ///
     /// # Safety
+    ///
     /// `pointer` must identify a live allocation returned from this arena,
-    /// with exactly `size_bytes` owned bytes. The caller transfers ownership
-    /// back exactly once and must not use the allocation afterwards.
+    /// with exactly `size_bytes` owned bytes. Ownership is transferred back once.
     pub(super) unsafe fn reclaim(
         self,
         pointer: NonNull<u8>,
@@ -89,11 +87,9 @@ impl<'a> HeapSlot<'a> {
     /// Creates the initial slot for exclusive, writable storage.
     ///
     /// # Safety
-    /// The range starting at `pointer` and spanning `size_bytes` must lie in one
-    /// live, writable backing region and remain valid for `'a`. `size_bytes`
-    /// must not exceed `isize::MAX` for in-bounds pointer arithmetic. The caller
-    /// must transfer exclusive access to that range, with no other references
-    /// or owners.
+    ///
+    /// `pointer..pointer + size_bytes` must lie in one live, writable backing
+    /// region for `'a` with exclusive ownership transferred to the returned slot.
     pub(super) unsafe fn from_raw(pointer: NonNull<u8>, size_bytes: usize) -> Option<Self> {
         if size_bytes == 0
             || size_bytes > isize::MAX as usize
@@ -103,8 +99,6 @@ impl<'a> HeapSlot<'a> {
         {
             return None;
         }
-        // Separate initial slots may occupy disjoint parts of one backing
-        // allocation. Their addresses alone do not authorize merging them.
         let arena_id = NEXT_ARENA_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .expect("heap arena identities exhausted");
@@ -176,19 +170,13 @@ struct FreeNode {
     next: Option<NonNull<FreeNode>>,
 }
 
-/// An allocation-free, unordered collection owning free heap slots.
-///
-/// Insertion consumes a slot and removal returns it. The collection provides
-/// storage only; policy code decides which slots to select, split, or merge.
-/// Stored slots must obey [`Self::GRANULE`]; this constraint does not apply to
-/// slots managed with a different data structure.
+/// An allocation-free, unordered intrusive list owning free heap slots.
 pub struct HeapSlotList<'a> {
     head: Option<NonNull<FreeNode>>,
     backing: PhantomData<HeapSlot<'a>>,
 }
 
-// SAFETY: The list exclusively owns every node and its backing slot. Mutation
-// requires &mut self; transferring the list transfers all slot ownership.
+// SAFETY: The list exclusively owns every node and its backing slot.
 unsafe impl Send for HeapSlotList<'_> {}
 
 impl<'a> HeapSlotList<'a> {
@@ -212,7 +200,6 @@ impl<'a> HeapSlotList<'a> {
         }
         let pointer = slot.pointer.cast::<FreeNode>();
         // SAFETY: Slot granularity guarantees alignment and space for FreeNode.
-        // Consuming the slot grants exclusive access; no other owner can see the node.
         unsafe {
             pointer.as_ptr().write(FreeNode {
                 size_bytes: slot.size_bytes,
@@ -224,17 +211,16 @@ impl<'a> HeapSlotList<'a> {
         Ok(())
     }
 
-    /// Removes the first slot whose address and size satisfy `predicate_fn`.
+    /// Removes the first slot whose address and size satisfy `predicate`.
     pub fn remove_if(
         &mut self,
-        mut predicate_fn: impl FnMut(usize, usize) -> bool,
+        mut predicate: impl FnMut(usize, usize) -> bool,
     ) -> Option<HeapSlot<'a>> {
         let mut link = &mut self.head;
         while let Some(mut pointer) = *link {
             // SAFETY: Every link points to a live, exclusively list-owned node.
-            // &mut self prevents another traversal or mutation until this call returns.
             let node = unsafe { pointer.as_mut() };
-            if predicate_fn(pointer.as_ptr() as usize, node.size_bytes) {
+            if predicate(pointer.as_ptr() as usize, node.size_bytes) {
                 *link = node.next;
                 return Some(HeapSlot {
                     pointer: pointer.cast(),

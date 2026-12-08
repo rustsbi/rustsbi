@@ -1,15 +1,16 @@
 //! Linker heap acquisition and the firmware global allocator.
 
-use super::{
-    GlobalHeapAllocator, HeapSlot, SlotSizeMap, dispatch::HeapDispatch, memory::HeapArena,
-};
-use crate::{Error, Result};
 use core::{
     alloc::{GlobalAlloc, Layout},
     ptr::NonNull,
     sync::atomic::{AtomicBool, Ordering},
 };
-use spin::Once;
+
+use super::{
+    GlobalHeapAllocator, HeapAlreadyRegistered, HeapSlot, SlotSizeMap, dispatch::HeapDispatch,
+    memory::HeapArena,
+};
+use crate::sync::Once;
 
 unsafe extern "C" {
     static sbi_heap_start: u8;
@@ -28,8 +29,8 @@ pub fn take_heap() -> Option<HeapSlot<'static>> {
     {
         return None;
     }
-    let start_addr = core::ptr::addr_of!(sbi_heap_start) as usize;
-    let end_addr = core::ptr::addr_of!(sbi_heap_end) as usize;
+    let start_addr = &raw const sbi_heap_start as usize;
+    let end_addr = &raw const sbi_heap_end as usize;
     let pointer = NonNull::new(start_addr as *mut u8)?;
     // SAFETY: The linker reserves this writable range outside all Rust objects.
     // The atomic gate transfers it only once, before any heap allocation.
@@ -40,13 +41,12 @@ pub fn take_heap() -> Option<HeapSlot<'static>> {
 
 /// Registers the initialized allocator before the first firmware allocation.
 ///
-/// Call this after [`take_heap`].
-/// Every subsequent registration is rejected, even for the same instance.
+/// Call this after [`take_heap`]. Every subsequent registration is rejected.
 pub fn register_global_heap_allocator(
     allocator: &'static dyn GlobalHeapAllocator,
     size_map: SlotSizeMap,
-) -> Result<()> {
-    let arena = *HEAP_ARENA.get().ok_or(Error::NotReady)?;
+) -> Result<(), HeapAlreadyRegistered> {
+    let arena = *HEAP_ARENA.get().expect("firmware heap must be taken first");
     let mut installed = false;
     GLOBAL_HEAP_ALLOCATOR.call_once(|| {
         installed = true;
@@ -55,18 +55,17 @@ pub fn register_global_heap_allocator(
     if installed {
         Ok(())
     } else {
-        Err(Error::AlreadyInitialized)
+        Err(HeapAlreadyRegistered)
     }
 }
 
 struct AllocDispatch;
 
-#[cfg_attr(target_os = "none", global_allocator)]
+#[global_allocator]
 static ALLOC_DISPATCH: AllocDispatch = AllocDispatch;
 
 // SAFETY: Dispatch checks that policy slots belong to the linker arena and
 // match the immutable size map. HeapSlot cannot be duplicated in safe code.
-// Firmware aborts on panic, so policy failures cannot unwind through this API.
 unsafe impl GlobalAlloc for AllocDispatch {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         GLOBAL_HEAP_ALLOCATOR
@@ -78,8 +77,12 @@ unsafe impl GlobalAlloc for AllocDispatch {
         let allocator = GLOBAL_HEAP_ALLOCATOR
             .get()
             .expect("heap allocation requires registration");
-        // SAFETY: GlobalAlloc's caller guarantees a live allocation with the
-        // original layout. The registered allocator cannot be replaced.
+        // SAFETY: GlobalAlloc's caller guarantees a live allocation with `layout`.
         unsafe { allocator.dealloc(pointer, layout) };
     }
+}
+
+#[alloc_error_handler]
+fn handle_alloc_error(layout: Layout) -> ! {
+    panic!("firmware heap allocation failed: {layout:?}");
 }

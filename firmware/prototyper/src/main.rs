@@ -1,4 +1,3 @@
-#![feature(alloc_error_handler)]
 #![feature(array_try_from_fn)]
 #![feature(never_type)]
 #![no_std]
