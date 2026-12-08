@@ -22,6 +22,29 @@ cfg_select! {
         mod redirect;
         mod sse;
         pub use dispatch::current_fault_snapshot;
+        pub use riscv_csr_spec::standard::isa::values::trap::Exception as TrapException;
+
+        static EXCEPTION_OBSERVER: crate::sync::Once<fn(TrapException)> = crate::sync::Once::new();
+
+        /// Registers a single observer invoked on lower-mode synchronous exceptions
+        /// handled or forwarded by Runtime.
+        pub fn set_exception_observer(observer: fn(TrapException)) -> crate::Result<()> {
+            let mut installed = false;
+            EXCEPTION_OBSERVER.call_once(|| {
+                installed = true;
+                observer
+            });
+            installed
+                .then_some(())
+                .ok_or(crate::Error::AlreadyInitialized)
+        }
+
+        #[inline]
+        pub(super) fn observe_exception(exception: TrapException) {
+            if let Some(&observer) = EXCEPTION_OBSERVER.get() {
+                observer(exception);
+            }
+        }
 
         use riscv_csr_spec::standard::isa::values::trap::Exception;
 
