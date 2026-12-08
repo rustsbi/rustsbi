@@ -12,7 +12,10 @@ pub use counter_setup::{try_read_mhpmevent, try_write_mhpmevent};
 #[cfg(target_pointer_width = "32")]
 pub use counter_setup::{try_read_mhpmeventh, try_write_mhpmeventh};
 pub use counter_timer::{measure_stopped_mhpmcounter, write_mhpmcounter};
-pub use pmp::{read_pmpaddr, read_pmpcfg, write_pmpaddr, write_pmpcfg};
+pub use pmp::{
+    read_pmpaddr, read_pmpcfg, try_read_pmpaddr, try_read_pmpcfg, try_write_pmpaddr,
+    try_write_pmpcfg, write_pmpaddr, write_pmpcfg,
+};
 pub use trap_setup::{read_medeleg_word, write_medeleg_word};
 
 /// Returns whether the selected `menvcfg` bit is set.

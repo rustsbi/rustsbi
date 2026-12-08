@@ -110,7 +110,14 @@ pub unsafe fn detect_performance_counters() -> crate::Result<[u8; 32]> {
         let Ok(saved) = (unsafe { Mcountinhibit::try_read() }) else {
             return Ok(widths);
         };
-        let measure_if_controllable = |counter, measure: fn() -> u8| -> crate::Result<u8> {
+        let measure_if_controllable = |counter| -> crate::Result<u8> {
+            let measure = || match counter {
+                HardwareCounter::Cycle | HardwareCounter::InstructionsRetired => 64,
+                // SAFETY: The inhibit bit reads back as set before the measurement.
+                HardwareCounter::Hpm(hpm) => unsafe {
+                    measure_stopped_mhpmcounter(hpm).unwrap_or(0)
+                },
+            };
             // SAFETY: The caller owns this bit, including a shared CY, and the CSR was readable.
             let set = |stopped| unsafe { crate::pmu::set_inhibited(counter, stopped) };
             let stopped = saved.contains(counter);
@@ -126,21 +133,14 @@ pub unsafe fn detect_performance_counters() -> crate::Result<[u8; 32]> {
                 Ok(width)
             }
         };
-        widths[0] = measure_if_controllable(HardwareCounter::Cycle, || 64)?;
-        widths[2] = measure_if_controllable(HardwareCounter::InstructionsRetired, || 64)?;
-        macro_rules! measure_hpm {
-            ($($index:literal),*) => { $( {
-                let counter = const { HardwareCounter::new($index).unwrap() };
-                // SAFETY: The inhibit bit reads back as set before the measurement.
-                widths[$index] = measure_if_controllable(counter, || unsafe {
-                    measure_stopped_mhpmcounter::<$index>().unwrap_or(0)
-                })?;
-            } )* };
+        widths[0] = measure_if_controllable(HardwareCounter::Cycle)?;
+        widths[2] = measure_if_controllable(HardwareCounter::InstructionsRetired)?;
+        for index in 3u16..=31 {
+            let Some(hpm) = csr::standard::isa::privileged::machine::HpmCounter::new(index) else {
+                continue;
+            };
+            widths[index as usize] = measure_if_controllable(HardwareCounter::Hpm(hpm))?;
         }
-        measure_hpm!(
-            3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-            26, 27, 28, 29, 30, 31
-        );
         Ok(widths)
     })
 }
