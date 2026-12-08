@@ -26,6 +26,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Forward `_rustsbi_probe` through `&T` and `Option<T>` extension implementations.
 - Use only the low 32 bits of SBI arguments defined as `uint32_t` on RV64.
 - Fix DBTR FID 5-7 dispatch to interpret `a0` as the trigger index base and `a1` as the trigger mask.
 - Align `Console` and `Reset` documentation with SBI v3.0.

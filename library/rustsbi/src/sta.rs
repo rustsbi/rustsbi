@@ -69,6 +69,10 @@ impl<T: Sta> Sta for &T {
     fn set_shmem(&self, shmem: SharedPtr<[u8; 64]>, flags: usize) -> SbiRet {
         T::set_shmem(self, shmem, flags)
     }
+    #[inline]
+    fn _rustsbi_probe(&self) -> usize {
+        T::_rustsbi_probe(self)
+    }
 }
 
 impl<T: Sta> Sta for Option<T> {
@@ -81,7 +85,7 @@ impl<T: Sta> Sta for Option<T> {
     #[inline]
     fn _rustsbi_probe(&self) -> usize {
         match self {
-            Some(_) => sbi_spec::base::UNAVAILABLE_EXTENSION.wrapping_add(1),
+            Some(inner) => T::_rustsbi_probe(inner),
             None => sbi_spec::base::UNAVAILABLE_EXTENSION,
         }
     }

@@ -354,6 +354,10 @@ impl<T: Pmu> Pmu for &T {
     fn snapshot_set_shmem(&self, shmem: SharedPtr<[u8; SIZE]>, flags: usize) -> SbiRet {
         T::snapshot_set_shmem(self, shmem, flags)
     }
+    #[inline]
+    fn _rustsbi_probe(&self) -> usize {
+        T::_rustsbi_probe(self)
+    }
 }
 
 impl<T: Pmu> Pmu for Option<T> {
@@ -437,7 +441,7 @@ impl<T: Pmu> Pmu for Option<T> {
     #[inline]
     fn _rustsbi_probe(&self) -> usize {
         match self {
-            Some(_) => sbi_spec::base::UNAVAILABLE_EXTENSION.wrapping_add(1),
+            Some(inner) => T::_rustsbi_probe(inner),
             None => sbi_spec::base::UNAVAILABLE_EXTENSION,
         }
     }

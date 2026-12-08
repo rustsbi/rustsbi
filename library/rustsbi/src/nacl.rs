@@ -169,6 +169,10 @@ impl<T: Nacl> Nacl for &T {
     fn sync_sret(&self) -> SbiRet {
         T::sync_sret(self)
     }
+    #[inline]
+    fn _rustsbi_probe(&self) -> usize {
+        T::_rustsbi_probe(self)
+    }
 }
 
 impl<T: Nacl> Nacl for Option<T> {
@@ -203,7 +207,7 @@ impl<T: Nacl> Nacl for Option<T> {
     #[inline]
     fn _rustsbi_probe(&self) -> usize {
         match self {
-            Some(_) => sbi_spec::base::UNAVAILABLE_EXTENSION.wrapping_add(1),
+            Some(inner) => T::_rustsbi_probe(inner),
             None => sbi_spec::base::UNAVAILABLE_EXTENSION,
         }
     }

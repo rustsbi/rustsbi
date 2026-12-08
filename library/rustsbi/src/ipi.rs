@@ -29,6 +29,10 @@ impl<T: Ipi> Ipi for &T {
     fn send_ipi(&self, hart_mask: HartMask) -> SbiRet {
         T::send_ipi(self, hart_mask)
     }
+    #[inline]
+    fn _rustsbi_probe(&self) -> usize {
+        T::_rustsbi_probe(self)
+    }
 }
 
 impl<T: Ipi> Ipi for Option<T> {
@@ -41,7 +45,7 @@ impl<T: Ipi> Ipi for Option<T> {
     #[inline]
     fn _rustsbi_probe(&self) -> usize {
         match self {
-            Some(_) => sbi_spec::base::UNAVAILABLE_EXTENSION.wrapping_add(1),
+            Some(inner) => T::_rustsbi_probe(inner),
             None => sbi_spec::base::UNAVAILABLE_EXTENSION,
         }
     }
