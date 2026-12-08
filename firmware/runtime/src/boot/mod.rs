@@ -20,7 +20,7 @@ pub use stack::{BootStack, initialize_stacks, locate_firmware_image, locate_stac
 
 use crate::{
     hart::{self, HartEvent, WarmbootAction},
-    instruction::{self, ALL},
+    instruction,
     ipi,
     irq::LocalIrqDisabled,
 };
@@ -178,7 +178,7 @@ fn wait_for_start_target(irq: &LocalIrqDisabled) -> NextStage {
         if let Some(ipi) = ipi {
             ipi.acknowledge(irq)
                 .expect("BUG: could not acknowledge the hart wake interrupt");
-            instruction::fence(ALL, ALL);
+            instruction::fence_all();
         }
         let event = hart::take_local_event(irq);
         // A sender may have selected this hart before it stopped, or just

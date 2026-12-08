@@ -15,6 +15,7 @@ cfg_select! {
         mod dispatch;
         mod emulate;
         pub(crate) mod entry;
+        mod ex_table;
         mod frame;
         mod handlers;
         mod memory;

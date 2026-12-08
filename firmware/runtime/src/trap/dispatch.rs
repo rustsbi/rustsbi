@@ -1,6 +1,6 @@
 //! Machine trap classification and selection of the handling path.
 
-use crate::{boot, events, irq::LocalIrqDisabled, recovery, timer};
+use crate::{boot, events, irq::LocalIrqDisabled, timer};
 use csr::{
     Read, Write,
     standard::isa::{
@@ -87,11 +87,9 @@ pub(super) unsafe extern "C" fn trap_dispatch(saved: &mut SavedTrap) {
             }
             let privilege = match info.origin() {
                 Ok(Privilege::Machine) => {
-                    let Some(pc) = recovery::find_fixup(info.epc, info.cause) else {
+                    let Some(pc) = super::ex_table::ExTable::find_recovery_pc(info.epc) else {
                         fatal(&frame.general, info, None);
                     };
-                    frame.general.t2 = info.cause;
-                    frame.general.t3 = info.tval;
                     frame.epc = pc;
                     return;
                 }

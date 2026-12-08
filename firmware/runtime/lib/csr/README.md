@@ -82,16 +82,15 @@ let trigger_type = data.trigger_type();
 let debug_only = data.dmode();
 ```
 
-All `try_*` operations are unsafe because the caller must establish the recovery
-ABI and coordinate register effects. This crate emits `.trap_fixup` records;
-Runtime retains them through its linker script and handles machine-origin traps
-by matching the exact fault PC and accepted cause. Its handler resumes at the
-record's continuation with `t2 = mcause` and `t3 = mtval`. Other general registers
-are preserved except declared outputs. A handler must preserve live floating-point
-and vector state if it uses those registers. Recovery changes machine trap CSRs
-and trap-return status; it does not restore their pre-probe values. Finish probes
-before preparing a return context, or explicitly preserve that context.
-See `csr::recovery` for the record format and complete ABI.
+All `try_*` operations are unsafe because the caller must establish the `.ex_table`
+recovery handler and coordinate register effects. This crate emits 8-byte PC-relative
+`.ex_table` entries `(insn_offset, recovery_offset)`; Runtime retains them through
+its linker script and redirects `mepc` to the matched continuation on an M-mode
+trap while preserving all general registers. A handler must preserve live
+floating-point and vector state if it uses those registers. Recovery changes
+machine trap CSRs and trap-return status; it does not restore their pre-probe
+values. Finish probes before preparing a return context, or explicitly preserve
+that context.
 
 RV32 multiword writes may fail after earlier words were written. Errors do not
 roll back those writes. `machine::measure_stopped_mhpmcounter<N>()` measures the

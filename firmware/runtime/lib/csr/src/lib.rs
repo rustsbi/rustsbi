@@ -3,7 +3,7 @@
 //! [`standard`] and [`vendor`] re-export the definitions from [`riscv_csr_spec`].
 //! [`Read`], [`Write`], and [`Claim`] operate on the current hart.
 //! A standard CSR with [`StandardRead`] permits a safe read.
-//! Vendor reads, writes, claims, and [recoverable accesses](recovery) have caller obligations.
+//! Vendor reads, writes, claims, and recoverable accesses have caller obligations.
 
 #![no_std]
 #![deny(missing_docs)]
@@ -15,7 +15,7 @@ pub use riscv_csr_spec::{Clear, Csr, Field, Mask, ReadMode, Set, StandardRead, W
 use riscv_csr_spec::{ClaimSpec, ReadSpec, WriteSpec};
 
 mod instruction;
-pub mod recovery;
+mod recovery;
 pub mod standard;
 pub mod vendor;
 
@@ -59,12 +59,12 @@ pub trait Read: ReadSpec {
     ///
     /// # Safety
     ///
-    /// 1. Establish the [machine-trap recovery ABI](recovery), including its
-    ///    requirements for the handler, linker records, and live trap-return state.
+    /// 1. Establish the `.ex_table` machine-trap recovery handler, linker records,
+    ///    and live trap-return state.
     /// 2. Uphold the hardware and read-effect requirements of [`Self::read_unchecked`].
     #[inline(always)]
     unsafe fn try_read() -> Result<Self::Value, AccessError> {
-        // SAFETY: The caller establishes the recovery ABI and register context.
+        // SAFETY: The caller establishes the recovery handler and register context.
         unsafe { instruction::Recoverable::read::<Self>() }
     }
 }
@@ -106,7 +106,8 @@ pub trait Write: Csr {
     ///
     /// # Safety
     ///
-    /// 1. Establish the [machine-trap recovery ABI](recovery).
+    /// 1. Establish the `.ex_table` machine-trap recovery handler, linker records,
+    ///    and live trap-return state.
     /// 2. Uphold [`Self::write`]'s requirements for any implemented CSR.
     ///    The CSR or an RV32 high word may be absent.
     #[inline(always)]

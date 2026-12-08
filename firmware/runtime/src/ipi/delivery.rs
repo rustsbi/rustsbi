@@ -15,7 +15,7 @@ use super::{Device, Ipi, IpiEvent};
 use crate::{
     Error, Result,
     hart::HartId,
-    instruction::{O, W, fence},
+    instruction::fence_wo,
     irq::LocalIrqDisabled,
 };
 use csr::{
@@ -45,7 +45,7 @@ impl Ipi {
     }
 
     pub(crate) fn send_hardware_ipi(&self, hart: HartId) -> Result<()> {
-        fence(W, O);
+        fence_wo();
         match &self.device {
             Device::Software(device) => device.send_ipi(hart),
             Device::External { device, .. } => device.send_ipi(hart),

@@ -4,7 +4,7 @@ use super::{Device, Ipi};
 use crate::{
     Error, Result, events,
     hart::{self, HartId, PerHart},
-    instruction::{ALL, fence},
+    instruction::fence_all,
     irq::LocalIrqDisabled,
 };
 use core::sync::atomic::{
@@ -84,7 +84,7 @@ impl Ipi {
     }
 
     pub(crate) fn process_pending(&self, _irq: &LocalIrqDisabled) {
-        fence(ALL, ALL);
+        fence_all();
         let hart = hart::current_hart();
         let pending = self.pending.get(hart).swap(0, Acquire);
         if pending & IpiEvent::Supervisor.mask() != 0
