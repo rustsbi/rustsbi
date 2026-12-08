@@ -81,12 +81,8 @@ impl Hsm for SbiHsm {
     /// Stops execution on the current hart.
     #[inline]
     fn hart_stop(&self) -> SbiRet {
-        if timer::get()
-            .and_then(|timer| match timer {
-                Some(timer) => timer.set_deadline(u64::MAX),
-                None => Ok(()),
-            })
-            .is_err()
+        if let Some(timer) = timer::get()
+            && timer.set_deadline(u64::MAX).is_err()
         {
             return SbiRet::failed();
         }
