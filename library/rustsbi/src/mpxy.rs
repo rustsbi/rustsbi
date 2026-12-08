@@ -123,6 +123,11 @@ impl<T: Mpxy> Mpxy for &T {
     fn get_notification_events(&self, channel_id: u32) -> SbiRet {
         T::get_notification_events(self, channel_id)
     }
+
+    #[inline]
+    fn _rustsbi_probe(&self) -> usize {
+        T::_rustsbi_probe(self)
+    }
 }
 
 impl<T: Mpxy> Mpxy for Option<T> {
@@ -211,7 +216,7 @@ impl<T: Mpxy> Mpxy for Option<T> {
     #[inline]
     fn _rustsbi_probe(&self) -> usize {
         match self {
-            Some(_) => sbi_spec::base::UNAVAILABLE_EXTENSION.wrapping_add(1),
+            Some(inner) => T::_rustsbi_probe(inner),
             None => sbi_spec::base::UNAVAILABLE_EXTENSION,
         }
     }

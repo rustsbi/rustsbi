@@ -226,6 +226,10 @@ impl<T: Hsm> Hsm for &T {
     fn hart_suspend(&self, suspend_type: u32, resume_addr: usize, opaque: usize) -> SbiRet {
         T::hart_suspend(self, suspend_type, resume_addr, opaque)
     }
+    #[inline]
+    fn _rustsbi_probe(&self) -> usize {
+        T::_rustsbi_probe(self)
+    }
 }
 
 impl<T: Hsm> Hsm for Option<T> {
@@ -255,7 +259,7 @@ impl<T: Hsm> Hsm for Option<T> {
     #[inline]
     fn _rustsbi_probe(&self) -> usize {
         match self {
-            Some(_) => sbi_spec::base::UNAVAILABLE_EXTENSION.wrapping_add(1),
+            Some(inner) => T::_rustsbi_probe(inner),
             None => sbi_spec::base::UNAVAILABLE_EXTENSION,
         }
     }

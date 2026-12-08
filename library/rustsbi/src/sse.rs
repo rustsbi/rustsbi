@@ -114,6 +114,11 @@ impl<T: Sse> Sse for &T {
     fn hart_mask(&self) -> SbiRet {
         T::hart_mask(self)
     }
+
+    #[inline]
+    fn _rustsbi_probe(&self) -> usize {
+        T::_rustsbi_probe(self)
+    }
 }
 
 impl<T: Sse> Sse for Option<T> {
@@ -197,7 +202,7 @@ impl<T: Sse> Sse for Option<T> {
     #[inline]
     fn _rustsbi_probe(&self) -> usize {
         match self {
-            Some(_) => sbi_spec::base::UNAVAILABLE_EXTENSION.wrapping_add(1),
+            Some(inner) => T::_rustsbi_probe(inner),
             None => sbi_spec::base::UNAVAILABLE_EXTENSION,
         }
     }

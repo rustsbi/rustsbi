@@ -26,6 +26,11 @@ impl<T: Fwft> Fwft for &T {
     fn get(&self, feature_id: u32) -> SbiRet {
         T::get(self, feature_id)
     }
+
+    #[inline]
+    fn _rustsbi_probe(&self) -> usize {
+        T::_rustsbi_probe(self)
+    }
 }
 
 impl<T: Fwft> Fwft for Option<T> {
@@ -45,7 +50,7 @@ impl<T: Fwft> Fwft for Option<T> {
     #[inline]
     fn _rustsbi_probe(&self) -> usize {
         match self {
-            Some(_) => sbi_spec::base::UNAVAILABLE_EXTENSION.wrapping_add(1),
+            Some(inner) => T::_rustsbi_probe(inner),
             None => sbi_spec::base::UNAVAILABLE_EXTENSION,
         }
     }
