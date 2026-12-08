@@ -101,7 +101,7 @@ unsafe fn secondary_hart(boot: Option<&BootInfo>) -> Result<()> {
     platform::wait_until_ready();
     let hart = HartId::current()?;
     if boot.is_none() {
-        sbi::fwft::reset_hart(hart);
+        // Supervisor feature locks are reset by runtime on hardware reset.
     }
     // SAFETY: Secondary startup owns this hart's counters with recovery active.
     unsafe { detect_hart_features(hart)? };

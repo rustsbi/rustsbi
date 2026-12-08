@@ -12,8 +12,11 @@ mod lifecycle;
 pub(crate) mod local;
 mod set;
 mod state;
+pub mod supervisor_feature;
 mod topology;
 mod wakeup;
+
+pub use supervisor_feature::SupervisorFeature;
 
 pub use csr::standard::isa::values::xlen::Xlen;
 pub(crate) use isa::init_current as init_current_isa;

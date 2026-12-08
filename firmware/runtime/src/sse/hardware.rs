@@ -12,7 +12,7 @@ use csr::{
 };
 
 use super::EventContext;
-use crate::{fwft, rustsbi::spec::fwft::feature_type};
+use crate::hart::SupervisorFeature;
 
 const PMU_BIT: usize = 1 << Interrupt::CounterOverflow.code();
 
@@ -25,8 +25,8 @@ pub(super) struct Features {
 impl Features {
     pub(super) fn detect() -> Self {
         Self {
-            landing_pad: fwft::get(feature_type::LANDING_PAD as u32).is_ok(),
-            double_trap: fwft::get(feature_type::DOUBLE_TRAP as u32).is_ok(),
+            landing_pad: SupervisorFeature::LandingPad.get().is_ok(),
+            double_trap: SupervisorFeature::DoubleTrap.get().is_ok(),
         }
     }
 }
