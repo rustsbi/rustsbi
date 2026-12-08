@@ -18,6 +18,7 @@ mod wakeup;
 
 pub use supervisor_feature::SupervisorFeature;
 
+pub use crate::instruction::wait_for_interrupt;
 pub use csr::standard::isa::values::xlen::Xlen;
 pub(crate) use isa::init_current as init_current_isa;
 pub use isa::{HartIsa, IsaExtensions};

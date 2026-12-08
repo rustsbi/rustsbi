@@ -1,7 +1,42 @@
 #![forbid(unsafe_code)]
 
 use alloc::{string::String, vec::Vec};
-use runtime::{Error, FdtNode, PlatformView, Result, hart::HartId, node_is_enabled};
+use runtime::{
+    Error, FdtNode, PlatformView, Result, boot::DeviceTreeView, hart::HartId, node_is_enabled,
+};
+
+/// Finds the unique enabled node accepted by `parse`, returning [`Error::InvalidArgs`]
+/// if more than one enabled node matches.
+pub(crate) fn find_unique<'view, 'tree, T>(
+    fdt: &'view DeviceTreeView<'tree>,
+    mut parse: impl FnMut(FdtNode<'view, 'tree>, Option<FdtNode<'view, 'tree>>) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let mut found = None;
+    fdt.try_for_each_enabled_node(|node, parent, _| {
+        if let Some(value) = parse(node, parent)?
+            && found.replace(value).is_some()
+        {
+            return Err(Error::InvalidArgs);
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// Finds the first enabled node accepted by `parse` in device-tree order.
+pub(crate) fn find_first<'view, 'tree, T>(
+    fdt: &'view DeviceTreeView<'tree>,
+    mut parse: impl FnMut(FdtNode<'view, 'tree>) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let mut found = None;
+    fdt.try_for_each_enabled_node(|node, _, _| {
+        if found.is_none() {
+            found = parse(node)?;
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
 
 /// A discovered resource and its absolute path in the source device tree.
 ///
@@ -53,9 +88,31 @@ pub(crate) fn u32_property(node: FdtNode<'_, '_>, name: &str) -> Option<u32> {
     ))
 }
 
-pub(crate) fn is_compatible(node: FdtNode<'_, '_>, compatible: &str) -> bool {
+pub(crate) trait CompatiblePattern {
+    fn matches(&self, name: &str) -> bool;
+}
+
+impl CompatiblePattern for &str {
+    fn matches(&self, name: &str) -> bool {
+        name == *self
+    }
+}
+
+impl CompatiblePattern for &[&str] {
+    fn matches(&self, name: &str) -> bool {
+        self.contains(&name)
+    }
+}
+
+impl<const N: usize> CompatiblePattern for &[&str; N] {
+    fn matches(&self, name: &str) -> bool {
+        self.as_slice().contains(&name)
+    }
+}
+
+pub(crate) fn is_compatible(node: FdtNode<'_, '_>, compatible: impl CompatiblePattern) -> bool {
     node.compatible()
-        .is_some_and(|names| names.all().any(|name| name == compatible))
+        .is_some_and(|names| names.all().any(|name| compatible.matches(name)))
 }
 
 /// Decodes a property composed of fixed-size rows of big-endian cells.
