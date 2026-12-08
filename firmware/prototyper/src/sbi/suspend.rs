@@ -1,40 +1,27 @@
 //! System suspend.
-//!
-//! # References
-//!
-//! - Specification: [RISC-V SBI SUSP extension](https://docs.riscv.org/reference/sbi/v3.0/ext-sys-suspend.html) —
-//!   sleep types, entry requirements, and resume state.
-
-#![forbid(unsafe_code)]
 
 use runtime::{
-    hart::{self, HartId, HartState},
+    hart::{HartId, HartState},
     rustsbi::{Hsm, SbiRet, Susp},
 };
 use sbi_spec::{hsm::suspend_type, susp::sleep_type};
 
+use super::hsm::SbiHsm;
+
 /// SBI System Suspend extension.
-pub(crate) struct SbiSuspend;
+pub(super) struct SbiSuspend;
 
 impl Susp for SbiSuspend {
     fn system_suspend(&self, sleep_type: u32, resume_addr: usize, opaque: usize) -> SbiRet {
         if sleep_type != sleep_type::SUSPEND_TO_RAM {
             return SbiRet::invalid_param();
         }
-
-        // SBI system suspend requires all other harts to be stopped.
-        let Ok(current_hart) = HartId::current() else {
-            return SbiRet::failed();
-        };
-        for hart in super::features::enabled_harts() {
-            if hart != current_hart && hart::status(hart) != HartState::Stopped {
+        let current_hart = HartId::current();
+        for hart in HartId::all() {
+            if hart != current_hart && hart.state() != HartState::Stopped {
                 return SbiRet::denied();
             }
         }
-
-        match crate::sbi::hsm() {
-            Some(hsm) => hsm.hart_suspend(suspend_type::NON_RETENTIVE, resume_addr, opaque),
-            None => SbiRet::not_supported(),
-        }
+        SbiHsm.hart_suspend(suspend_type::NON_RETENTIVE, resume_addr, opaque)
     }
 }

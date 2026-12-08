@@ -1,39 +1,40 @@
-//! Optional hardware wakeup for harts that have not entered firmware.
+//! Platform hardware-reset wakeup controller registration and hart release.
 
-use crate::{Error, Result, ipi};
 use alloc::boxed::Box;
-use spin::Once;
 
 use super::HartId;
+use crate::{Error, Result, instruction::fence_wo, ipi, sync::Once};
 
-/// A platform's hardware hart-release device.
-pub trait HartWake: Send + Sync {
-    /// Requests hardware wakeup for `hart`.
+/// A platform hardware-reset hart-release controller.
+pub trait ResetWakeupDevice: Send + Sync {
+    /// Releases `hart` from hardware reset so it enters Runtime's reset entry.
     ///
-    /// Returns `true` if the request was sent and `false` if Runtime should use an IPI.
-    fn wake(&self, hart: HartId) -> Result<bool>;
+    /// Returns `Ok(true)` when hardware reset release was signaled, or `Ok(false)`
+    /// when `hart` has already entered Runtime and should be woken via IPI instead.
+    fn wake_from_reset(&self, hart: HartId) -> Result<bool>;
 }
 
-/// The system-wide hardware hart wakeup driver, if installed.
-static WAKEUP: Once<Box<dyn HartWake>> = Once::new();
+static WAKEUP: Once<Box<dyn ResetWakeupDevice>> = Once::new();
 
-/// Publishes a hardware wakeup device before harts can be started.
-///
-/// Only the first registration takes effect.
-pub fn install_wakeup(device: impl HartWake + 'static) {
-    WAKEUP.call_once(|| Box::new(device));
+/// Registers the platform hardware-reset wakeup controller once during coldboot.
+pub fn init(device: Box<dyn ResetWakeupDevice>) -> Result<()> {
+    let mut initialized = false;
+    WAKEUP.call_once(|| {
+        initialized = true;
+        device
+    });
+    initialized.then_some(()).ok_or(Error::AlreadyAvailable)
 }
 
-/// Returns whether a hardware wakeup device has been installed.
-pub fn wakeup_installed() -> bool {
-    WAKEUP.get().is_some()
-}
-
-pub(super) fn wake(hart: HartId) -> Result<()> {
-    if let Some(device) = WAKEUP.get()
-        && device.wake(hart)?
-    {
-        return Ok(());
+pub(super) fn wake_target(hart: HartId) -> Result<()> {
+    if let Some(device) = WAKEUP.get().map(Box::as_ref) {
+        // Order the caller's `StartPending` store before any outgoing MMIO write.
+        fence_wo();
+        if device.wake_from_reset(hart)? {
+            return Ok(());
+        }
     }
-    ipi::get().ok_or(Error::IoError)?.send_hardware_ipi(hart)
+    ipi::get()
+        .ok_or(Error::InvalidState)?
+        .send_hardware_ipi(hart)
 }

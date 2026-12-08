@@ -35,9 +35,7 @@ pub(super) fn record(event: FirmwareEvent) {
 /// Resets the current hart's PMU state before a non-retentive resume.
 pub(super) fn reset_current() {
     PerformanceMonitor::current().stop_programmable();
-    let Ok(hart) = HartId::current() else {
-        return;
-    };
+    let hart = HartId::current();
     if let Some(hw) = HardwarePmu::get() {
         hw.reset_hart(hart);
     }
@@ -55,7 +53,7 @@ pub(crate) fn describe_event_map(fdt: &DeviceTreeView<'_>) -> Result<EventMap> {
 }
 
 /// Initializes per-hart PMU services and registers the Runtime trap exception observer.
-pub(crate) fn init(event_map: EventMap) -> Result<SbiPmu> {
+pub(super) fn init(event_map: EventMap) -> Result<SbiPmu> {
     let hardware = HardwarePmu::init(event_map)?;
     let firmware = FirmwarePmu::init()?;
     trap::set_exception_observer(record_trap_exception)?;
@@ -75,14 +73,14 @@ fn record_trap_exception(exception: TrapException) {
 }
 
 /// SBI PMU extension combining hardware counters and per-hart firmware event counters.
-pub(crate) struct SbiPmu {
+pub(super) struct SbiPmu {
     hardware: &'static HardwarePmu,
     firmware: &'static FirmwarePmu,
 }
 
 impl SbiPmu {
     fn read_fw_counter(&self, counter_idx: usize) -> Result<(HartId, u64), SbiRet> {
-        let hart = HartId::current().map_err(|_| SbiRet::failed())?;
+        let hart = HartId::current();
         let hw_pmu = PerformanceMonitor::current();
         let fw_slot = counter_idx
             .checked_sub(fw_counter_base(&hw_pmu))
@@ -110,7 +108,7 @@ struct CounterSelection {
 
 impl CounterSelection {
     fn validate(base: usize, bits: usize) -> Result<Self, SbiRet> {
-        let hart = HartId::current().map_err(|_| SbiRet::failed())?;
+        let hart = HartId::current();
         let hw_pmu = PerformanceMonitor::current();
         let fw_base = fw_counter_base(&hw_pmu);
         let highest = bits
@@ -219,9 +217,7 @@ impl rustsbi::Pmu for SbiPmu {
 
     #[inline]
     fn counter_get_info(&self, counter_idx: usize) -> SbiRet {
-        let Ok(hart) = HartId::current() else {
-            return SbiRet::failed();
-        };
+        let hart = HartId::current();
         let hw_pmu = PerformanceMonitor::current();
         let fw_base = fw_counter_base(&hw_pmu);
         let info = if counter_idx < fw_base {
@@ -236,7 +232,7 @@ impl rustsbi::Pmu for SbiPmu {
         } else {
             return SbiRet::invalid_param();
         };
-        match crate::sbi::features::supervisor_xlen(hart) {
+        match hart.supervisor_xlen() {
             Some(Xlen::X32) => SbiRet::success(info.bits32() as usize),
             Some(Xlen::X64) => SbiRet::success(info.bits()),
             None => SbiRet::failed(),

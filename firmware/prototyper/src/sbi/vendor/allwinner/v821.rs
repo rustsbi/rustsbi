@@ -9,70 +9,54 @@
 //! - Vendor caller: [V821 U-Boot A27L2 cache support](https://github.com/sam-yangjj/tina-v821-v1.3-brandy/blob/34809037526678ccda1720cb4b4ec7ee32272c38/brandy-2.0/u-boot-2018/arch/riscv/cpu/A27L2/cache.c)
 //!   — physical start/length range arguments used by the cache calls.
 
-use crate::driver::platform::allwinner::v821::{
-    a27l2::{self, A27L2Cache},
-    usb_dma_bypass::{self, UsbDmaBypass},
-};
 use runtime::{
-    Error, PlatformView, Result,
-    memory::{MemoryRegistry, SupervisorMemory},
+    Error, Result,
+    memory::PhysAddr,
     rustsbi::{self, Extension as SbiExtension, SbiRet, VendorSBI},
-    soc::allwinner::v821::{A27L2CacheControl, AndesStatusRegister},
+    soc::andes::AndesCctl,
 };
 
+use crate::board::allwinner_v821::{A27L2Cache, UsbDmaBypass};
+
 /// EID of the V821 BSP's Andes cache-maintenance extension.
-const EXTENSION: usize = 0x0900_031e;
+const ANDES_EXTENSION: usize = 0x0900_031e;
 /// EID of the V821 BSP's AWBASE extension.
 const AWBASE_EXTENSION: usize = 0x5445_5335;
+
+const FID_GET_MCACHE_CTL: usize = 0;
+const FID_GET_MMISC_CTL: usize = 1;
+const FID_FLUSH_ALL: usize = 23;
+const FID_WRITE_BACK_RANGE: usize = 27;
+const FID_INVALIDATE_RANGE: usize = 28;
+const FID_USB_DMA_BYPASS: usize = 11;
 
 /// Vendor-specific extensions implemented by the V821 platform.
 #[derive(VendorSBI)]
 #[rustsbi(crate = rustsbi)]
 pub(crate) struct Extensions {
-    #[rustsbi(extension(eid = EXTENSION))]
+    #[rustsbi(extension(eid = ANDES_EXTENSION))]
     andes: Andes,
     #[rustsbi(extension(eid = AWBASE_EXTENSION))]
     awbase: Option<Awbase>,
 }
 
-pub(crate) struct Devices {
-    cache: A27L2Cache,
-    usb_dma_bypass: Option<UsbDmaBypass>,
-}
-
-impl Devices {
-    /// Binds the A27L2 cache and the optional USB DMA bypass registers.
-    pub(crate) fn init(
-        control: A27L2CacheControl,
-        platform: &PlatformView<'_>,
-        memory: &mut MemoryRegistry,
-    ) -> Result<Self> {
-        let cache = a27l2::describe(platform)?.ok_or(Error::InvalidArgs)?;
-        let usb_dma_bypass = usb_dma_bypass::describe(platform)?;
-        let cache = A27L2Cache::init(cache, control, memory)?;
-        let usb_dma_bypass = usb_dma_bypass
-            .map(|description| UsbDmaBypass::init(description, memory))
-            .transpose()?;
-        Ok(Self {
-            cache,
-            usb_dma_bypass,
-        })
-    }
-
-    pub(crate) fn into_extensions(self, memory: &'static SupervisorMemory) -> Extensions {
-        Extensions {
-            andes: Andes {
-                cache: self.cache,
-                memory,
-            },
-            awbase: self.usb_dma_bypass.map(|device| Awbase { device }),
+impl Extensions {
+    /// Assembles the V821 vendor extensions from initialized board devices.
+    pub(crate) fn new(
+        cctl: AndesCctl,
+        cache: A27L2Cache,
+        usb_dma_bypass: Option<UsbDmaBypass>,
+    ) -> Self {
+        Self {
+            andes: Andes { cctl, cache },
+            awbase: usb_dma_bypass.map(|device| Awbase { device }),
         }
     }
 }
 
 struct Andes {
+    cctl: AndesCctl,
     cache: A27L2Cache,
-    memory: &'static SupervisorMemory,
 }
 
 impl SbiExtension for Andes {
@@ -83,17 +67,15 @@ impl SbiExtension for Andes {
 
     fn handle(&self, fid: usize, args: [usize; 6]) -> SbiRet {
         match fid {
-            0 => SbiRet::success(
-                self.cache
-                    .read_status(AndesStatusRegister::MachineCacheControl),
-            ),
-            1 => SbiRet::success(
-                self.cache
-                    .read_status(AndesStatusRegister::MachineMiscControl),
-            ),
-            23 => sbi_result(self.cache.flush_all()),
-            27 => sbi_result(self.cache.write_back_range(args[0], args[1], self.memory)),
-            28 => sbi_result(self.cache.invalidate_range(args[0], args[1], self.memory)),
+            FID_GET_MCACHE_CTL => SbiRet::success(self.cctl.read_mcache_ctl()),
+            FID_GET_MMISC_CTL => SbiRet::success(self.cctl.read_mmisc_ctl()),
+            FID_FLUSH_ALL => map_vendor_result(self.cache.flush_all()),
+            FID_WRITE_BACK_RANGE => {
+                map_vendor_result(self.cache.write_back_range(PhysAddr::new(args[0]), args[1]))
+            }
+            FID_INVALIDATE_RANGE => {
+                map_vendor_result(self.cache.invalidate_range(PhysAddr::new(args[0]), args[1]))
+            }
             _ => SbiRet::not_supported(),
         }
     }
@@ -111,16 +93,16 @@ impl SbiExtension for Awbase {
 
     fn handle(&self, fid: usize, _: [usize; 6]) -> SbiRet {
         match fid {
-            11 => sbi_result(self.device.enable()),
+            FID_USB_DMA_BYPASS => map_vendor_result(self.device.enable()),
             _ => SbiRet::not_supported(),
         }
     }
 }
 
-fn sbi_result(result: Result<()>) -> SbiRet {
+fn map_vendor_result(result: Result<()>) -> SbiRet {
     match result {
         Ok(()) => SbiRet::success(0),
-        Err(Error::InvalidArgs | Error::Overflow) => SbiRet::invalid_param(),
+        Err(Error::InvalidParam | Error::InvalidAddress) => SbiRet::invalid_param(),
         Err(_) => SbiRet::failed(),
     }
 }

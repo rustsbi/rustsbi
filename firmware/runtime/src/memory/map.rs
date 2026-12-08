@@ -27,13 +27,13 @@ impl PhysicalMemoryMap {
         for reserved in reserved_ranges.iter().copied() {
             for ram in ram_ranges.iter().copied() {
                 if ram.overlaps(reserved) && !ram.contains(reserved) {
-                    return Err(Error::InvalidArgs);
+                    return Err(Error::InvalidParam);
                 }
             }
         }
 
         if !ram_ranges.iter().any(|ram| ram.contains(firmware_range)) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self {
             firmware_range,
@@ -60,7 +60,7 @@ impl PhysicalMemoryMap {
     pub(crate) fn extend_firmware_to(&mut self, end: PhysAddr) -> Result<()> {
         let firmware = PhysAddrRange::new(self.firmware_range.start(), end)?;
         if !self.ram_ranges.iter().any(|ram| ram.contains(firmware)) {
-            return Err(Error::NotEnoughResources);
+            return Err(Error::Failed);
         }
         let extension = PhysAddrRange::new(self.firmware_range.end(), firmware.end())?;
         if self
@@ -68,7 +68,7 @@ impl PhysicalMemoryMap {
             .iter()
             .any(|reserved| reserved.overlaps(extension) && !reserved.contains(firmware))
         {
-            return Err(Error::AccessDenied);
+            return Err(Error::Denied);
         }
         self.firmware_range = firmware;
         Ok(())
@@ -109,7 +109,7 @@ impl PhysicalMemoryMap {
             .flat_map(|ram| ram.excluding(&excluded))
             .collect();
         if accessible.is_empty() {
-            Err(Error::NotEnoughResources)
+            Err(Error::Failed)
         } else {
             let rom = rom
                 .into_iter()
@@ -133,7 +133,7 @@ fn normalize_ram_ranges(
             continue;
         };
         match previous.end().cmp(&range.start()) {
-            Ordering::Greater => return Err(Error::InvalidArgs),
+            Ordering::Greater => return Err(Error::InvalidParam),
             Ordering::Equal => *previous = PhysAddrRange::new(previous.start(), range.end())?,
             Ordering::Less => normalized.push(range),
         }

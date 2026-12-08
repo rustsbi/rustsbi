@@ -33,7 +33,7 @@ impl PlicSw {
     pub(crate) fn init(registers: RegRange) -> Result<Self> {
         let raw_id_limit = HartId::raw_id_limit()?;
         if raw_id_limit > MATRIX_WIDTH || !registers.has_aligned_bounds(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let registers = MmioRegion::acquire(
             registers.subrange(0, CONTEXT_OFFSET + CONTEXT_STRIDE * raw_id_limit)?,
@@ -83,12 +83,11 @@ impl PlicSw {
 
 impl Acknowledge<Software> for PlicSw {
     fn acknowledge(&self, _: &()) -> Result<bool> {
-        let hart = HartId::current()?.raw();
+        let hart = HartId::current().raw();
         let offset = Self::claim_offset(hart);
-        let source = self.read_word(offset).map_err(|_| Error::IoError)?;
+        let source = self.read_word(offset).map_err(|_| Error::Io)?;
         if source != 0 {
-            self.write_word(offset, source)
-                .map_err(|_| Error::IoError)?;
+            self.write_word(offset, source).map_err(|_| Error::Io)?;
         }
         io_barrier();
         Ok(true)
@@ -97,7 +96,7 @@ impl Acknowledge<Software> for PlicSw {
 
 impl IpiDevice<Software> for PlicSw {
     fn send_ipi(&self, hart: HartId) -> Result<()> {
-        let source = HartId::current()?.raw();
+        let source = HartId::current().raw();
         let target = hart.raw();
         // The current hart owns the source row; the bit selects its target.
         let bit = MATRIX_WIDTH * source + target;
@@ -106,7 +105,7 @@ impl IpiDevice<Software> for PlicSw {
             Self::pending_offset(bit / u32::BITS as usize),
             1u32 << (bit % u32::BITS as usize),
         )
-        .map_err(|_| Error::IoError)?;
+        .map_err(|_| Error::Io)?;
         io_barrier();
         Ok(())
     }

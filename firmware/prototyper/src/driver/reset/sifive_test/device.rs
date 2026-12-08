@@ -65,7 +65,7 @@ impl SifiveTestDevice {
         let Desc { registers } = description;
         let registers = registers.subrange(0, SPAN)?;
         if !registers.start().is_aligned_to(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self {
             registers: MmioRegion::acquire(registers)?,
@@ -79,7 +79,7 @@ impl SifiveTestDevice {
             .write(Register::Finish.offset(), command.0)
             .is_err()
         {
-            return Err(Error::IoError);
+            return Err(Error::Io);
         }
         halt_after_reset()
     }
@@ -88,7 +88,7 @@ impl SifiveTestDevice {
 impl ResetDevice for SifiveTestDevice {
     fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         let Some(command) = FinishCommand::for_request(request) else {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         };
         self.finish(command)
     }

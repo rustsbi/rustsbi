@@ -15,7 +15,7 @@ cfg_select! {
         pub(super) fn validate(value: usize) -> Result<()> {
             PointerMasking::from_pmlen(value)
                 .map(|_| ())
-                .ok_or(Error::InvalidArgs)
+                .ok_or(Error::InvalidParam)
         }
 
         pub(super) fn read(_irq: &DisabledLocalIrqGuard) -> Result<usize> {
@@ -27,7 +27,7 @@ cfg_select! {
         }
 
         pub(super) fn write(value: usize, _irq: &DisabledLocalIrqGuard) -> Result<()> {
-            let mode = PointerMasking::from_pmlen(value).ok_or(Error::InvalidArgs)?;
+            let mode = PointerMasking::from_pmlen(value).ok_or(Error::InvalidParam)?;
             // SAFETY: Local IRQs are excluded and `.ex_table` handles optional CSRs.
             let mut config = unsafe { Menvcfg::try_read() }
                 .map_err(|_| Error::NotSupported)?

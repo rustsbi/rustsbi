@@ -25,7 +25,7 @@ const fn check_asid(asid: usize, xlen: Xlen) -> Result<()> {
     if asid < limit {
         Ok(())
     } else {
-        Err(Error::InvalidArgs)
+        Err(Error::InvalidParam)
     }
 }
 
@@ -122,17 +122,17 @@ impl FenceOp {
                 asid: Some(asid), ..
             } => match xlen {
                 Some(xlen) => check_asid(asid, xlen),
-                None => Err(Error::InvalidArgs),
+                None => Err(Error::InvalidParam),
             },
             Self::GuestPhysical {
                 vmid: Some(vmid), ..
             } => match xlen {
-                Some(xlen) => check_vmid(vmid, xlen, Error::InvalidArgs),
-                None => Err(Error::InvalidArgs),
+                Some(xlen) => check_vmid(vmid, xlen, Error::InvalidParam),
+                None => Err(Error::InvalidParam),
             },
             Self::GuestVirtual { asid, vmid, .. } => {
                 let Some(xlen) = xlen else {
-                    return Err(Error::InvalidArgs);
+                    return Err(Error::InvalidParam);
                 };
                 if let Some(asid) = asid
                     && let Err(error) = check_asid(asid, xlen)

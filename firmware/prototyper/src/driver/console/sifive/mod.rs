@@ -22,7 +22,7 @@ pub(super) use device::Device;
 pub(super) fn describe(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Desc> {
     let registers = fdt.reg(node)?.subrange(0, SPAN)?;
     if !registers.has_aligned_bounds(align_of::<u32>()) {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     Ok(Desc { registers })
 }

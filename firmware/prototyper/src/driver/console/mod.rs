@@ -83,7 +83,7 @@ pub(crate) fn select(fdt: &DeviceTreeView<'_>) -> Result<Option<Desc>> {
 
 /// Parses a UART node in its declared `compatible` order.
 ///
-/// Returns [`Error::InvalidArgs`] if a supported binding matches but no
+/// Returns [`Error::InvalidParam`] if a supported binding matches but no
 /// parser accepts the node.
 fn describe(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Option<Desc>> {
     let Some(compatibles) = node.compatible() else {
@@ -110,7 +110,7 @@ fn describe(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Option<De
         matched = true;
     }
     if matched {
-        Err(Error::InvalidArgs)
+        Err(Error::InvalidParam)
     } else {
         Ok(None)
     }

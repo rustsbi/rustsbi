@@ -43,17 +43,17 @@ pub(super) fn describe(
     }
 
     // Child `reg` is an I2C slave address on its parent controller, not MMIO.
-    let mut address_entries = node.reg().ok_or(Error::InvalidArgs)?;
-    let address_entry = address_entries.next().ok_or(Error::InvalidArgs)?;
+    let mut address_entries = node.reg().ok_or(Error::InvalidParam)?;
+    let address_entry = address_entries.next().ok_or(Error::InvalidParam)?;
     if address_entries.next().is_some() {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     let address =
-        I2cAddress::new(address_entry.starting_address as usize).ok_or(Error::InvalidArgs)?;
+        I2cAddress::new(address_entry.starting_address as usize).ok_or(Error::InvalidParam)?;
 
-    let parent = parent.ok_or(Error::InvalidArgs)?;
+    let parent = parent.ok_or(Error::InvalidParam)?;
     if !is_compatible(parent, &[I2C_COMPATIBLE]) {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     let controller = controller::Desc {
         registers: fdt.reg(parent)?,

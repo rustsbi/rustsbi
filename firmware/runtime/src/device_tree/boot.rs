@@ -50,16 +50,16 @@ impl BootDeviceTree {
 
     unsafe fn from_raw(address: PhysAddr, destination: PhysAddrRange) -> Result<Self> {
         if destination.start().as_usize() == 0 || destination.size() < format::HEADER_SIZE {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
-        u32::try_from(destination.size()).map_err(|_| Error::Overflow)?;
+        u32::try_from(destination.size()).map_err(|_| Error::InvalidAddress)?;
         // SAFETY: Caller guarantees pre-trap entry pointer validity and immutability.
         let source = unsafe { read_raw_fdt(address)? };
         let source_range = PhysAddrRange::from_start_len(address, source.len())?;
         let parser_copy = fdt_patch::parser_copy_if_needed(source).map_err(map_fdt_error)?;
         let fdt =
-            Fdt::new(parser_copy.as_deref().unwrap_or(source)).map_err(|_| Error::InvalidArgs)?;
-        fdt.find_node("/").ok_or(Error::InvalidArgs)?;
+            Fdt::new(parser_copy.as_deref().unwrap_or(source)).map_err(|_| Error::InvalidParam)?;
+        fdt.find_node("/").ok_or(Error::InvalidParam)?;
         Ok(Self {
             source_range,
             parser_copy,
@@ -110,10 +110,10 @@ impl BootDeviceTree {
             || self.destination.contains_address(next_stage_entry)
             || dynamic_info_range.is_some_and(|range| self.destination.overlaps(range))
         {
-            return Err(Error::AccessDenied);
+            return Err(Error::Denied);
         }
         if !ram.iter().any(|range| range.contains(self.destination)) {
-            return Err(Error::NotEnoughResources);
+            return Err(Error::Failed);
         }
         Ok(())
     }
@@ -128,7 +128,7 @@ impl BootDeviceTree {
             record_memory_node(&mut ram, node)?;
         }
         if ram.is_empty() {
-            return Err(Error::NotEnoughResources);
+            return Err(Error::Failed);
         }
 
         let mut reserved = Vec::new();
@@ -214,7 +214,7 @@ impl BootDeviceTree {
             fdt_patch::prepare_next_stage(owned_source, reservation, hidden_node_paths)
                 .map_err(map_fdt_error)?;
         if rewritten.len() > capacity {
-            return Err(Error::NotEnoughResources);
+            return Err(Error::Failed);
         }
         fdt_patch::set_total_size(&mut rewritten, capacity).map_err(map_fdt_error)?;
         // SAFETY: Construction guarantees exclusive writable RAM covering `destination`.
@@ -226,9 +226,9 @@ impl BootDeviceTree {
 unsafe fn read_raw_fdt<'a>(address: PhysAddr) -> Result<&'a [u8]> {
     let source = address.as_usize() as *const u8;
     if source.is_null() {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
-    let fdt = unsafe { Fdt::from_ptr(source) }.map_err(|_| Error::InvalidArgs)?;
+    let fdt = unsafe { Fdt::from_ptr(source) }.map_err(|_| Error::InvalidParam)?;
     Ok(unsafe { core::slice::from_raw_parts(source, fdt.total_size()) })
 }
 
@@ -236,7 +236,7 @@ unsafe fn default_in_place_destination(address: PhysAddr) -> Result<PhysAddrRang
     let size = unsafe { read_raw_fdt(address)? }.len();
     let capacity = size
         .checked_add(RUSTSBI_FDT_PADDING)
-        .ok_or(Error::Overflow)?;
+        .ok_or(Error::InvalidAddress)?;
     PhysAddrRange::from_start_len(address, capacity)
 }
 
@@ -244,7 +244,7 @@ unsafe fn validate_linked_fdt(address: PhysAddr) -> Result<()> {
     let firmware = LinkedImage::current()?.range();
     let header = PhysAddrRange::from_start_len(address, format::HEADER_SIZE)?;
     if !firmware.contains(header) {
-        return Err(Error::AccessDenied);
+        return Err(Error::Denied);
     }
     let header_bytes = unsafe {
         core::slice::from_raw_parts(address.as_usize() as *const u8, format::HEADER_SIZE)
@@ -256,7 +256,7 @@ unsafe fn validate_linked_fdt(address: PhysAddr) -> Result<()> {
     if firmware.contains(complete_fdt) {
         Ok(())
     } else {
-        Err(Error::AccessDenied)
+        Err(Error::Denied)
     }
 }
 
@@ -275,7 +275,7 @@ unsafe fn write_destination(destination: PhysAddrRange, bytes: &[u8]) {
 }
 
 fn record_memory_node(ranges: &mut Vec<PhysAddrRange>, node: FdtNode<'_, '_>) -> Result<()> {
-    for reg in node.raw_reg().ok_or(Error::InvalidArgs)? {
+    for reg in node.raw_reg().ok_or(Error::InvalidParam)? {
         record_nonempty_range(
             ranges,
             decode_be_u64(reg.address)?,
@@ -287,7 +287,7 @@ fn record_memory_node(ranges: &mut Vec<PhysAddrRange>, node: FdtNode<'_, '_>) ->
 
 fn record_nonempty_range(ranges: &mut Vec<PhysAddrRange>, start: u64, size: u64) -> Result<()> {
     if size != 0 {
-        let end = start.checked_add(size).ok_or(Error::Overflow)?;
+        let end = start.checked_add(size).ok_or(Error::InvalidAddress)?;
         ranges.push(PhysAddrRange::new(
             PhysAddr::try_from(start)?,
             PhysAddr::try_from(end)?,

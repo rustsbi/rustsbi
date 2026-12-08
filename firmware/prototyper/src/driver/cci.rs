@@ -52,7 +52,7 @@ struct SnoopControlRegister(MmioRegion);
 impl SnoopControlRegister {
     fn acquire(registers: RegRange, interface: usize) -> Result<Self> {
         if interface >= MAX_SLAVE_INTERFACES {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let control = registers.subrange((interface + 1) * INTERFACE_STRIDE, size_of::<u32>())?;
         Ok(Self(MmioRegion::acquire(control)?))

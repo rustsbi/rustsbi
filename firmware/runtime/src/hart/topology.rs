@@ -1,15 +1,22 @@
-//! Immutable mapping from hardware hart IDs to compact storage indices.
+//! Hardware hart table, stack/tp location assembly, and dynamic per-hart storage.
 
-use crate::{Error, Result};
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use csr::{Read, standard::isa::privileged::machine::Mhartid};
 
-use spin::Once;
+use super::{HartId, hart_local, local};
+use crate::{Error, Result};
 
-use super::{HartId, local};
-
-/// Bytes reserved at the top of every per-hart stack to store its `.hart_local` base.
+/// Reserved header bytes at the top of each hart's stack storing its `.hart_local` base.
+///
+/// `stack_top` points to this 16-byte-aligned header so both `sp` and `mscratch`
+/// stay 16-byte aligned while `0(stack_top)` holds the hart's `tp` value.
 pub(crate) const STACK_HEADER_BYTES: usize = 16;
+
+hart_local! {
+    /// Immutable per-hart [`HartId`] initialized during topology publication for O(1) reads.
+    static CURRENT_HART: HartId = HartId { raw: 0, index: 0 };
+}
 
 #[repr(C)]
 pub(crate) struct HartEntry {
@@ -19,10 +26,6 @@ pub(crate) struct HartEntry {
 }
 
 /// Entry-assembly view of the published hart table.
-///
-/// The pointer and count occupy the first two native words.
-/// Safe code cannot modify them.
-/// Records are owned by Runtime for the firmware's lifetime.
 #[repr(C)]
 pub(crate) struct HartTable {
     entries: AtomicPtr<HartEntry>,
@@ -39,55 +42,169 @@ const _: () = {
     assert!(size_of::<HartEntry>() == 3 * size_of::<usize>());
 };
 
-/// The hart table consumed by the stack-independent entry path.
+/// The hart table consumed by [`locate_stack`] and [`HartId`] lookups.
 pub(crate) static HART_TABLE: HartTable = HartTable {
     entries: AtomicPtr::new(core::ptr::null_mut()),
     count: AtomicUsize::new(0),
 };
 
-static ENTRIES: Once<Box<[HartEntry]>> = Once::new();
+pub(crate) fn is_published() -> bool {
+    !HART_TABLE.entries.load(Ordering::Acquire).is_null()
+}
 
-pub(crate) fn publish(mut entries: Box<[HartEntry]>) {
-    assert!(!ENTRIES.is_completed(), "hart topology already initialized");
-    // SAFETY: Called once on the boot hart while secondary harts have not entered Rust.
-    let (local_base, local_stride) = unsafe { local::init(entries.len()) };
+fn entries() -> Option<&'static [HartEntry]> {
+    let ptr = HART_TABLE.entries.load(Ordering::Acquire);
+    if ptr.is_null() {
+        return None;
+    }
+    let len = HART_TABLE.count.load(Ordering::Relaxed);
+    // SAFETY: `publish` leaks an immutable `Box<[HartEntry]>` of length `len`
+    // and writes `count` before publishing `entries` with Release ordering.
+    Some(unsafe { core::slice::from_raw_parts(ptr, len) })
+}
+
+/// Publishes the validated hart table, initializes per-hart `.hart_local`
+/// storage, and writes each hart's `.hart_local` base into its stack header.
+///
+/// # Safety
+///
+/// Every entry's `stack_top` must point to an exclusive, writable, 16-byte-aligned
+/// [`STACK_HEADER_BYTES`] header at the top of that hart's stack above any live frames.
+pub(crate) unsafe fn publish(mut entries: Box<[HartEntry]>) {
+    assert!(!is_published(), "hart topology already initialized");
+    assert!(!entries.is_empty(), "hart topology must not be empty");
+    assert!(
+        entries
+            .windows(2)
+            .all(|pair| pair[0].raw_id < pair[1].raw_id),
+        "hart topology must be strictly sorted"
+    );
+    let len = entries.len();
+    let (base, stride) = local::init(len);
     for (index, entry) in entries.iter_mut().enumerate() {
-        entry.hart_local = local_base + index * local_stride;
-        // SAFETY: `entry.stack_top` points to the 16-byte reserved header at the
-        // top of this hart's stack, exclusively owned by Runtime during publish.
+        let hart_local = base + index * stride;
+        entry.hart_local = hart_local;
+        // SAFETY: `publish` owns every newly initialized replica before publication.
         unsafe {
-            (entry.stack_top as *mut usize).write(entry.hart_local);
+            CURRENT_HART.init_replica(
+                hart_local,
+                HartId {
+                    raw: entry.raw_id,
+                    index,
+                },
+            );
+            // SAFETY: Caller guarantees `stack_top` holds an exclusive writable header slot.
+            (entry.stack_top as *mut usize).write(hart_local);
         }
     }
-    let entries = ENTRIES.call_once(|| entries);
-    HART_TABLE.count.store(entries.len(), Ordering::Relaxed);
-    HART_TABLE
-        .entries
-        .store(entries.as_ptr().cast_mut(), Ordering::Release);
+    let ptr = Box::leak(entries).as_mut_ptr();
+    HART_TABLE.count.store(len, Ordering::Relaxed);
+    HART_TABLE.entries.store(ptr, Ordering::Release);
 }
 
-pub(crate) fn from_raw(raw: usize) -> Result<HartId> {
-    let entries = ENTRIES.get().ok_or(Error::NotReady)?;
-    let index = entries
-        .binary_search_by_key(&raw, |entry| entry.raw_id)
-        .map_err(|_| Error::InvalidArgs)?;
-    Ok(HartId { raw, index })
+/// Selects the current hart's initialized `sp` and `tp` without using a stack.
+///
+/// # Safety
+///
+/// Entry/exit helper only. The caller must be ready to discard its old call chain.
+#[unsafe(naked)]
+pub unsafe extern "C" fn locate_stack() {
+    core::arch::naked_asm!(
+        "csrr t1, mhartid",
+        "la t0, {table}",
+        ".if {xlen} == 64",
+        "ld t2, 0(t0)",
+        ".else",
+        "lw t2, 0(t0)",
+        ".endif",
+        "fence r, rw",
+        "beqz t2, {fail}",
+        ".if {xlen} == 64",
+        "ld t0, 8(t0)",
+        ".else",
+        "lw t0, 4(t0)",
+        ".endif",
+        "1:",
+        "beqz t0, {fail}",
+        ".if {xlen} == 64",
+        "ld t3, 0(t2)",
+        ".else",
+        "lw t3, 0(t2)",
+        ".endif",
+        "beq t1, t3, 2f",
+        "addi t2, t2, {entry_size}",
+        "addi t0, t0, -1",
+        "j 1b",
+        "2:",
+        ".if {xlen} == 64",
+        "ld sp, 8(t2)",
+        "ld tp, 16(t2)",
+        ".else",
+        "lw sp, 4(t2)",
+        "lw tp, 8(t2)",
+        ".endif",
+        "ret",
+        xlen = const usize::BITS,
+        entry_size = const size_of::<HartEntry>(),
+        table = sym HART_TABLE,
+        fail = sym crate::instruction::halt_hart,
+    );
 }
 
-pub(crate) fn count() -> usize {
-    ENTRIES.get().map_or(0, |entries| entries.len())
-}
+impl HartId {
+    /// Returns the current hart's identifier in O(1) via `.hart_local`.
+    ///
+    /// Valid everywhere after Runtime finishes bootstrap and sets `tp`.
+    #[inline]
+    pub fn current() -> Self {
+        *CURRENT_HART.current()
+    }
 
-pub(crate) fn all() -> impl DoubleEndedIterator<Item = HartId> + ExactSizeIterator {
-    ENTRIES
-        .get()
-        .map_or(&[][..], |entries| entries.as_ref())
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| HartId {
-            raw: entry.raw_id,
-            index,
-        })
+    /// Returns the current hart's identifier if the boot topology has been published.
+    ///
+    /// Intended for panic handlers or pre-bootstrap diagnostics.
+    #[inline]
+    pub fn try_current() -> Option<Self> {
+        if local::is_ready() {
+            Some(*CURRENT_HART.current())
+        } else {
+            Self::from_raw(Mhartid::read().bits()).ok()
+        }
+    }
+
+    /// Validates a raw hardware hart identifier from external input (such as SBI).
+    #[inline]
+    pub fn from_raw(raw: usize) -> Result<Self> {
+        let entries = entries().ok_or(Error::InvalidState)?;
+        let index = entries
+            .binary_search_by_key(&raw, |entry| entry.raw_id)
+            .map_err(|_| Error::InvalidParam)?;
+        Ok(Self { raw, index })
+    }
+
+    /// Returns the number of enabled harts, or zero before boot publication.
+    pub fn count() -> usize {
+        entries().map_or(0, <[HartEntry]>::len)
+    }
+
+    /// Returns the exclusive upper bound (`max_raw + 1`) of enabled hardware hart IDs.
+    pub fn raw_id_limit() -> Result<usize> {
+        let entries = entries().ok_or(Error::InvalidState)?;
+        let last = entries.last().ok_or(Error::InvalidState)?;
+        last.raw_id.checked_add(1).ok_or(Error::InvalidParam)
+    }
+
+    /// Iterates over enabled harts in ascending hardware-ID order.
+    pub fn all() -> impl DoubleEndedIterator<Item = Self> + ExactSizeIterator {
+        entries()
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| Self {
+                raw: entry.raw_id,
+                index,
+            })
+    }
 }
 
 /// A value for each hart in Runtime's published topology.
@@ -97,26 +214,26 @@ pub struct PerHart<T> {
 
 impl<T> PerHart<T> {
     /// Builds one value per enabled hart in [`HartId::all`] order.
-    pub fn new(init: impl FnMut(HartId) -> T) -> Result<Self> {
-        if HartId::count() == 0 {
-            return Err(Error::NotReady);
-        }
+    ///
+    /// Panics if called before Runtime publishes the boot topology.
+    pub fn new(init: impl FnMut(HartId) -> T) -> Self {
+        assert!(
+            is_published(),
+            "PerHart::new called before topology publication"
+        );
         let slots: Box<[T]> = HartId::all().map(init).collect();
-        Ok(Self { slots })
+        Self { slots }
     }
 
     /// Borrows the value for a hart validated by Runtime's topology.
+    #[inline]
     pub fn get(&self, hart: HartId) -> &T {
         &self.slots[hart.index()]
     }
 
     /// Mutably borrows the value for a hart validated by Runtime's topology.
+    #[inline]
     pub fn get_mut(&mut self, hart: HartId) -> &mut T {
         &mut self.slots[hart.index()]
-    }
-
-    /// Iterates over values in ascending hardware-ID order.
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
-        self.slots.iter()
     }
 }

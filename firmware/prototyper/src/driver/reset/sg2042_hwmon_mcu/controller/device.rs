@@ -84,12 +84,12 @@ impl DwI2cController {
         let timebase = Timebase::new(
             description
                 .timebase_frequency_hz
-                .ok_or(Error::InvalidArgs)?,
+                .ok_or(Error::InvalidParam)?,
         )
-        .ok_or(Error::InvalidArgs)?;
+        .ok_or(Error::InvalidParam)?;
         let registers = description.registers.subrange(0, REGISTER_SPAN)?;
         if !registers.start().is_aligned_to(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self {
             registers: MmioRegion::acquire(registers)?,
@@ -109,26 +109,26 @@ impl DwI2cController {
 
     fn disable(&self) -> Result<()> {
         self.write(Register::Enable, 0)?;
-        let start = timer::now()?.ok_or(Error::IoError)?;
+        let start = timer::now()?.ok_or(Error::Io)?;
         loop {
             if (self.read(Register::EnableStatus)? & ENABLE_STATUS_EN) == 0 {
                 return Ok(());
             }
             if self.timebase.elapsed(start, TRANSFER_TIMEOUT)? {
-                return Err(Error::IoError);
+                return Err(Error::Io);
             }
             core::hint::spin_loop();
         }
     }
 
     fn drain_rx_fifo(&self) -> Result<()> {
-        let start = timer::now()?.ok_or(Error::IoError)?;
+        let start = timer::now()?.ok_or(Error::Io)?;
         while Status::from_bits_retain(self.read(Register::Status)?)
             .contains(Status::RX_FIFO_NOT_EMPTY)
         {
             let _ = self.read(Register::DataCmd)?;
             if self.timebase.elapsed(start, TRANSFER_TIMEOUT)? {
-                return Err(Error::IoError);
+                return Err(Error::Io);
             }
             core::hint::spin_loop();
         }
@@ -148,19 +148,19 @@ impl DwI2cController {
     where
         F: FnMut(Status, RawIntrStat) -> bool,
     {
-        let start = timer::now()?.ok_or(Error::IoError)?;
+        let start = timer::now()?.ok_or(Error::Io)?;
         loop {
             let status = Status::from_bits_retain(self.read(Register::Status)?);
             let intr = RawIntrStat::from_bits_retain(self.read(Register::RawIntrStat)?);
             if intr.contains(RawIntrStat::TX_ABRT) {
                 let _ = self.read(Register::ClrTxAbrt)?;
-                return Err(Error::IoError);
+                return Err(Error::Io);
             }
             if done_fn(status, intr) {
                 return Ok(());
             }
             if self.timebase.elapsed(start, TRANSFER_TIMEOUT)? {
-                return Err(Error::IoError);
+                return Err(Error::Io);
             }
             core::hint::spin_loop();
         }

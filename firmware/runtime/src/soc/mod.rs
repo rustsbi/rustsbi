@@ -1,24 +1,22 @@
-//! SoC-specific mechanisms and fixed resource descriptions.
-
-use fdt::node::FdtNode;
-
-use crate::Result;
+//! Per-chip SoC capabilities recognized from the validated boot FDT.
 
 pub mod allwinner;
+pub mod andes;
 pub mod sophgo;
 pub mod spacemit;
 
-/// A SoC capability recognized from the Platform Description root node.
-///
-/// Implementations retain only the authority and fixed facts associated with
-/// the matched SoC. Device discovery and firmware policy remain outside
-/// Runtime.
-pub trait Soc: Sized {
-    /// Recognizes this SoC and constructs its capability.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the implementation cannot validate the root-node
-    /// description.
-    fn from_root(root: FdtNode<'_, '_>) -> Result<Option<Self>>;
+use crate::{Result, boot::DeviceTreeView};
+
+/// A chip-specific hardware capability recognized from the boot FDT.
+pub trait Soc: Sized + Copy {
+    /// Recognizes this SoC from the validated boot device tree.
+    fn detect(fdt: &DeviceTreeView<'_>) -> Result<Option<Self>>;
+}
+
+pub(crate) fn matches_root(fdt: &DeviceTreeView<'_>, compatibles: &[&str]) -> bool {
+    let root = fdt.root();
+    DeviceTreeView::node_is_enabled(root)
+        && root
+            .compatible()
+            .is_some_and(|names| names.all().any(|name| compatibles.contains(&name)))
 }

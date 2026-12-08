@@ -35,7 +35,7 @@ pub(crate) struct EventMap {
 
 impl EventMap {
     /// Parses event mappings from an enabled `riscv,pmu` device-tree node.
-    pub(crate) fn from_node(pmu: FdtNode<'_, '_>) -> Option<Self> {
+    pub(super) fn from_node(pmu: FdtNode<'_, '_>) -> Option<Self> {
         let mut map = Self::default();
         if let Some(property) = pmu.property("riscv,event-to-mhpmevent") {
             for row in property_rows::<3>(property.value)? {
@@ -327,14 +327,14 @@ static HARDWARE_PMU: Once<HardwarePmu> = Once::new();
 impl HardwarePmu {
     pub(super) fn init(event_map: EventMap) -> Result<&'static Self> {
         let mut initialized = false;
-        let pmu = HARDWARE_PMU.try_call_once(|| -> Result<Self> {
+        let pmu = HARDWARE_PMU.call_once(|| {
             initialized = true;
-            Ok(Self {
+            Self {
                 event_map,
-                per_hart: PerHart::new(|_| SpinLock::new(HardwareCounters::new()))?,
-            })
-        })?;
-        initialized.then_some(pmu).ok_or(Error::AlreadyInitialized)
+                per_hart: PerHart::new(|_| SpinLock::new(HardwareCounters::new())),
+            }
+        });
+        initialized.then_some(pmu).ok_or(Error::AlreadyAvailable)
     }
 
     pub(super) fn get() -> Option<&'static Self> {

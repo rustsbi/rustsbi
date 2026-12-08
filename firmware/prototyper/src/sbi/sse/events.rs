@@ -26,7 +26,7 @@ pub(in crate::sbi) fn has_running() -> bool {
     SERVICE.get().is_some_and(|service| {
         let mut events = service.state.lock();
         events
-            .highest(HartId::current().expect("BUG: current hart not in topology"), |event| event.state == State::Running)
+            .highest(HartId::current(), |event| event.state == State::Running)
             .is_some()
     })
 }
@@ -66,7 +66,7 @@ impl Kind {
             | event_id::GLOBAL_HIGH_PRIORITY_RAS
             | event_id::LOCAL_LOW_PRIORITY_RAS
             | event_id::GLOBAL_LOW_PRIORITY_RAS => Err(Error::NotSupported),
-            _ => Err(Error::InvalidArgs),
+            _ => Err(Error::InvalidParam),
         }
     }
 
@@ -214,11 +214,10 @@ impl Events {
 
 impl EventService {
     pub(super) fn install(ipi: &'static Ipi) -> Result<&'static Self> {
-        let preferred = HartId::current().expect("BUG: current hart not in topology");
+        let preferred = HartId::current();
         let service = SERVICE.call_once(|| Self {
             state: SpinLock::new(Events {
-                harts: PerHart::new(|_| HartEvents::default())
-                    .expect("BUG: topology must be published before SbiSse::init"),
+                harts: PerHart::new(|_| HartEvents::default()),
                 global: Event::default(),
                 preferred,
                 global_hart: None,
@@ -251,7 +250,7 @@ impl EventService {
     ) -> Result<T> {
         let kind = Kind::from_id(id)?;
         let mut guard = self.state.lock();
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         Self::check_support(kind, hart)?;
         let irq = runtime::irq::disable_local();
         f(&mut guard, kind, hart, &irq)
@@ -269,7 +268,7 @@ impl EventService {
             let end = base
                 .checked_add(values.len())
                 .filter(|&end| end <= ATTR_COUNT && !values.is_empty())
-                .ok_or(Error::InvalidArgs)?;
+                .ok_or(Error::InvalidParam)?;
             let mut preferred = events.preferred_hart(kind, hart);
             let mut event = *events.event(kind, hart);
             for (index, &value) in (base..end).zip(values) {
@@ -277,7 +276,7 @@ impl EventService {
                     attr_id::PRIORITY | attr_id::CONFIG | attr_id::PREFERRED_HART => {
                         if index as u32 == attr_id::PREFERRED_HART && !matches!(kind, Kind::Global)
                         {
-                            return Err(Error::AccessDenied);
+                            return Err(Error::Denied);
                         }
                         if !matches!(event.state, State::Unused | State::Registered) {
                             return Err(Error::InvalidState);
@@ -285,12 +284,12 @@ impl EventService {
                         match index as u32 {
                             attr_id::PRIORITY => {
                                 event.priority =
-                                    u32::try_from(value).map_err(|_| Error::InvalidArgs)?
+                                    u32::try_from(value).map_err(|_| Error::InvalidParam)?
                             }
                             attr_id::CONFIG if value & !ONE_SHOT == 0 => {
                                 event.one_shot = value != 0
                             }
-                            attr_id::CONFIG => return Err(Error::InvalidArgs),
+                            attr_id::CONFIG => return Err(Error::InvalidParam),
                             _ => preferred = HartId::from_raw(value)?,
                         }
                     }
@@ -299,19 +298,19 @@ impl EventService {
                             return Err(Error::InvalidState);
                         }
                         if matches!(kind, Kind::Global) && events.global_hart != Some(hart) {
-                            return Err(Error::InvalidArgs);
+                            return Err(Error::InvalidParam);
                         }
                         match index as u32 {
                             attr_id::INTERRUPTED_SEPC => event.interrupted.sepc = value,
                             attr_id::INTERRUPTED_FLAGS if value & !0x3f == 0 => {
                                 event.interrupted.flags = value
                             }
-                            attr_id::INTERRUPTED_FLAGS => return Err(Error::InvalidArgs),
+                            attr_id::INTERRUPTED_FLAGS => return Err(Error::InvalidParam),
                             attr_id::INTERRUPTED_A6 => event.interrupted.a6 = value,
                             _ => event.interrupted.a7 = value,
                         }
                     }
-                    _ => return Err(Error::AccessDenied),
+                    _ => return Err(Error::Denied),
                 }
             }
             *events.event(kind, hart) = event;
@@ -325,7 +324,7 @@ impl EventService {
     pub(super) fn register(&self, id: u32, pc: usize, arg: usize) -> Result<()> {
         self.operation(id, |events, kind, hart, irq| {
             if pc & 1 != 0 {
-                return Err(Error::InvalidArgs);
+                return Err(Error::InvalidParam);
             }
             let event = events.event(kind, hart);
             if event.state != State::Unused {
@@ -404,7 +403,7 @@ impl EventService {
     /// Completes the highest-priority running event on the current hart, returning
     /// its interrupted supervisor context if one was running.
     pub(super) fn complete(&self) -> Option<Interrupted> {
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         let mut events = self.state.lock();
         let (_, _, kind) = events.highest(hart, |event| event.state == State::Running)?;
         let event = events.event(kind, hart);
@@ -430,7 +429,7 @@ impl EventService {
         let kind = Kind::from_id(id)?;
         let mut events = self.state.lock();
         let target = match kind {
-            Kind::Global => HartId::current().expect("BUG: current hart not in topology"),
+            Kind::Global => HartId::current(),
             _ => HartId::from_raw(raw_hart)?,
         };
         Self::check_support(kind, target)?;
@@ -471,7 +470,7 @@ impl EventService {
     }
 
     fn set_unmasked(&self, unmasked: bool) -> Result<()> {
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         let mut events = self.state.lock();
         if core::mem::replace(&mut events.harts.get_mut(hart).unmasked, unmasked) == unmasked {
             return Err(if unmasked {
@@ -492,7 +491,7 @@ impl EventCallbacks for EventService {
         _irq: &DisabledLocalIrqGuard,
         capture: &mut dyn FnMut() -> Interrupted,
     ) -> Option<(usize, usize)> {
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         let mut events = self.state.lock();
         let kind = events.runnable(hart)?;
         let event = events.event(kind, hart);
@@ -505,7 +504,7 @@ impl EventCallbacks for EventService {
     }
 
     fn pmu_overflow(&self, irq: &DisabledLocalIrqGuard) -> bool {
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         let mut events = self.state.lock();
         if !PerformanceMonitor::current().acknowledge_overflow(irq) {
             return false;
@@ -519,7 +518,7 @@ impl EventCallbacks for EventService {
     }
 
     fn queue_double_trap(&self, _irq: &DisabledLocalIrqGuard) -> bool {
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         let mut events = self.state.lock();
         let local = events.harts.get(hart);
         if !local.unmasked || local.double_trap.state != State::Enabled {

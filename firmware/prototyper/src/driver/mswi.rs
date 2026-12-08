@@ -37,10 +37,10 @@ impl Mswi {
             .hart_slots
             .slot_count()
             .checked_mul(MSIP_STRIDE)
-            .ok_or(Error::Overflow)?;
+            .ok_or(Error::InvalidAddress)?;
         let registers = description.registers.subrange(0, size)?;
         if !registers.has_aligned_bounds(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self {
             registers: MmioRegion::acquire(registers)?,
@@ -54,13 +54,13 @@ impl Mswi {
                 self.hart_slots.offset(hart, MSIP_STRIDE)?,
                 u32::from(pending).to_le(),
             )
-            .map_err(|_| Error::IoError)
+            .map_err(|_| Error::Io)
     }
 }
 
 impl Acknowledge<Software> for Mswi {
     fn acknowledge(&self, _: &()) -> Result<bool> {
-        self.set_pending(HartId::current()?, false)?;
+        self.set_pending(HartId::current(), false)?;
         Ok(true)
     }
 }

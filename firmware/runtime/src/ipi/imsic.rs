@@ -27,14 +27,14 @@ pub fn init(iid: Iid, num_iids: u16) -> Result<()> {
             || num_iids % IID_COUNT_GROUP != IID_COUNT_GROUP - 1
             || iid.number() > num_iids
         {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let irq = irq::disable_local();
         Imsic::detect(&irq)?;
         initialized = true;
         Ok(Imsic { iid, num_iids })
     })?;
-    initialized.then_some(()).ok_or(Error::AlreadyInitialized)
+    initialized.then_some(()).ok_or(Error::AlreadyAvailable)
 }
 
 pub(super) fn get() -> Option<&'static Imsic> {
@@ -82,7 +82,7 @@ impl Imsic {
         .chain(bitmaps)
         .chain([(ImsicRegister::Delivery, Eidelivery::ENABLED)]);
         // SAFETY: Startup owns the detected interrupt file with local IRQs masked.
-        unsafe { imsic::write_machine_registers(writes) }.ok_or(Error::InvalidArgs)
+        unsafe { imsic::write_machine_registers(writes) }.ok_or(Error::InvalidParam)
     }
 
     pub(super) fn claim(&self, _irq: &DisabledLocalIrqGuard) -> bool {

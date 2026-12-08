@@ -3,32 +3,32 @@
 //! Runtime calls the dispatcher through the original RustSBI trait.
 
 use alloc::boxed::Box;
-use runtime::rustsbi::{self, RustSBI};
 use runtime::{
-    Result, console as runtime_console, events, ipi as runtime_ipi, memory::SupervisorMemory,
+    Result,
+    rustsbi::{self, RustSBI},
 };
 
-pub mod console;
-pub mod cppc;
-pub mod dbtr;
-pub mod fwft;
-pub(crate) mod hsm;
-pub mod ipi;
-pub mod mpxy;
-pub mod pmu;
-pub mod reset;
-pub mod rfence;
+use crate::driver::reset::ResetDevice;
+
+pub(crate) mod console;
+mod cppc;
+mod dbtr;
+mod fwft;
+mod hsm;
+mod ipi;
+pub(crate) mod logger;
+mod mpxy;
+pub(crate) mod pmu;
+mod reset;
+mod rfence;
 mod shmem;
-pub(crate) mod sse;
-pub mod sta;
-pub mod suspend;
-pub mod timer;
+mod sse;
+mod sta;
+mod suspend;
+mod timer;
 pub(crate) mod vendor;
 
-pub mod features;
-pub mod logger;
-
-use console::SbiConsole;
+use console::{Console, SbiConsole};
 use cppc::SbiCppc;
 use dbtr::SbiDbtr;
 use fwft::SbiFwft;
@@ -47,80 +47,75 @@ use timer::SbiTimer;
 #[runtime::sbi_policy]
 #[derive(RustSBI)]
 #[rustsbi(dynamic, crate = rustsbi)]
-pub struct SbiDispatcher {
+struct SbiDispatcher {
     #[rustsbi(console)]
-    pub(crate) console: Option<SbiConsole>,
+    console: Option<SbiConsole>,
     #[rustsbi(cppc)]
-    pub(crate) cppc: Option<SbiCppc>,
+    cppc: SbiCppc,
     #[rustsbi(dbtr)]
-    pub(crate) dbtr: SbiDbtr,
+    dbtr: SbiDbtr,
     #[rustsbi(fwft)]
-    pub(crate) fwft: Option<SbiFwft>,
+    fwft: SbiFwft,
     #[rustsbi(ipi)]
-    pub(crate) ipi: Option<SbiIpi>,
-    #[rustsbi(timer)]
-    pub(crate) timer: SbiTimer,
+    ipi: Option<SbiIpi>,
     #[rustsbi(hsm)]
-    pub(crate) hsm: Option<SbiHsm>,
-    #[rustsbi(reset)]
-    pub(crate) reset: SbiReset,
-    #[rustsbi(fence)]
-    pub(crate) rfence: Option<SbiRfence>,
-    #[rustsbi(pmu)]
-    pub(crate) pmu: Option<SbiPmu>,
-    #[rustsbi(sta)]
-    pub(crate) sta: Option<SbiSta>,
-    #[rustsbi(sse)]
-    pub(crate) sse: Option<SbiSse>,
+    hsm: Option<SbiHsm>,
     #[rustsbi(susp)]
-    pub(crate) susp: Option<SbiSuspend>,
+    susp: Option<SbiSuspend>,
+    #[rustsbi(fence)]
+    rfence: Option<SbiRfence>,
+    #[rustsbi(timer)]
+    timer: SbiTimer,
+    #[rustsbi(reset)]
+    reset: Option<SbiReset>,
+    #[rustsbi(pmu)]
+    pmu: SbiPmu,
+    #[rustsbi(sta)]
+    sta: SbiSta,
+    #[rustsbi(sse)]
+    sse: Option<SbiSse>,
     #[rustsbi(mpxy)]
-    pub(crate) mpxy: Option<SbiMpxy>,
+    mpxy: SbiMpxy,
     #[rustsbi(vendor)]
-    pub(crate) vendor: Option<vendor::Vendor>,
+    vendor: Option<vendor::Vendor>,
 }
 
 /// Publishes the SBI services after their Runtime devices are initialized.
 pub(crate) fn init(
-    supervisor_memory: &'static SupervisorMemory,
-    vendor: Option<vendor::VendorDevices>,
-    pmu: Option<SbiPmu>,
-    hardware_wakeup: bool,
+    pmu_events: pmu::EventMap,
+    reset: Option<Box<dyn ResetDevice>>,
+    vendor: Option<vendor::Vendor>,
 ) -> Result<()> {
-    let runtime_ipi = runtime_ipi::get();
-    let ipi = runtime_ipi.map(SbiIpi::init).transpose()?;
-    events::install(None);
-    let sse = runtime_ipi.map(SbiSse::new).transpose()?;
-
-    let console = runtime_console::get().map(|_| SbiConsole::new(supervisor_memory));
-    let ipi_available = ipi.is_some();
-    let hsm = ipi_available.then(|| SbiHsm::new(hardware_wakeup, supervisor_memory));
-    let dispatcher: &'static SbiDispatcher = Box::leak(Box::new(SbiDispatcher {
+    let pmu = pmu::init(pmu_events)?;
+    let console = Console::get().map(SbiConsole::new);
+    let reset = reset.map(SbiReset::new);
+    let (ipi, hsm, susp, rfence, sse) = if let Some(ipi_service) = runtime::ipi::get() {
+        (
+            Some(SbiIpi::init(ipi_service)?),
+            Some(SbiHsm),
+            Some(SbiSuspend),
+            Some(SbiRfence::init(ipi_service)?),
+            Some(SbiSse::new(ipi_service)?),
+        )
+    } else {
+        (None, None, None, None, None)
+    };
+    SbiDispatcher {
         console,
-        cppc: Some(SbiCppc),
+        cppc: SbiCppc,
         dbtr: SbiDbtr::new(),
-        fwft: Some(SbiFwft),
+        fwft: SbiFwft,
         ipi,
-        timer: SbiTimer,
-        reset: SbiReset,
-        rfence: runtime_ipi.map(SbiRfence::init).transpose()?,
-        susp: hsm.as_ref().map(|_| SbiSuspend),
         hsm,
+        susp,
+        rfence,
+        timer: SbiTimer,
+        reset,
         pmu,
-        sta: Some(SbiSta),
+        sta: SbiSta,
         sse,
-        mpxy: Some(SbiMpxy::new()?),
-        vendor: vendor.map(|devices| devices.into_extensions(supervisor_memory)),
-    }));
-    dispatcher.publish()
-}
-
-/// Returns the HSM extension, if present.
-pub(crate) fn hsm() -> Option<&'static SbiHsm> {
-    SbiDispatcher::get().and_then(|sbi| sbi.hsm.as_ref())
-}
-
-/// Returns the PMU extension, if present.
-pub(crate) fn pmu() -> Option<&'static SbiPmu> {
-    SbiDispatcher::get().and_then(|sbi| sbi.pmu.as_ref())
+        mpxy: SbiMpxy::new(),
+        vendor,
+    }
+    .publish()
 }

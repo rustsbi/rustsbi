@@ -69,7 +69,7 @@ impl P1Pmic {
 impl ResetDevice for P1Pmic {
     fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         let Some(control) = PowerControl::for_request(request) else {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         };
         if let Err(error) = self.set_power_control(control) {
             error!("P1 PMIC: power-control transaction failed: {error}");

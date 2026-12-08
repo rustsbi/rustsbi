@@ -78,7 +78,7 @@ impl Device {
         } = description;
         // Preserve the previous boot stage's divisor if no clock rate is supplied.
         let divisor = clock_hz
-            .map(|clock_hz| baud_divisor(clock_hz).ok_or(Error::InvalidArgs))
+            .map(|clock_hz| baud_divisor(clock_hz).ok_or(Error::InvalidParam))
             .transpose()?;
         let uart = Self {
             registers: MmioRegion::acquire(registers)?,

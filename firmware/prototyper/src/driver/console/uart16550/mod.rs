@@ -44,7 +44,7 @@ pub(super) fn describe(
     let registers = fdt.reg(node)?.subrange(0, span)?;
     let description = if word_access {
         if !registers.has_aligned_bounds(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Desc::U32(DescU32 { registers })
     } else {

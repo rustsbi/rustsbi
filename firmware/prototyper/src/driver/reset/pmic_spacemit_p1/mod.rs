@@ -37,11 +37,11 @@ pub(super) fn describe(
     // The I2C binding encodes the device address in one cell.
     let address = u32_property(node, "reg")
         .and_then(|raw| I2cAddress::new(raw as usize))
-        .ok_or(Error::InvalidArgs)?;
+        .ok_or(Error::InvalidParam)?;
 
-    let parent = parent.ok_or(Error::InvalidArgs)?;
+    let parent = parent.ok_or(Error::InvalidParam)?;
     if !is_compatible(parent, &I2C_COMPATIBLES) {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     let controller = controller::Desc {
         registers: fdt.reg(parent)?,

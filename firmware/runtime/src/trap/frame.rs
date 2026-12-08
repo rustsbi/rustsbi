@@ -210,7 +210,7 @@ pub(super) struct TrapFrame {
 impl TrapInfo {
     /// Captures the original machine-trap CSRs and return status at dispatch entry.
     pub(super) fn capture(frame: &TrapFrame) -> Self {
-        let has_hypervisor = HartId::current().expect("BUG: current hart not in topology").has_hypervisor();
+        let has_hypervisor = HartId::current().has_hypervisor();
         let (tval2, instruction) = if has_hypervisor {
             (Mtval2::read().bits(), Mtinst::read().bits())
         } else {

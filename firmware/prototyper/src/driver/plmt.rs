@@ -39,10 +39,10 @@ impl Plmt {
         let size = HartId::raw_id_limit()?
             .checked_mul(COMPARE_STRIDE)
             .and_then(|size| size.checked_add(COMPARE_BASE))
-            .ok_or(Error::Overflow)?;
+            .ok_or(Error::InvalidAddress)?;
         let registers = registers.subrange(0, size)?;
         if !registers.has_aligned_bounds(align_of::<u64>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self {
             registers: MmioRegion::acquire(registers)?,

@@ -15,7 +15,7 @@ use runtime::{
     Error, Result,
     hart::HartId,
     memory::{MmioRegion, PhysAddrRange, RegRange},
-    timer::{TimerDevice, plan_timer_group},
+    timer::TimerDevice,
 };
 
 use super::hart_slot::HartSlotMap;
@@ -51,11 +51,11 @@ impl Mtimer {
     /// Initializes one or more ACLINT MTIMER nodes covering all enabled harts.
     pub(crate) fn init_group(mut timers: Vec<Desc>) -> Result<Box<dyn TimerDevice>> {
         match timers.len() {
-            0 => Err(Error::InvalidArgs),
+            0 => Err(Error::InvalidParam),
             1 => {
                 let description = timers.pop().expect("checked single timer");
                 if !description.hart_slots.covers_all_enabled() {
-                    return Err(Error::InvalidArgs);
+                    return Err(Error::InvalidParam);
                 }
                 Ok(Box::new(Self::init(description)?))
             }
@@ -68,21 +68,21 @@ impl Mtimer {
             .hart_slots
             .slot_count()
             .checked_mul(MTIMECMP_STRIDE)
-            .ok_or(Error::Overflow)?;
+            .ok_or(Error::InvalidAddress)?;
         let compare = description.compare.subrange(0, compare_size)?;
         let compare_alignment = match description.access {
             MmioAccess::Native => align_of::<u64>(),
             MmioAccess::Word32 => align_of::<u32>(),
         };
         if !compare.has_aligned_bounds(compare_alignment) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let time = description
             .time
             .map(|time| {
                 let time = time.subrange(0, size_of::<u64>())?;
                 if !time.has_aligned_bounds(compare_alignment) {
-                    return Err(Error::InvalidArgs);
+                    return Err(Error::InvalidParam);
                 }
                 MmioRegion::acquire(time)
             })
@@ -207,7 +207,7 @@ impl TimerDevice for MultiMtimer {
             .hart_timer
             .get(hart.index())
             .copied()
-            .ok_or(Error::InvalidArgs)?;
+            .ok_or(Error::InvalidParam)?;
         self.timers[timer_idx].set_compare(hart, deadline)
     }
 
@@ -218,4 +218,48 @@ impl TimerDevice for MultiMtimer {
             None => Ok(None),
         }
     }
+}
+
+struct TimerGroupPlan {
+    hart_timer: Box<[usize]>,
+    shared_time_owner: Option<usize>,
+}
+
+fn plan_timer_group(
+    hart_count: usize,
+    node_count: usize,
+    node_covers_hart: impl Fn(usize, usize) -> bool,
+    time_windows: &[Option<PhysAddrRange>],
+) -> Result<TimerGroupPlan> {
+    if hart_count == 0 || node_count == 0 || time_windows.len() != node_count {
+        return Err(Error::InvalidParam);
+    }
+
+    let mut hart_timer = Vec::with_capacity(hart_count);
+    for hart_idx in 0..hart_count {
+        let mut owner = None;
+        for node_idx in 0..node_count {
+            if node_covers_hart(node_idx, hart_idx) && owner.replace(node_idx).is_some() {
+                return Err(Error::InvalidParam);
+            }
+        }
+        hart_timer.push(owner.ok_or(Error::InvalidParam)?);
+    }
+
+    let mut shared_time: Option<(usize, PhysAddrRange)> = None;
+    for (node_idx, &window) in time_windows.iter().enumerate() {
+        let Some(window) = window else {
+            continue;
+        };
+        match shared_time {
+            None => shared_time = Some((node_idx, window)),
+            Some((_, expected)) if expected == window => {}
+            Some(_) => return Err(Error::InvalidParam),
+        }
+    }
+
+    Ok(TimerGroupPlan {
+        hart_timer: hart_timer.into_boxed_slice(),
+        shared_time_owner: shared_time.map(|(owner, _)| owner),
+    })
 }

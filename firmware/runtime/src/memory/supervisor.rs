@@ -25,12 +25,12 @@ impl SupervisorMap {
             published = true;
             self
         });
-        published.then_some(()).ok_or(Error::AlreadyInitialized)
+        published.then_some(()).ok_or(Error::AlreadyAvailable)
     }
 
     /// Returns the published supervisor RAM/ROM partition.
     pub(crate) fn get() -> Result<&'static Self> {
-        SUPERVISOR_MAP.get().ok_or(Error::NotReady)
+        SUPERVISOR_MAP.get().ok_or(Error::InvalidState)
     }
 
     /// Reports whether the entire range lies in one unreserved supervisor RAM bank.
@@ -56,12 +56,12 @@ impl SupervisorMap {
         pmp: &crate::pmp::PmpLayout,
     ) -> Result<()> {
         if !address.is_aligned_to(2) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidAddress);
         }
-        let range = PhysAddrRange::from_start_len(address, 2).map_err(|_| Error::InvalidArgs)?;
+        let range = PhysAddrRange::from_start_len(address, 2).map_err(|_| Error::InvalidAddress)?;
         (self.contains_executable(range) && pmp.permits_instruction_fetch(address))
             .then_some(())
-            .ok_or(Error::AccessDenied)
+            .ok_or(Error::InvalidAddress)
     }
 }
 
@@ -129,7 +129,7 @@ impl SupervisorRam {
         let map = SupervisorMap::get()?;
         map.contains_ram(range)
             .then_some(Self { range })
-            .ok_or(Error::AccessDenied)
+            .ok_or(Error::InvalidAddress)
     }
 
     /// Returns the physical-address range covered by this region.
@@ -150,7 +150,7 @@ impl SupervisorRam {
         if len == 0 {
             return (offset <= self.range.size())
                 .then_some(None)
-                .ok_or(Error::InvalidArgs);
+                .ok_or(Error::InvalidParam);
         }
         Ok(Some(self.range.subrange(offset, len)?.start()))
     }
@@ -193,77 +193,6 @@ impl SupervisorRam {
             // SAFETY: `SupervisorRam::validate` confined `self.range` to registered
             // supervisor RAM outside firmware-owned Rust allocations.
             unsafe { write_external_byte(base + index, 0) };
-        }
-        Ok(())
-    }
-}
-
-/// Legacy supervisor memory handle retained until coldboot migrates to [`SupervisorRam`].
-pub struct SupervisorMemory {
-    regions: Vec<PhysAddrRange>,
-    rom: Vec<PhysAddrRange>,
-}
-
-impl SupervisorMemory {
-    pub(crate) fn new(regions: Vec<PhysAddrRange>, rom: Vec<PhysAddrRange>) -> Self {
-        Self { regions, rom }
-    }
-
-    /// Reports whether the entire span lies in one unreserved RAM or CPU-mapped ROM range.
-    pub fn contains_entry(&self, range: PhysAddrRange) -> bool {
-        self.regions
-            .iter()
-            .chain(&self.rom)
-            .any(|bank| bank.contains(range))
-    }
-
-    /// Checks that `range` lies in one available RAM region.
-    pub fn check_range(&self, range: PhysAddrRange) -> Result<()> {
-        if self
-            .regions
-            .iter()
-            .copied()
-            .any(|available| available.contains(range))
-        {
-            Ok(())
-        } else {
-            Err(Error::InvalidArgs)
-        }
-    }
-
-    fn check_access(&self, start: PhysAddr, len: usize) -> Result<()> {
-        if len == 0 {
-            return Ok(());
-        }
-        self.check_range(PhysAddrRange::from_start_len(start, len)?)
-    }
-
-    /// Copies `output.len()` bytes from registered RAM into `output`.
-    pub fn read(&self, start: PhysAddr, output: &mut [u8]) -> Result<()> {
-        self.check_access(start, output.len())?;
-        for (offset, byte) in output.iter_mut().enumerate() {
-            // SAFETY: `check_access` confined this byte to registered RAM.
-            *byte = unsafe { read_external_byte(start.as_usize() + offset) };
-        }
-        Ok(())
-    }
-
-    /// Copies `input` into registered RAM starting at `start`.
-    pub fn write(&self, start: PhysAddr, input: &[u8]) -> Result<()> {
-        self.check_access(start, input.len())?;
-        for (offset, byte) in input.iter().copied().enumerate() {
-            // SAFETY: `check_access` confined this byte to registered RAM.
-            unsafe { write_external_byte(start.as_usize() + offset, byte) };
-        }
-        Ok(())
-    }
-
-    /// Fills a registered RAM range with zero bytes.
-    pub fn fill_zeros(&self, start: PhysAddr, len: usize) -> Result<()> {
-        self.check_access(start, len)?;
-        for offset in 0..len {
-            // SAFETY: `check_access` confined this byte to registered RAM.
-            unsafe { write_external_byte(start.as_usize() + offset, 0) };
         }
         Ok(())
     }

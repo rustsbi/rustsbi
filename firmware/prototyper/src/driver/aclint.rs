@@ -49,7 +49,7 @@ pub(crate) fn describe_mswi(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> 
     let registers = fdt.reg(node)?;
     let hart_slots = hart_slots(fdt, node, MSWI_INTERRUPT_ID)?;
     if !hart_slots.covers_all_enabled() {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     Ok(mswi::Desc {
         registers,
@@ -95,7 +95,7 @@ pub(crate) fn collect_ranges(
                 }
                 value if MSWI_COMPATIBLES.contains(&value) => {
                     if mswi.replace(fdt.reg(node)?.as_range()).is_some() {
-                        return Err(Error::InvalidArgs);
+                        return Err(Error::InvalidParam);
                     }
                     break;
                 }
@@ -115,19 +115,19 @@ fn hart_slots(
     let sources = resolve_interrupts_extended(fdt, node)?;
     let hart_count = sources.len();
     if hart_count > ACLINT_MAX_HARTS {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
 
     let mut hart_slots = HartSlotMap::table(hart_count);
     for source in sources {
         if source.interrupt_id != interrupt_id {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let Some(hart) = source.hart else {
             continue;
         };
         if !source.controller_enabled {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         hart_slots.insert(hart, source.index)?;
     }
@@ -145,7 +145,7 @@ fn mtimer_ranges(
     if node.property("reg-names").is_some() {
         let compare = fdt
             .reg_by_name(node, "mtimecmp")?
-            .ok_or(Error::InvalidArgs)?;
+            .ok_or(Error::InvalidParam)?;
         let time = fdt.reg_by_name(node, "mtime")?;
         return Ok((compare, time));
     }
@@ -154,6 +154,6 @@ fn mtimer_ranges(
     let compare = registers
         .get(LEGACY_MTIMECMP_REG_INDEX)
         .copied()
-        .ok_or(Error::InvalidArgs)?;
+        .ok_or(Error::InvalidParam)?;
     Ok((compare, Some(registers[0])))
 }

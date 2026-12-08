@@ -75,7 +75,7 @@ impl MmioAllocator {
             .iter()
             .position(|candidate| candidate.contains(target))
         else {
-            return Err(Error::AccessDenied);
+            return Err(Error::Denied);
         };
         let containing = self.free.remove(index);
         let mut insert_at = index;
@@ -120,12 +120,17 @@ impl MmioRegion {
     /// regions so aligned volatile reads and writes within `range` cannot
     /// alias or modify live Rust allocations, and hardware accesses to the
     /// mapped device registers must not trap.
-    pub(super) const unsafe fn new(range: PhysAddrRange) -> Self {
+    const unsafe fn new(range: PhysAddrRange) -> Self {
         Self { range }
     }
 
     /// Acquires a non-overlapping MMIO register window from a Runtime-validated
     /// [`RegRange`] during coldboot.
+    ///
+    /// Returns [`Error::InvalidState`] before coldboot opens the allocator or after
+    /// coldboot finalization closes it, and [`Error::Denied`] if `range`
+    /// overlaps RAM, ROM, reserved memory, boot buffers, or an already-acquired
+    /// MMIO window.
     pub fn acquire(range: RegRange) -> Result<Self> {
         MMIO_ALLOCATOR
             .lock()
@@ -152,7 +157,7 @@ impl MmioRegion {
         let access = self.range.subrange(offset, size_of::<T>())?;
         let address = access.start();
         if !address.is_aligned_to(align_of::<T>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(address)
     }
