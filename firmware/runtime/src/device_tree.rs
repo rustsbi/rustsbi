@@ -13,8 +13,16 @@ use fdt::{Fdt, node::FdtNode};
 
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 mod firmware;
-mod patch;
 mod sunxi_rtc_v203;
+use fdt_patch as patch;
+
+fn map_fdt_error(error: fdt_patch::Error) -> Error {
+    match error {
+        fdt_patch::Error::InvalidFdt => Error::InvalidArgs,
+        fdt_patch::Error::Overflow => Error::Overflow,
+        fdt_patch::Error::BufferTooSmall => Error::NotEnoughResources,
+    }
+}
 
 // Devicetree Specification v0.4, section 5.2: the structure header is ten
 // 32-bit big-endian fields, with `totalsize` as its second field.
@@ -179,24 +187,20 @@ impl<'tree> PlatformView<'tree> {
         &'view self,
         visitor: EnabledNodeVisitor<'_, 'view, 'tree>,
     ) -> Result<()> {
-        let structure = patch::format::Layout::parse(self.source)?.structure;
-        let mut offset = 0usize;
+        let structure = patch::format::Layout::parse(self.source)
+            .map_err(map_fdt_error)?
+            .structure;
+        let mut cursor = patch::format::StructureCursor::new(structure);
         let mut nodes = self.fdt.all_nodes();
         let mut ancestors: Vec<FdtNode<'view, 'tree>> = Vec::new();
         let mut path: Vec<&'tree str> = Vec::new();
         let mut depth = 0usize;
         let mut disabled_depth: Option<usize> = None;
 
-        while offset < structure.len() {
-            match patch::format::take_u32(structure, &mut offset)? {
-                patch::format::NOP => {}
-                patch::format::PROPERTY => {
-                    let length = patch::format::take_u32(structure, &mut offset)? as usize;
-                    let _name_offset = patch::format::take_u32(structure, &mut offset)?;
-                    let _ = patch::format::take_aligned(structure, &mut offset, length)?;
-                }
-                patch::format::BEGIN_NODE => {
-                    let raw_name = patch::format::take_c_string(structure, &mut offset)?;
+        while let Some((_, token)) = cursor.next_token().map_err(map_fdt_error)? {
+            match token {
+                patch::format::Token::Nop | patch::format::Token::Property { .. } => {}
+                patch::format::Token::BeginNode(raw_name) => {
                     let expected_name = if raw_name.is_empty() { "/" } else { raw_name };
                     let node = nodes.next().ok_or(Error::InvalidArgs)?;
                     if node.name != expected_name {
@@ -214,7 +218,7 @@ impl<'tree> PlatformView<'tree> {
                     }
                     depth = depth.checked_add(1).ok_or(Error::Overflow)?;
                 }
-                patch::format::END_NODE => {
+                patch::format::Token::EndNode => {
                     depth = depth.checked_sub(1).ok_or(Error::InvalidArgs)?;
                     if disabled_depth == Some(depth) {
                         disabled_depth = None;
@@ -223,8 +227,7 @@ impl<'tree> PlatformView<'tree> {
                         path.pop();
                     }
                 }
-                patch::format::END => break,
-                _ => return Err(Error::InvalidArgs),
+                patch::format::Token::End => break,
             }
         }
         if depth != 0 || disabled_depth.is_some() {
@@ -361,7 +364,7 @@ impl PlatformDescription {
         // SAFETY: the caller of this function provides the pointer validity
         // and lifetime guarantees documented above.
         let source = unsafe { fdt_source(address)? };
-        let parser_copy = patch::parser_copy_if_needed(source)?;
+        let parser_copy = patch::parser_copy_if_needed(source).map_err(map_fdt_error)?;
         let fdt =
             Fdt::new(parser_copy.as_deref().unwrap_or(source)).map_err(|_| Error::InvalidArgs)?;
         fdt.find_node("/").ok_or(Error::InvalidArgs)?;
@@ -472,16 +475,20 @@ impl PlatformDescription {
                 let address =
                     u64::try_from(reservation.start().as_usize()).map_err(|_| Error::Overflow)?;
                 let size = u64::try_from(reservation.size()).map_err(|_| Error::Overflow)?;
-                patch::Reservation::new(address, size).ok_or(Error::InvalidArgs)
+                if size == 0 {
+                    return Err(Error::InvalidArgs);
+                }
+                Ok(patch::Reservation::new(address, size))
             })
             .transpose()?;
         let mut rewritten =
-            patch::prepare_next_stage(self.source(), reservation, hidden_node_paths)?;
+            patch::prepare_next_stage(self.source().to_vec(), reservation, hidden_node_paths)
+                .map_err(map_fdt_error)?;
         if rewritten.len() > capacity {
             return Err(Error::NotEnoughResources);
         }
         // Publish the extra capacity with initialized padding for later edits.
-        patch::set_total_size(&mut rewritten, capacity)?;
+        patch::set_total_size(&mut rewritten, capacity).map_err(map_fdt_error)?;
         // SAFETY: construction guarantees exclusive writable storage covering
         // `capacity` bytes. All tree views have ended, and consuming `self`
         // prevents further inspection. The checked output is a separate buffer.
@@ -563,7 +570,8 @@ impl PlatformDescription {
         let mut reserved = Vec::new();
         // fdt 0.1 exposes reservations as native-width addresses and sizes.
         // Decode the original 64-bit entries before checking the hart's XLEN.
-        for entry in patch::format::Layout::parse(self.source())?
+        for entry in patch::format::Layout::parse(self.source())
+            .map_err(map_fdt_error)?
             .reservations
             .chunks_exact(patch::format::RESERVATION_ENTRY_SIZE)
         {

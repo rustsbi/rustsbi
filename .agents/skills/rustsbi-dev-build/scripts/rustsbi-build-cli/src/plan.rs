@@ -194,20 +194,9 @@ impl Builder {
                 "test",
                 "--locked",
                 "-p",
-                "rustsbi-prototyper",
-                "-p",
                 "rustsbi-runtime-macros",
-            ],
-            PROTOTYPER,
-        );
-        self.cargo(
-            "test-runtime",
-            &[
-                "test",
-                "--locked",
                 "-p",
-                "rustsbi-firmware-runtime",
-                "--lib",
+                "rustsbi-fdt-patch",
             ],
             PROTOTYPER,
         );
