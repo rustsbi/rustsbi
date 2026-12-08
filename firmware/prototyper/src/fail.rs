@@ -10,7 +10,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     let hart_id = HartId::current()
         .map(|hart| hart.as_usize())
         .unwrap_or(usize::MAX);
-    let fault = runtime::trap::current_fault_snapshot();
+    let fault = runtime::trap::FaultSnapshot::capture();
     error!("Hart {} {info}", hart_id);
     error!("-----------------------------");
     error!("mcause:  {:?}", fault.mcause);

@@ -110,6 +110,11 @@ impl<T> PerHart<T> {
         &self.slots[hart.index()]
     }
 
+    /// Mutably borrows the value for a hart validated by Runtime's topology.
+    pub fn get_mut(&mut self, hart: HartId) -> &mut T {
+        &mut self.slots[hart.index()]
+    }
+
     /// Iterates over values in ascending hardware-ID order.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
         self.slots.iter()

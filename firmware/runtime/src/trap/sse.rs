@@ -13,7 +13,14 @@ use csr::{
 };
 
 use super::frame::{TrapFrame, TrapInfo};
-use crate::sse::{self, Interrupted};
+use crate::{
+    hart::{
+        HartId,
+        supervisor_feature::{self, SupervisorFeature},
+    },
+    irq::DisabledLocalIrqGuard,
+    sse::{self, Interrupted},
+};
 
 const SPP: usize = 1 << 0;
 const SPIE: usize = 1 << 1;
@@ -38,10 +45,7 @@ fn return_pc(pc: usize, xlen: Xlen) -> usize {
 }
 
 /// Delivers the highest-priority pending event before returning below M-mode.
-pub(super) fn deliver(frame: &mut TrapFrame, info: &TrapInfo) -> bool {
-    if !sse::has_ready_harts() {
-        return false;
-    }
+pub(super) fn deliver(frame: &mut TrapFrame, info: &TrapInfo, irq: &DisabledLocalIrqGuard) -> bool {
     let privilege = match frame.status.get(Mstatus::MPP) {
         Ok(Privilege::Supervisor) => SupervisorPrivilege::Supervisor,
         Ok(Privilege::User) => SupervisorPrivilege::User,
@@ -50,7 +54,7 @@ pub(super) fn deliver(frame: &mut TrapFrame, info: &TrapInfo) -> bool {
     let Some(xlen) = info.xlen(Privilege::Supervisor) else {
         return false;
     };
-    let Some((hart, pc, arg)) = sse::take_pending(|| {
+    let Some((hart, pc, arg)) = sse::take_pending(irq, || {
         let mut flags = 0;
         if frame.status.get(Mstatus::SPP) == SupervisorPrivilege::Supervisor {
             flags |= SPP;
@@ -83,7 +87,9 @@ pub(super) fn deliver(frame: &mut TrapFrame, info: &TrapInfo) -> bool {
         return false;
     };
 
-    let (landing_pad, double_trap) = sse::trap_features(hart);
+    let landing_pad = hart.supports_supervisor_feature(SupervisorFeature::LandingPad);
+    let double_trap = hart.supports_supervisor_feature(SupervisorFeature::DoubleTrap)
+        && supervisor_feature::double_trap_enabled();
     if info.has_hypervisor {
         let virtualized = frame.virtualized();
         let mut status = Hstatus::read().into_write();
@@ -96,40 +102,36 @@ pub(super) fn deliver(frame: &mut TrapFrame, info: &TrapInfo) -> bool {
     }
     // SAFETY: Runtime owns the current hart's trap context with MIE clear.
     unsafe { Sepc::write(Address::from_bits(frame.epc)) };
-    frame.status.set(Mstatus::SPP, privilege);
-    frame
-        .status
-        .set(Mstatus::SPIE, frame.status.get(Mstatus::SIE));
-    frame.status.set(Mstatus::SIE, false);
-    if landing_pad {
-        let pending = frame.take_previous_landing_pad();
-        frame.status.set(Mstatus::SPELP, pending);
-    }
-    if double_trap {
-        frame.status.set(Mstatus::SDT, true);
-    }
-    frame.status.set(Mstatus::MPP, Privilege::Supervisor);
-    frame.leave_virtualization();
-    frame.epc = return_pc(pc, xlen);
-    frame.general.a6 = hart.as_usize();
+    frame.enter_supervisor_trap(
+        return_pc(pc, xlen),
+        privilege,
+        frame.status.get(Mstatus::SIE),
+        double_trap,
+        landing_pad,
+    );
+    frame.general.a6 = hart.raw();
     frame.general.a7 = arg;
     true
 }
 
-pub(super) fn double_trap(frame: &mut TrapFrame, info: &TrapInfo) -> bool {
-    !info.virtualized()
-        && info.origin() == Ok(Privilege::Supervisor)
+pub(super) fn double_trap(
+    frame: &mut TrapFrame,
+    info: &TrapInfo,
+    irq: &DisabledLocalIrqGuard,
+) -> bool {
+    !info.is_virtualized()
+        && info.previous_privilege() == Some(Privilege::Supervisor)
         && info.xlen(Privilege::Supervisor).is_some()
-        && sse::queue_double_trap()
-        && deliver(frame, info)
+        && sse::queue_double_trap(irq)
+        && deliver(frame, info, irq)
 }
 
 /// Restores the interrupted context without writing SBI result registers.
-pub(super) fn complete(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen) -> bool {
-    let Some((hart, saved)) = sse::complete_current() else {
-        return false;
-    };
-    let (landing_pad, double_trap) = sse::trap_features(hart);
+pub(super) fn complete(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen, saved: Interrupted) {
+    let hart = HartId::current().expect("BUG: current hart not in topology");
+    let landing_pad = hart.supports_supervisor_feature(SupervisorFeature::LandingPad);
+    let double_trap = hart.supports_supervisor_feature(SupervisorFeature::DoubleTrap)
+        && supervisor_feature::double_trap_enabled();
     frame.epc = return_pc(Sepc::read().bits(), xlen);
     let privilege = match frame.status.get(Mstatus::SPP) {
         SupervisorPrivilege::Supervisor => Privilege::Supervisor,
@@ -162,5 +164,4 @@ pub(super) fn complete(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen) -> bo
     frame.general.a7 = saved.a7;
     // SAFETY: Runtime owns the current hart's trap context with MIE clear.
     unsafe { Sepc::write(Address::from_bits(saved.sepc)) };
-    true
 }
