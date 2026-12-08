@@ -437,11 +437,6 @@ fn generated_inputs_and_stamp_follow_build_mode() {
     generate_build_inputs(&minimal, &paths).unwrap();
     assert_ne!(dynamic_stamp, fs::read_to_string(paths.stamp()).unwrap());
     assert!(
-        fs::read_to_string(paths.alignment_source())
-            .unwrap()
-            .contains("Aligned16")
-    );
-    assert!(
         fs::read_to_string(paths.payload_source())
             .unwrap()
             .is_empty()
@@ -465,9 +460,9 @@ fn generated_inputs_and_stamp_follow_build_mode() {
     let payload_source = fs::read_to_string(paths.payload_source()).unwrap();
     let fdt_source = fs::read_to_string(paths.fdt_source()).unwrap();
     assert_ne!(dynamic_stamp, payload_stamp);
-    assert!(payload_source.contains("pub static payload_image"));
+    assert!(payload_source.contains("embed_image!(PAYLOAD_IMAGE in \".payload\""));
     assert!(payload_source.contains(&format!("{payload:?}")));
-    assert!(fdt_source.contains("pub static raw_fdt"));
+    assert!(fdt_source.contains("embed_image!(EMBEDDED_FDT in \".fdt\""));
     assert!(fdt_source.contains(&format!("{fdt:?}")));
     let _ = fs::remove_dir_all(&root);
 }

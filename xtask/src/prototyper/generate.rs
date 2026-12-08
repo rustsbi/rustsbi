@@ -14,7 +14,6 @@ const CONFIG_FILE_NAME: &str = "config.toml";
 const BUILD_INPUTS_DIR_NAME: &str = "prototyper";
 const LINKER_SCRIPT_NAME: &str = "rustsbi-prototyper.ld";
 const CONFIG_SOURCE_NAME: &str = "generated_config.rs";
-const ALIGNMENT_SOURCE_NAME: &str = "generated_alignment.rs";
 const PAYLOAD_SOURCE_NAME: &str = "generated_payload.rs";
 const FDT_SOURCE_NAME: &str = "generated_fdt.rs";
 const STAMP_FILE_NAME: &str = "stamp";
@@ -35,10 +34,6 @@ impl BuildPaths {
 
     pub(crate) fn linker_script(&self) -> PathBuf {
         self.build_inputs_dir.join(LINKER_SCRIPT_NAME)
-    }
-
-    pub(crate) fn alignment_source(&self) -> PathBuf {
-        self.build_inputs_dir.join(ALIGNMENT_SOURCE_NAME)
     }
 
     pub(crate) fn payload_source(&self) -> PathBuf {
@@ -106,9 +101,6 @@ pub(crate) fn generate_build_inputs(spec: &BuildSpec, paths: &BuildPaths) -> Res
     let linker_script = render_linker_script(&linker_template, &spec.firmware_config.layout)?;
     write_if_changed(&paths.linker_script(), linker_script.as_bytes())?;
 
-    let alignment_source = render_alignment_source();
-    write_if_changed(&paths.alignment_source(), alignment_source.as_bytes())?;
-
     let payload_source = render_payload_source(spec)?;
     write_if_changed(&paths.payload_source(), payload_source.as_bytes())?;
 
@@ -120,7 +112,6 @@ pub(crate) fn generate_build_inputs(spec: &BuildSpec, paths: &BuildPaths) -> Res
         config_content,
         &config_source,
         &linker_template,
-        &alignment_source,
         &payload_source,
         &fdt_source,
     );
@@ -145,48 +136,25 @@ fn render_config_source(
     ))
 }
 
-fn render_alignment_source() -> String {
-    String::from(
-        "#[allow(dead_code)]\n\
-         #[repr(align(16))]\n\
-         pub struct Aligned16<const N: usize>(pub [u8; N]);\n",
-    )
-}
-
 fn render_payload_source(spec: &BuildSpec) -> Result<String> {
     match &spec.mode {
-        BuildMode::Payload { path } => {
-            let (size, path_string) = embedded_file(path)?;
-            Ok(format!(
-                "\n#[allow(non_upper_case_globals)]\n\
-                 #[unsafe(link_section = \".payload\")]\n\
-                 pub static payload_image: ::runtime::memory::HandoffBuffer<{size}> = \
-                     ::runtime::memory::HandoffBuffer::new(*include_bytes!({path_string:?}));\n"
-            ))
-        }
+        BuildMode::Payload { path } => render_handoff_embed("PAYLOAD_IMAGE", ".payload", path),
         BuildMode::Dynamic | BuildMode::Jump => Ok(String::new()),
     }
 }
 
 fn render_fdt_source(spec: &BuildSpec) -> Result<String> {
     match &spec.fdt {
-        Some(path) => render_embedded_static("raw_fdt", ".fdt", "Aligned16", path),
+        Some(path) => render_handoff_embed("EMBEDDED_FDT", ".fdt", path),
         None => Ok(String::new()),
     }
 }
 
-/// Render an immutable embedded FDT source.
-fn render_embedded_static(
-    symbol_name: &str,
-    section_name: &str,
-    alignment_type: &str,
-    path: &Path,
-) -> Result<String> {
+/// Render an embedded image using Runtime's `embed_image!` macro.
+fn render_handoff_embed(symbol_name: &str, section_name: &str, path: &Path) -> Result<String> {
     let (size, path_string) = embedded_file(path)?;
     Ok(format!(
-        "\n#[allow(dead_code, non_upper_case_globals)]\n\
-         #[unsafe(link_section = \"{section_name}\")]\n\
-         pub static {symbol_name}: {alignment_type}<{size}> = {alignment_type}(*include_bytes!({path_string:?}));\n"
+        "\n::runtime::embed_image!({symbol_name} in \"{section_name}\" = {path_string:?}, {size});\n"
     ))
 }
 
@@ -210,7 +178,6 @@ fn render_build_stamp(
     config_content: &[u8],
     config_source: &str,
     linker_template: &str,
-    alignment_source: &str,
     payload_source: &str,
     fdt_source: &str,
 ) -> String {
@@ -228,7 +195,6 @@ fn render_build_stamp(
     config_content.hash(&mut hasher);
     config_source.hash(&mut hasher);
     linker_template.hash(&mut hasher);
-    alignment_source.hash(&mut hasher);
     payload_source.hash(&mut hasher);
     fdt_source.hash(&mut hasher);
     format!("{:016x}\n", hasher.finish())

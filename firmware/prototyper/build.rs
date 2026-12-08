@@ -15,7 +15,6 @@ fn main() {
 
     for file_name in [
         "generated_config.rs",
-        "generated_alignment.rs",
         "generated_payload.rs",
         "generated_fdt.rs",
     ] {

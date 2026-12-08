@@ -238,7 +238,7 @@ impl BootInfo {
     /// Returns the next-stage privilege and entry address.
     pub(crate) fn next_stage(&self) -> (Privilege, usize) {
         cfg_select! {
-            feature = "payload" => (Privilege::Supervisor, payload::payload_image.address().as_usize()),
+            feature = "payload" => (Privilege::Supervisor, payload::PAYLOAD_IMAGE.address().as_usize()),
             feature = "jump" => (Privilege::Supervisor, cfg::JUMP_ADDRESS),
             _ => self.dynamic.unwrap_or_else(|err| err.fail()).next_stage(),
         }
@@ -249,14 +249,9 @@ impl BootInfo {
 #[cfg(feature = "fdt")]
 fn linked_fdt_address() -> usize {
     #[cfg(not(feature = "payload"))]
-    let address = raw_fdt.0.as_ptr() as usize;
+    let address = EMBEDDED_FDT.address().as_usize();
     #[cfg(feature = "payload")]
-    let address = payload::raw_fdt.0.as_ptr() as usize;
-    // SAFETY: the empty asm is only an optimization barrier; it reads no
-    // memory, uses no stack, and preserves flags, so that the runtime
-    // (post-relocation) address of the linker-script-placed `.fdt` section
-    // is used instead of a constant-folded link-time address.
-    unsafe { core::arch::asm!("", options(nomem, nostack, preserves_flags)) };
+    let address = payload::EMBEDDED_FDT.address().as_usize();
     address
 }
 
@@ -378,7 +373,5 @@ pub fn log_pmp_cfg() {
     }
 }
 
-#[cfg(all(feature = "fdt", not(feature = "payload")))]
-include!(concat!(env!("OUT_DIR"), "/generated_alignment.rs"));
 #[cfg(all(feature = "fdt", not(feature = "payload")))]
 include!(concat!(env!("OUT_DIR"), "/generated_fdt.rs"));
