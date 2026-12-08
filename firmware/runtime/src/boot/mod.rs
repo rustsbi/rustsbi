@@ -5,7 +5,10 @@
 //! Warmboot enters a fresh context after a hart start or non-retentive suspend.
 
 mod context;
+mod image;
 mod stack;
+
+pub use image::EmbeddedImage;
 
 pub use crate::pmu::inhibit_programmable as inhibit_programmable_counters;
 
