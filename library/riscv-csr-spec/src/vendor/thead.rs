@@ -15,7 +15,10 @@
 //!   `Mcounterwen`, `Mcounterinten`, and `Mcounterof` counter overflow control sequence.
 
 use crate::WriteOp;
-use crate::standard::isa::privileged::machine::HardwareCounter;
+use crate::standard::isa::privileged::machine::{HardwareCounter, Identifier};
+
+/// JEDEC `mvendorid` assigned to T-Head Semiconductor.
+pub const VENDOR_ID: Identifier = Identifier::from_bits(0x5b7);
 
 define_csr! {
     /// Extended execution and translation status.
