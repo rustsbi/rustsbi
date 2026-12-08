@@ -8,6 +8,7 @@ mod context;
 mod image;
 mod stack;
 
+pub use crate::device_tree::DeviceTreeView;
 pub use image::EmbeddedImage;
 
 pub use crate::pmu::inhibit_programmable as inhibit_programmable_counters;
