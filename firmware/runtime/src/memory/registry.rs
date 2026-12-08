@@ -82,7 +82,7 @@ impl MemoryRegistry {
     /// The range must not overlap a window acquired earlier from this registry.
     /// A successful acquisition is recorded for all later checks.
     pub fn acquire(&mut self, registers: RegRange) -> Result<MmioRegion> {
-        let range = registers.physical_range();
+        let range = registers.as_range();
         if self
             .ram_ranges
             .iter()
@@ -99,7 +99,8 @@ impl MemoryRegistry {
         }
 
         self.acquired_mmio.push(range);
-        Ok(MmioRegion::new(range))
+        // SAFETY: `range` was verified disjoint from RAM, reserved memory, and earlier MMIO windows.
+        Ok(unsafe { MmioRegion::new(range) })
     }
 
     pub(crate) fn supervisor_memory(&self, rom: Vec<PhysAddrRange>) -> Result<SupervisorMemory> {
@@ -139,8 +140,8 @@ fn normalize_ram_ranges(
         if previous.overlaps(range) {
             return Err(Error::InvalidArgs);
         }
-        if previous.adjacent(range) {
-            *previous = previous.join(range);
+        if previous.end() == range.start() {
+            *previous = PhysAddrRange::new(previous.start(), range.end())?;
         } else {
             normalized.push(range);
         }

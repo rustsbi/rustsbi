@@ -1,5 +1,7 @@
 //! Physical address values.
 
+use crate::Error;
+
 /// An address in the physical address space.
 ///
 /// The current representation supports platforms whose physical-address
@@ -23,11 +25,26 @@ impl PhysAddr {
         self.0
     }
 
+    /// Returns the address as a 64-bit integer.
+    #[inline]
+    pub const fn as_u64(self) -> u64 {
+        self.0 as u64
+    }
+
     /// Adds a byte offset without wrapping.
     #[inline]
     pub const fn checked_add(self, offset: usize) -> Option<Self> {
         match self.0.checked_add(offset) {
             Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    /// Rounds down to a multiple of `alignment`, or returns `None` for zero.
+    #[inline]
+    pub const fn checked_align_down(self, alignment: usize) -> Option<Self> {
+        match self.0.checked_rem(alignment) {
+            Some(offset) => Some(Self(self.0 - offset)),
             None => None,
         }
     }
@@ -38,5 +55,15 @@ impl PhysAddr {
     #[inline]
     pub const fn is_aligned_to(self, alignment: usize) -> bool {
         alignment != 0 && self.0.is_multiple_of(alignment)
+    }
+}
+
+impl TryFrom<u64> for PhysAddr {
+    type Error = Error;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        usize::try_from(value)
+            .map(Self)
+            .map_err(|_| Error::Overflow)
     }
 }

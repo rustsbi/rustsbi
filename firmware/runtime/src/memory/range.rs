@@ -12,52 +12,6 @@ pub struct PhysAddrRange {
     end: PhysAddr,
 }
 
-/// A device-register range authorized by the Platform Description.
-///
-/// Unlike [`PhysAddrRange`], this value carries permission to request an
-/// [`super::MmioRegion`] from the [`super::MemoryRegistry`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RegRange(PhysAddrRange);
-
-impl RegRange {
-    pub(crate) fn from_start_len(start: PhysAddr, len: usize) -> Result<Self> {
-        PhysAddrRange::from_start_len(start, len).map(Self)
-    }
-
-    /// Returns the first address in the register range.
-    #[inline]
-    pub const fn start(self) -> PhysAddr {
-        self.0.start()
-    }
-
-    /// Returns the exclusive end address of the register range.
-    #[inline]
-    pub const fn end(self) -> PhysAddr {
-        self.0.end()
-    }
-
-    /// Returns whether both bounds are aligned to `alignment`.
-    #[inline]
-    pub const fn has_aligned_bounds(self, alignment: usize) -> bool {
-        self.0.has_aligned_bounds(alignment)
-    }
-
-    /// Returns whether `range` lies entirely in this register range.
-    #[inline]
-    pub fn contains(self, range: PhysAddrRange) -> bool {
-        self.0.contains(range)
-    }
-
-    /// Selects a non-empty subrange of these registers.
-    pub fn subrange(self, offset: usize, len: usize) -> Result<Self> {
-        self.0.subrange(offset, len).map(Self)
-    }
-
-    pub(super) const fn physical_range(self) -> PhysAddrRange {
-        self.0
-    }
-}
-
 impl PhysAddrRange {
     /// Creates the half-open range `[start, end)`.
     ///
@@ -74,13 +28,7 @@ impl PhysAddrRange {
     /// Returns [`Error::InvalidArgs`] when `len` is zero and [`Error::Overflow`]
     /// when the end address is not representable.
     pub fn from_start_len(start: PhysAddr, len: usize) -> Result<Self> {
-        if len == 0 {
-            return Err(Error::InvalidArgs);
-        }
-        let Some(end) = start.checked_add(len) else {
-            return Err(Error::Overflow);
-        };
-        Self::new(start, end)
+        Self::new(start, start.checked_add(len).ok_or(Error::Overflow)?)
     }
 
     /// Returns the first address in the range.
@@ -102,16 +50,19 @@ impl PhysAddrRange {
     }
 
     /// Returns whether both bounds are aligned to `alignment`.
-    ///
-    /// This is stronger than checking only [`PhysAddr::is_aligned_to`]: it
-    /// guarantees that the range consists of a whole number of aligned units.
     #[inline]
-    pub(super) const fn has_aligned_bounds(self, alignment: usize) -> bool {
+    pub const fn has_aligned_bounds(self, alignment: usize) -> bool {
         self.start.is_aligned_to(alignment) && self.end.is_aligned_to(alignment)
     }
 
-    pub(crate) fn contains(self, other: Self) -> bool {
+    /// Returns whether `other` lies entirely within this range.
+    pub fn contains(self, other: Self) -> bool {
         self.start <= other.start && other.end <= self.end
+    }
+
+    /// Returns whether `address` lies within `[start, end)`.
+    pub const fn contains_address(self, address: PhysAddr) -> bool {
+        self.start.as_usize() <= address.as_usize() && address.as_usize() < self.end.as_usize()
     }
 
     pub(crate) fn overlaps(self, other: Self) -> bool {
@@ -150,30 +101,12 @@ impl PhysAddrRange {
         result
     }
 
-    pub(super) fn adjacent(self, other: Self) -> bool {
-        self.end == other.start || other.end == self.start
-    }
-
-    pub(super) fn join(self, other: Self) -> Self {
-        let start = if self.start < other.start {
-            self.start
-        } else {
-            other.start
-        };
-        let end = if self.end > other.end {
-            self.end
-        } else {
-            other.end
-        };
-        Self { start, end }
-    }
-
     /// Returns the non-empty subrange beginning `offset` bytes from `start`.
     ///
     /// Returns [`Error::InvalidArgs`] when the requested bytes extend beyond
-    /// this range or `len` is zero, and [`Error::Overflow`] when either address
-    /// calculation cannot be represented.
-    pub(super) fn subrange(self, offset: usize, len: usize) -> Result<Self> {
+    /// this range or `len` is zero, and [`Error::Overflow`] when either
+    /// address calculation cannot be represented.
+    pub fn subrange(self, offset: usize, len: usize) -> Result<Self> {
         if len == 0 {
             return Err(Error::InvalidArgs);
         }
@@ -183,5 +116,64 @@ impl PhysAddrRange {
             return Err(Error::InvalidArgs);
         }
         Ok(Self { start, end })
+    }
+}
+
+/// A validated device-register window minted by Runtime from the boot FDT or a
+/// recognized SoC descriptor.
+///
+/// External crates cannot construct a `RegRange` from arbitrary physical
+/// addresses; they may only inspect its bounds or narrow it with
+/// [`Self::subrange`] before calling [`super::MmioRegion::acquire`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegRange(PhysAddrRange);
+
+impl RegRange {
+    pub(crate) const fn new(range: PhysAddrRange) -> Self {
+        Self(range)
+    }
+
+    pub(crate) fn from_start_len(start: PhysAddr, len: usize) -> Result<Self> {
+        PhysAddrRange::from_start_len(start, len).map(Self)
+    }
+
+    /// Returns the underlying physical-address range.
+    #[inline]
+    pub const fn as_range(self) -> PhysAddrRange {
+        self.0
+    }
+
+    /// Returns the first address in the register window.
+    #[inline]
+    pub const fn start(self) -> PhysAddr {
+        self.0.start()
+    }
+
+    /// Returns the first address after the register window.
+    #[inline]
+    pub const fn end(self) -> PhysAddr {
+        self.0.end()
+    }
+
+    /// Returns the size of the register window in bytes.
+    #[inline]
+    pub const fn size(self) -> usize {
+        self.0.size()
+    }
+
+    /// Returns whether both bounds are aligned to `alignment`.
+    #[inline]
+    pub const fn has_aligned_bounds(self, alignment: usize) -> bool {
+        self.0.has_aligned_bounds(alignment)
+    }
+
+    /// Returns whether `other` lies entirely within this register window.
+    pub fn contains(self, other: PhysAddrRange) -> bool {
+        self.0.contains(other)
+    }
+
+    /// Returns a narrower validated register window starting `offset` bytes from `start`.
+    pub fn subrange(self, offset: usize, len: usize) -> Result<Self> {
+        self.0.subrange(offset, len).map(Self)
     }
 }
