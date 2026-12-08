@@ -62,7 +62,7 @@ pub(super) unsafe fn redirect_trap(
         None
     };
     let henvcfg_dte = henvcfg.is_some_and(|cfg| cfg.get(Henvcfg::DTE));
-    let has_zicfilp = crate::fwft::get(feature_type::LANDING_PAD as u32).is_ok();
+    let has_zicfilp = crate::hart::SupervisorFeature::LandingPad.get().is_ok();
 
     // SAFETY: A virtualized origin establishes H. Entry saved the return state
     // across a possible fault reading the RV32 upper word.

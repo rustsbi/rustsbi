@@ -100,7 +100,7 @@ pub(crate) fn init(
         console,
         cppc: Some(SbiCppc::new()),
         dbtr: SbiDbtr::new(),
-        fwft: Some(SbiFwft::new()?),
+        fwft: Some(SbiFwft),
         ipi,
         timer: SbiTimer,
         reset: SbiReset,
