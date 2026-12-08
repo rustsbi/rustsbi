@@ -19,16 +19,21 @@ pub unsafe fn write_mhpmcounter(counter: HpmCounter, value: u64) {
 
 /// Returns the number of consecutive writable bits starting at bit zero of a stopped counter.
 ///
-/// `N` must be in `3..=31`. On success the counter holds its original value.
+/// On success the counter holds its original value.
 /// An illegal instruction during restoration can leave the probed word modified.
 ///
 /// # Safety
 ///
 /// 1. Establish the [machine-trap recovery ABI](crate::recovery).
 /// 2. Exclusively own this counter and keep it stopped throughout the probe.
+pub unsafe fn measure_stopped_mhpmcounter(counter: HpmCounter) -> Result<u8, AccessError> {
+    // SAFETY: The caller owns the selected counter and keeps it stopped.
+    match_hpm_counter!(counter, N => unsafe { measure_stopped_counter::<N>() })
+}
+
 // Keep the 29 probes from accumulating their debug-build locals in one frame.
 #[inline(never)]
-pub unsafe fn measure_stopped_mhpmcounter<const N: u8>() -> Result<u8, AccessError> {
+unsafe fn measure_stopped_counter<const N: u8>() -> Result<u8, AccessError> {
     macro_rules! exchange {
         ($number:expr, $value:expr) => {{
             let previous: usize;

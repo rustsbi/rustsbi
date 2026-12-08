@@ -1,10 +1,10 @@
 //! Indexed access to machine physical memory protection words.
 
 use super::{Pmpaddr, Pmpcfg};
-use crate::{Read, Write};
+use crate::{AccessError, Read, Write};
 
 macro_rules! pmp_word_access {
-    ($read:ident, $write:ident, $register:ident; $($index:literal),+ $(,)?) => {
+    ($read:ident, $write:ident, $try_read:ident, $try_write:ident, $register:ident; $($index:literal),+ $(,)?) => {
         #[doc = concat!("Reads [`", stringify!($register), "`] at the given CSR index.")]
         ///
         /// Returns `None` for an index unavailable at this XLEN.
@@ -40,15 +40,55 @@ macro_rules! pmp_word_access {
                 _ => false,
             }
         }
+
+        #[doc = concat!("Reads [`", stringify!($register), "`] at the given CSR index with trap recovery.")]
+        ///
+        /// Returns `Ok(None)` for an index unavailable at this XLEN and
+        /// `Err(AccessError::IllegalInstruction)` if the register traps.
+        ///
+        /// # Safety
+        ///
+        /// Establish the [machine-trap recovery ABI](crate::recovery) and run in M-mode.
+        #[inline]
+        pub unsafe fn $try_read(index: u8) -> Result<Option<usize>, AccessError> {
+            match index {
+                $($index => {
+                    // SAFETY: The caller established the recovery ABI in M-mode.
+                    unsafe { $register::<$index>::try_read() }.map(Some)
+                },)+
+                _ => Ok(None),
+            }
+        }
+
+        #[doc = concat!("Writes [`", stringify!($register), "`] at the given CSR index with trap recovery.")]
+        ///
+        /// Returns `Ok(false)` for an index unavailable at this XLEN and
+        /// `Err(AccessError::IllegalInstruction)` if the register traps.
+        ///
+        /// # Safety
+        ///
+        /// Establish the [machine-trap recovery ABI](crate::recovery) and uphold the
+        /// write invariants of the selected register when implemented.
+        #[inline]
+        pub unsafe fn $try_write(index: u8, value: usize) -> Result<bool, AccessError> {
+            match index {
+                $($index => {
+                    // SAFETY: The caller established recovery and write invariants.
+                    unsafe { $register::<$index>::try_write(value) }?;
+                    Ok(true)
+                },)+
+                _ => Ok(false),
+            }
+        }
     };
 }
 
 #[cfg(target_pointer_width = "32")]
-pmp_word_access!(read_pmpcfg, write_pmpcfg, Pmpcfg; 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+pmp_word_access!(read_pmpcfg, write_pmpcfg, try_read_pmpcfg, try_write_pmpcfg, Pmpcfg; 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
 #[cfg(target_pointer_width = "64")]
-pmp_word_access!(read_pmpcfg, write_pmpcfg, Pmpcfg; 0, 2, 4, 6, 8, 10, 12, 14);
+pmp_word_access!(read_pmpcfg, write_pmpcfg, try_read_pmpcfg, try_write_pmpcfg, Pmpcfg; 0, 2, 4, 6, 8, 10, 12, 14);
 
-pmp_word_access!(read_pmpaddr, write_pmpaddr, Pmpaddr;
+pmp_word_access!(read_pmpaddr, write_pmpaddr, try_read_pmpaddr, try_write_pmpaddr, Pmpaddr;
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
     32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
