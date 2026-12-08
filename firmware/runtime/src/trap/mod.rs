@@ -41,7 +41,7 @@ pub fn set_exception_observer(observer: fn(Exception)) -> Result<()> {
     });
     installed
         .then_some(())
-        .ok_or(RuntimeError::AlreadyInitialized)
+        .ok_or(RuntimeError::AlreadyAvailable)
 }
 
 #[inline]

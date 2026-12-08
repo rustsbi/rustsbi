@@ -1,10 +1,10 @@
-//! Allwinner SoC capabilities and custom-CSR mechanisms.
-//!
-//! Each submodule exposes one root-compatible capability plus the fixed
-//! resources and machine-mode mechanisms authorized by that capability.
+//! Allwinner SoC capabilities and vendor FDT register helpers.
 
 pub mod v821;
 pub mod v861;
+
+pub use v821::AllwinnerV821Soc;
+pub use v861::AllwinnerV861Soc;
 
 use fdt::node::FdtNode;
 
@@ -33,9 +33,10 @@ pub fn rtc_v203_gprcm<'tree>(
         return Ok(None);
     };
     let ([start_bytes, len_bytes], []) = bytes.as_chunks::<8>() else {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     };
-    let start = usize::try_from(u64::from_be_bytes(*start_bytes)).map_err(|_| Error::InvalidArgs)?;
-    let len = usize::try_from(u64::from_be_bytes(*len_bytes)).map_err(|_| Error::InvalidArgs)?;
+    let start =
+        usize::try_from(u64::from_be_bytes(*start_bytes)).map_err(|_| Error::InvalidParam)?;
+    let len = usize::try_from(u64::from_be_bytes(*len_bytes)).map_err(|_| Error::InvalidParam)?;
     RegRange::from_start_len(PhysAddr::new(start), len).map(Some)
 }

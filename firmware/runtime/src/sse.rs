@@ -58,7 +58,7 @@ pub fn install(callbacks: &'static dyn EventCallbacks) -> Result<()> {
         installed = true;
         callbacks
     });
-    installed.then_some(()).ok_or(Error::AlreadyInitialized)
+    installed.then_some(()).ok_or(Error::AlreadyAvailable)
 }
 
 /// Publishes whether an event is ready to run on `hart`.
@@ -88,7 +88,7 @@ pub(crate) fn take_pending(
     }
     let callbacks = *CALLBACKS.get()?;
     let (pc, arg) = callbacks.take_pending(irq, &mut capture)?;
-    Some((HartId::current().expect("BUG: current hart not in topology"), pc, arg))
+    Some((HartId::current(), pc, arg))
 }
 
 pub(crate) fn pmu_overflow(irq: &DisabledLocalIrqGuard) -> bool {

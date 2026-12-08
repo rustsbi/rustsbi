@@ -1,10 +1,7 @@
 //! Supervisor timer comparison registers, platform machine timers, and time reads.
 
-mod routing;
 mod sstc;
 mod tick;
-
-pub use routing::{TimerGroupPlan, plan_timer_group};
 
 use alloc::boxed::Box;
 use csr::{
@@ -40,7 +37,7 @@ impl Timer {
 
     /// Sets the current hart's supervisor deadline (`u64::MAX` cancels it).
     pub fn set_deadline(&self, deadline: u64) -> Result<()> {
-        let current_hart = HartId::current().expect("BUG: current hart not in topology");
+        let current_hart = HartId::current();
         match (self.sstc(current_hart), &self.device) {
             (Some(sstc), _) => {
                 sstc.set_deadline(deadline);
@@ -69,26 +66,24 @@ pub fn init(device: Option<Box<dyn TimerDevice>>) -> Result<()> {
     TIMER.call_once(|| {
         let timer = Timer {
             device,
-            harts: PerHart::new(|_| HartTimer::default())
-                .expect("BUG: topology must be published before timer::init"),
+            harts: PerHart::new(|_| HartTimer::default()),
         };
         let irq = irq::disable_local();
         timer
             .harts
-            .get(HartId::current().expect("BUG: current hart not in topology"))
+            .get(HartId::current())
             .tick
             .call_once(|| Tick::detect(&irq));
         initialized = true;
         timer
     });
-    initialized.then_some(()).ok_or(Error::AlreadyInitialized)
+    initialized.then_some(()).ok_or(Error::AlreadyAvailable)
 }
 
 /// Initializes supervisor timer support for the current hart.
-/// Initializes timer hardware on the current hart.
-pub fn init_hart(irq: &DisabledLocalIrqGuard) -> Result<()> {
+pub(crate) fn init_hart(irq: &DisabledLocalIrqGuard) -> Result<()> {
     let timer = TIMER.get().ok_or(Error::InvalidState)?;
-    let hart = HartId::current().expect("BUG: current hart not in topology");
+    let hart = HartId::current();
     let state = timer.harts.get(hart);
     if let Some(device) = &timer.device
         && !Mie::read().get(Mie::MTIE)
@@ -106,13 +101,13 @@ pub fn init_hart(irq: &DisabledLocalIrqGuard) -> Result<()> {
 /// Returns the initialized timer available to the current hart, if present.
 pub fn get() -> Option<&'static Timer> {
     let timer = TIMER.get()?;
-    (timer.device.is_some() || timer.sstc(HartId::current().expect("BUG: current hart not in topology")).is_some()).then_some(timer)
+    (timer.device.is_some() || timer.sstc(HartId::current()).is_some()).then_some(timer)
 }
 
 /// Reads this hart's `time` CSR or the platform timer's counter, if available.
 pub fn now() -> Result<Option<u64>> {
     let timer = TIMER.get().ok_or(Error::InvalidState)?;
-    let state = timer.harts.get(HartId::current().expect("BUG: current hart not in topology"));
+    let state = timer.harts.get(HartId::current());
     let tick = match state.tick.get().copied() {
         Some(tick) => tick,
         None => {

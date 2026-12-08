@@ -37,8 +37,8 @@ pub(crate) fn configure_aia(
     machine_files: Option<PhysAddrRange>,
     hart_index_bits: u32,
 ) -> Result<[PhysAddrRange; 3]> {
-    let aplic = machine_aplic.ok_or(Error::InvalidArgs)?;
-    let imsic = machine_files.ok_or(Error::InvalidArgs)?;
+    let aplic = machine_aplic.ok_or(Error::InvalidParam)?;
+    let imsic = machine_files.ok_or(Error::InvalidParam)?;
     let clint = match clint {
         Some(range) => range,
         None => PhysAddrRange::from_start_len(CLINT_BASE, CLINT_SIZE)?,
@@ -73,14 +73,14 @@ impl EncodedMsiAddress {
 
     fn encode(base: PhysAddr, hart_index_bits: u32) -> Result<Self> {
         if hart_index_bits > MAX_HART_INDEX_BITS || !base.is_aligned_to(PAGE_SIZE) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
 
         let base_ppn = base.as_u64() >> PAGE_SHIFT;
         if base_ppn & low_bits_mask(hart_index_bits) != 0
             || base_ppn >> u32::BITS > low_bits_mask(HIGH_PPN_WIDTH)
         {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
 
         let high = ((base_ppn >> u32::BITS) as u32) | (hart_index_bits << HART_INDEX_WIDTH_SHIFT);

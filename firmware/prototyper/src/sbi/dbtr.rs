@@ -41,13 +41,12 @@ pub(super) struct SbiDbtr {
 impl SbiDbtr {
     pub(super) fn new() -> Self {
         Self {
-            harts: PerHart::new(|_| SpinLock::new(HartState::default()))
-                .expect("BUG: topology must be published before SbiDbtr::new"),
+            harts: PerHart::new(|_| SpinLock::new(HartState::default())),
         }
     }
 
     fn with_shmem(&self, f: impl FnOnce(&mut [Trigger], Shmem) -> Result<(), SbiRet>) -> SbiRet {
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         let mut state = self.harts.get(hart).lock();
         let Some(ram) = state.shmem else {
             return SbiRet::no_shmem();
@@ -66,7 +65,7 @@ impl SbiDbtr {
         triggers_mask: TriggerMask,
         mut f: impl FnMut(&mut Trigger) -> Result<()>,
     ) -> SbiRet {
-        let mut state = self.harts.get(HartId::current().expect("BUG: current hart not in topology")).lock();
+        let mut state = self.harts.get(HartId::current()).lock();
         let triggers = state.triggers();
         let (mask, base) = triggers_mask.into_inner();
         let selected = (0..usize::BITS as usize)
@@ -94,7 +93,7 @@ impl Dbtr for SbiDbtr {
     }
 
     fn num_triggers(&self, tdata1: usize) -> usize {
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         let mut state = self.harts.get(hart).lock();
         let triggers = state.triggers();
         if tdata1 == 0 {
@@ -116,7 +115,7 @@ impl Dbtr for SbiDbtr {
         if flags != 0 {
             return SbiRet::invalid_param();
         }
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         let mut state = self.harts.get(hart).lock();
         if shmem::is_disable_sentinel(shared_memory) {
             state.shmem = None;
@@ -300,7 +299,7 @@ fn at(ret: SbiRet, i: usize) -> SbiRet {
 
 fn config_error(error: Error) -> SbiRet {
     match error {
-        Error::InvalidArgs => SbiRet::invalid_param(),
+        Error::InvalidParam => SbiRet::invalid_param(),
         Error::NotSupported => SbiRet::not_supported(),
         _ => SbiRet::failed(),
     }

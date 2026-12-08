@@ -2,16 +2,80 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::ItemFn;
+use syn::{Expr, ItemFn, Token, parse::Parser};
+
+struct EntryArgs {
+    stack_size: Expr,
+    hart_capacity: Expr,
+    link_start: Expr,
+    config: Expr,
+    warm_boot: Expr,
+}
+
+fn parse_args(attribute: TokenStream) -> syn::Result<EntryArgs> {
+    let mut stack_size = None;
+    let mut hart_capacity = None;
+    let mut link_start = None;
+    let mut config = None;
+    let mut warm_boot = None;
+
+    let set_once = |slot: &mut Option<Expr>, name: &str, meta: syn::meta::ParseNestedMeta<'_>| {
+        if slot.is_some() {
+            return Err(meta.error(format!("duplicate `#[entry]` argument `{name}`")));
+        }
+        let _: Token![=] = meta.input.parse()?;
+        *slot = Some(meta.input.parse()?);
+        Ok(())
+    };
+
+    let parser = syn::meta::parser(|meta| {
+        if meta.path.is_ident("stack_size") {
+            set_once(&mut stack_size, "stack_size", meta)
+        } else if meta.path.is_ident("hart_capacity") {
+            set_once(&mut hart_capacity, "hart_capacity", meta)
+        } else if meta.path.is_ident("link_start") {
+            set_once(&mut link_start, "link_start", meta)
+        } else if meta.path.is_ident("config") {
+            set_once(&mut config, "config", meta)
+        } else if meta.path.is_ident("warm_boot") {
+            set_once(&mut warm_boot, "warm_boot", meta)
+        } else {
+            Err(meta.error(
+                "unsupported `#[entry]` argument; expected `stack_size`, `hart_capacity`, `link_start`, `config`, or `warm_boot`",
+            ))
+        }
+    });
+    parser.parse2(attribute)?;
+
+    let missing = |name| {
+        syn::Error::new(
+            proc_macro2::Span::call_site(),
+            format!("`#[entry]` requires `{name} = ...`"),
+        )
+    };
+    Ok(EntryArgs {
+        stack_size: stack_size.ok_or_else(|| missing("stack_size"))?,
+        hart_capacity: hart_capacity.ok_or_else(|| missing("hart_capacity"))?,
+        link_start: link_start.ok_or_else(|| missing("link_start"))?,
+        config: config.ok_or_else(|| missing("config"))?,
+        warm_boot: warm_boot.ok_or_else(|| missing("warm_boot"))?,
+    })
+}
 
 pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    if !attribute.is_empty() {
-        return quote! { compile_error!("`entry` does not accept arguments"); };
-    }
+    let args = match parse_args(attribute) {
+        Ok(args) => args,
+        Err(error) => return error.to_compile_error(),
+    };
     let Ok(policy) = syn::parse2::<ItemFn>(item) else {
         return quote! { compile_error!("`entry` can be applied only to a function"); };
     };
     let policy_name = &policy.sig.ident;
+    let stack_size = &args.stack_size;
+    let hart_capacity = &args.hart_capacity;
+    let link_start = &args.link_start;
+    let config = &args.config;
+    let warm_boot = &args.warm_boot;
     let start = include_str!("entry/start.S");
     let relocation = include_str!("entry/relocation.S");
 
@@ -21,92 +85,63 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
         const _: () = {
             #[used]
             #[unsafe(link_section = ".bss.stack")]
-            static BOOT_STACK: runtime::boot::BootStack<
-                { crate::cfg::STACK_SIZE_PER_HART },
-            > = runtime::boot::BootStack::uninit();
+            static BOOT_STACK: ::runtime::__private::BootStack<{ #stack_size }> =
+                ::runtime::__private::BootStack::uninit();
 
             // Keep contested startup signals on dedicated 64-byte cache lines so
             // spinning harts cannot invalidate LR/SC reservations on neighboring
-            // `.bss` atomics such as `BOOT_HART` on high-core-count SMP systems.
+            // `.bss` atomics on high-core-count SMP systems.
             #[expect(dead_code, reason = "field accessed via sym in start.S")]
             #[repr(C, align(64))]
             struct BootSignal(::core::sync::atomic::AtomicU32);
 
             static BOOT_LOCK: BootSignal = BootSignal(::core::sync::atomic::AtomicU32::new(0));
             static BOOT_READY: BootSignal = BootSignal(::core::sync::atomic::AtomicU32::new(0));
-            static BOOT_INFO: spin::Mutex<Option<crate::firmware::BootInfo>> = spin::Mutex::new(None);
-            static BOOT_HART: spin::Once<usize> = spin::Once::new();
+            const COLDBOOT_FN: fn(&::runtime::boot::BootInfo) -> ::runtime::boot::ColdbootHandoff =
+                #policy_name;
+            const WARMBOOT_FN: fn() -> ::runtime::hart::IsaExtensions = #warm_boot;
+            const CONFIG_FN: fn() -> ::runtime::boot::BootConfig = #config;
 
-            // Called only under BOOT_LOCK, before any hart enters policy.
-            extern "C" fn initialize(
+            // Called only under BOOT_LOCK, before any hart enters coldboot or warmboot.
+            extern "C" fn bootstrap(
                 hart_id: usize,
-                device_tree: runtime::DeviceTreeHandoff,
+                fdt_address: usize,
                 dynamic_info_address: usize,
             ) -> usize {
-                // SAFETY: In dynamic mode the entry contract keeps this hart's
-                // loader record readable and authorizes its next-stage target.
-                let mut boot = unsafe { crate::firmware::BootInfo::from_entry(dynamic_info_address) };
-                // Inspecting an FDT with NOP tokens can allocate during selection.
-                crate::heap::init();
-                if !boot.select_boot_hart(hart_id, device_tree)
-                    .expect("firmware entry rejected the platform description") {
-                    return 0;
-                }
-                let (_, next_stage_entry) = boot.next_stage();
-                let handoff = boot.dynamic_info_range();
-                // SAFETY: The loader's entry contract grants exclusive RAM
-                // for firmware and stacks. BOOT_LOCK serializes candidates;
-                // BOOT_READY remains clear until this Rust frame is retired.
-                unsafe {
-                    runtime::boot::initialize_stacks(
+                // SAFETY: BOOT_LOCK serializes candidates. The loader supplies the
+                // device tree, reserved memory, and an authorized next-stage target.
+                let elected = unsafe {
+                    ::runtime::__private::bootstrap_boot_hart(
                         &BOOT_STACK,
-                        crate::cfg::HART_CAPACITY,
-                        boot.platform_description_mut(),
-                        next_stage_entry,
-                        handoff,
+                        #hart_capacity,
+                        ::runtime::__private::BootArgs {
+                            hart_id,
+                            fdt_address,
+                            dynamic_info_address,
+                        },
+                        CONFIG_FN(),
                     )
-                }.expect("firmware could not initialize its hart topology");
-                BOOT_HART.call_once(|| hart_id);
-                *BOOT_INFO.lock() = Some(boot);
-                1
+                }
+                .expect("firmware entry rejected the platform description");
+                usize::from(elected)
             }
 
-            /// Invokes firmware policy with the decoded boot handoff.
-            #[doc(hidden)]
-            #[unsafe(export_name = "__rustsbi_prototyper_main")]
-            extern "C" fn __rustsbi_prototyper_main(
-                hart_id: usize,
-                _device_tree: runtime::DeviceTreeHandoff,
-                dynamic_info_address: usize,
-            ) {
-                // SAFETY: Startup has selected this hart's Runtime stack;
-                // machine interrupts are masked and mscratch is zero.
-                unsafe { runtime::boot::prepare_traps() };
-                let policy_entry: fn(crate::firmware::BootInfo) = #policy_name;
-                let boot = if BOOT_HART.get().copied() == Some(hart_id) {
-                    BOOT_INFO.lock().take().expect("boot handoff consumed once")
-                } else {
-                    // SAFETY: The same loader contract covers a secondary hart's
-                    // later copy of its own dynamic record.
-                    unsafe { crate::firmware::BootInfo::from_entry(dynamic_info_address) }
-                };
-                policy_entry(boot)
+            /// Runs Runtime's coldboot or warmboot flow and invokes the firmware entry callback.
+            extern "C" fn entry_main(is_boot_hart: bool) -> ! {
+                // SAFETY: Startup selected this hart's Runtime stack with
+                // machine interrupts masked, MPRV clear, and mscratch zero.
+                unsafe {
+                    ::runtime::__private::boot_hart(is_boot_hart, COLDBOOT_FN, WARMBOOT_FN)
+                }
             }
 
-            /// Applies the linker's relative relocations before Rust memory is
-            /// initialized.
-            ///
-            /// # Safety
-            ///
-            /// Called exactly once by the elected bootstrap hart from `_start`,
-            /// before BSS, stacks, or any Rust reference exist.
-            #[doc(hidden)]
+            /// Applies the linker's relative relocations before Rust memory is initialized.
             #[unsafe(naked)]
             unsafe extern "C" fn relocation_update() {
                 ::core::arch::naked_asm!(
                     #relocation,
                     R_RISCV_RELATIVE = const R_RISCV_RELATIVE,
-                    START_ADDRESS = const crate::cfg::SBI_LINK_START_ADDRESS,
+                    START_ADDRESS = const #link_start,
                     XLEN = const usize::BITS,
                 )
             }
@@ -114,47 +149,21 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
             const R_RISCV_RELATIVE: usize = 3;
 
             /// Enters firmware through the architectural boot protocol.
-            ///
-            /// # Safety
-            ///
-            /// - Enter in M-mode with `mstatus.MIE` and `MPRV` clear.
-            ///   All entering harts must see coherent firmware memory and support
-            ///   the word atomics and `FENCE.I` used during startup.
-            ///   Give startup exclusive writable storage for its synchronization
-            ///   words in `.text.entry`, relocation targets, BSS and the secondary
-            ///   hart stacks immediately after the linked image.
-            /// - Pass the DTB address in `a1`. Startup reads the hart ID from `mhartid`.
-            ///   In dynamic mode, `a2` must name a word-aligned, initialized v1
-            ///   (five-word) or v2 (six-word) record, readable and unchanged until
-            ///   that hart finishes copying it. Authorize its target in the specified
-            ///   privilege mode. An M-mode payload must preserve live firmware memory.
-            /// - Every DTB used for discovery must describe the actual hardware
-            ///   and remain readable and unchanged until handoff consumes it.
-            ///   Give the selected board policy control of its PMP entries
-            ///   and any cache, memory-attribute and interrupt controls it programs.
-            /// - Provide exclusive writable DTB storage at the configured destination.
-            ///   Without one, each candidate that inspects its incoming `a1` needs
-            ///   a readable FDT there with writable capacity of `totalsize + 1024` bytes.
-            ///   Keep the selected destination live through next-stage use and
-            ///   disjoint from firmware, all hart stacks, the next-stage image
-            ///   and other live objects except the source FDT.
-            #[doc(hidden)]
             #[unsafe(naked)]
             #[unsafe(link_section = ".text.entry")]
             #[unsafe(export_name = "_start")]
-            unsafe extern "C" fn __rustsbi_prototyper_start() -> ! {
+            unsafe extern "C" fn entry_start() -> ! {
                 ::core::arch::naked_asm!(
                     #start,
-                    early_vector = sym runtime::boot::fail_stop,
+                    early_vector = sym ::runtime::__private::halt_hart,
                     relocation_update = sym relocation_update,
-                    locate_stack = sym runtime::boot::locate_stack,
+                    locate_stack = sym ::runtime::__private::locate_stack,
                     boot_stack = sym BOOT_STACK,
-                    stack_size = const crate::cfg::STACK_SIZE_PER_HART,
+                    stack_size = const #stack_size,
                     boot_lock = sym BOOT_LOCK,
                     boot_ready = sym BOOT_READY,
-                    initialize = sym initialize,
-                    main = sym __rustsbi_prototyper_main,
-                    warmboot = sym runtime::boot::warmboot,
+                    bootstrap = sym bootstrap,
+                    main = sym entry_main,
                     XLEN = const usize::BITS,
                 )
             }

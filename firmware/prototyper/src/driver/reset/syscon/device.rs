@@ -40,15 +40,15 @@ impl ResetDevice for SysconReset {
             (ResetType::Shutdown, ResetReason::NoReason | ResetReason::SystemFailure) => self
                 .poweroff
                 .as_ref()
-                .map_or(Err(Error::InvalidArgs), SysconAction::execute),
+                .map_or(Err(Error::InvalidParam), SysconAction::execute),
             (
                 ResetType::ColdReboot | ResetType::WarmReboot,
                 ResetReason::NoReason | ResetReason::SystemFailure,
             ) => self
                 .reboot
                 .as_ref()
-                .map_or(Err(Error::InvalidArgs), SysconAction::execute),
-            _ => Err(Error::InvalidArgs),
+                .map_or(Err(Error::InvalidParam), SysconAction::execute),
+            _ => Err(Error::InvalidParam),
         }
     }
 }
@@ -85,15 +85,15 @@ impl SysconAction {
         // Order earlier memory and device accesses before issuing reset.
         io_barrier();
         let Ok(old) = self.registers.read::<u32>(0) else {
-            return Err(Error::IoError);
+            return Err(Error::Io);
         };
         let value = (u32::from_le(old) & !self.mask) | (self.value & self.mask);
         if self.registers.write(0, value.to_le()).is_err() {
-            return Err(Error::IoError);
+            return Err(Error::Io);
         }
         io_barrier();
         // A successful reset never returns; reaching this point is an I/O
         // failure.
-        Err(Error::IoError)
+        Err(Error::Io)
     }
 }

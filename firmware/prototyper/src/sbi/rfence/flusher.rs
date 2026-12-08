@@ -151,15 +151,15 @@ impl FenceFlusher {
     /// Allocates per-hart mailboxes, registers the RFENCE IPI handler, and returns the service.
     pub(super) fn init(ipi: &'static Ipi) -> Result<&'static Self> {
         let mut initialized = false;
-        let flusher = FLUSHER.try_call_once(|| -> Result<Self> {
+        let flusher = FLUSHER.call_once(|| {
             initialized = true;
-            Ok(Self {
+            Self {
                 ipi,
-                mailboxes: PerHart::new(|_| HartMailbox::new())?,
-            })
-        })?;
+                mailboxes: PerHart::new(|_| HartMailbox::new()),
+            }
+        });
         if !initialized {
-            return Err(Error::AlreadyInitialized);
+            return Err(Error::AlreadyAvailable);
         }
         ipi.register(IpiEvent::Rfence, handle_ipi)?;
         Ok(flusher)

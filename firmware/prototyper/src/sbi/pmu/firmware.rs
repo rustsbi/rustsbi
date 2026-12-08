@@ -189,13 +189,13 @@ static FIRMWARE_PMU: Once<FirmwarePmu> = Once::new();
 impl FirmwarePmu {
     pub(super) fn init() -> Result<&'static Self> {
         let mut initialized = false;
-        let pmu = FIRMWARE_PMU.try_call_once(|| -> Result<Self> {
+        let pmu = FIRMWARE_PMU.call_once(|| {
             initialized = true;
-            Ok(Self {
-                per_hart: PerHart::new(|_| SpinLock::new(FirmwareCounters::new()))?,
-            })
-        })?;
-        initialized.then_some(pmu).ok_or(Error::AlreadyInitialized)
+            Self {
+                per_hart: PerHart::new(|_| SpinLock::new(FirmwareCounters::new())),
+            }
+        });
+        initialized.then_some(pmu).ok_or(Error::AlreadyAvailable)
     }
 
     pub(super) fn get() -> Option<&'static Self> {
@@ -261,9 +261,7 @@ impl FirmwarePmu {
 
     #[inline]
     pub(super) fn record_current(&self, event: FirmwareEvent) {
-        if let Ok(hart) = HartId::current() {
-            self.per_hart.get(hart).lock().record(event);
-        }
+        self.per_hart.get(HartId::current()).lock().record(event);
     }
 
     pub(super) fn reset_hart(&self, hart: HartId) {

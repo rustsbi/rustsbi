@@ -23,8 +23,8 @@ impl Ipi {
 
     /// Wakes `target` with a hardware IPI if it is not the current hart.
     pub fn wake_hart(&self, target: HartId) -> Result<()> {
-        if target != HartId::current().expect("BUG: current hart not in topology") {
-            self.send_hardware_ipi(target).map_err(|_| Error::IoError)?;
+        if target != HartId::current() {
+            self.send_hardware_ipi(target).map_err(|_| Error::Io)?;
         }
         Ok(())
     }

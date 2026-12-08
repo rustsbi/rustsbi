@@ -1,350 +1,262 @@
-//! Per-hart lifecycle state and staged handoff storage.
+//! Hart lifecycle state machine, parking loop, and start/stop/suspend transitions.
 
-use super::{HartId, HartState, StartError, current_hart};
-use crate::boot::NextStage;
-use crate::irq::LocalIrqDisabled;
-use alloc::boxed::Box;
-use core::cell::UnsafeCell;
-use core::hint::spin_loop;
-use core::marker::PhantomData;
-use core::ops::Deref;
-use core::sync::atomic::{AtomicU8, Ordering};
-use spin::Once;
+use csr::{
+    Read,
+    standard::isa::{privileged::machine::Misa, values::status::Privilege},
+};
 
-// Private Runtime encodings.
-const INTERNAL_STATE_STARTED: u8 = 0;
-const INTERNAL_STATE_STOPPED: u8 = 1;
-const INTERNAL_STATE_START_PENDING: u8 = 2;
-const INTERNAL_STATE_SUSPENDED_RETENTIVE: u8 = 4;
-const INTERNAL_STATE_RESUME_PENDING: u8 = 6;
-const INTERNAL_STATE_SUSPENDED_NONRETENTIVE: u8 = 7;
-// This start claimed state is different from the SBI standard,
-// because hart start may fail when vendor defined hardware `wakeup::wake` fails.
-// In this case the start request should be reverted before it converts
-// into `INTERNAL_STATE_START_PENDING`.
-const INTERNAL_STATE_START_CLAIMED: u8 = u8::MAX;
+use super::{HartId, hart_local, stage::StageEntry, topology, wakeup};
+use crate::{
+    Error, Result, instruction, ipi, irq,
+    memory::{PhysAddr, SupervisorMap},
+    pmp::PmpLayout,
+    sync::SpinLock,
+};
 
-#[repr(align(128))]
-pub(super) struct HartStateCell {
-    state: AtomicU8,
-    handoff: UnsafeCell<Option<Handoff>>,
+#[derive(Clone, Copy)]
+enum SlotState {
+    Stopped,
+    StartPending(StageEntry),
+    Started { machine_payload: bool },
+    Suspended,
+    ResumePending,
 }
 
-enum Handoff {
-    Start(NextStage),
-    Resume { stage: NextStage, prepare: fn() },
+hart_local! {
+    static HART_STATE: SpinLock<SlotState> = SpinLock::new(SlotState::Stopped);
 }
 
-impl HartStateCell {
-    /// Claims the vacant start handoff entry for a stopped hart.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StartError::AlreadyStarted`] if the hart is started, or
-    /// [`StartError::InvalidState`] for any other non-stopped state.
+/// Protocol-independent hart lifecycle state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HartState {
+    /// The hart is physically powered-up and executing normally.
+    Started,
+    /// The hart is waiting for a start, possibly in hardware reset.
+    Stopped,
+    /// Another hart requested a start from `Stopped`; the hart has yet to reach `Started`.
+    StartPending,
+    /// The hart is suspended and waiting for a wake event.
+    Suspended,
+    /// A wake event occurred in `Suspended`, and the hart is returning to `Started`.
+    ResumePending,
+}
+
+impl HartId {
+    /// Reads this hart's protocol-independent lifecycle state.
     #[inline]
-    pub(super) fn try_claim_start(&self) -> Result<VacantHandoffEntry<'_>, StartError> {
-        self.try_mark_start_claimed()
-            .map_err(|state| match state {
-                INTERNAL_STATE_STARTED => StartError::AlreadyStarted,
-                _ => StartError::InvalidState,
-            })?;
-        Ok(VacantHandoffEntry { cell: self })
+    pub fn state(self) -> HartState {
+        match *HART_STATE.get(self).lock() {
+            SlotState::Started { .. } => HartState::Started,
+            SlotState::Stopped => HartState::Stopped,
+            SlotState::StartPending(_) => HartState::StartPending,
+            SlotState::Suspended => HartState::Suspended,
+            SlotState::ResumePending => HartState::ResumePending,
+        }
     }
 
-    /// Completes a non-retentive resume after staging the return context.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(())` if the state is not `RESUME_PENDING`.
+    /// Returns whether this hart can receive ordinary firmware IPIs.
     #[inline]
-    pub(super) fn complete_nonretentive_resume(&self) -> Result<(), ()> {
-        self.mark_started(INTERNAL_STATE_RESUME_PENDING)
-            .map(|_| ())
-            .map_err(|_| ())
+    pub fn can_receive_ipi(self) -> bool {
+        matches!(
+            *HART_STATE.get(self).lock(),
+            SlotState::Started {
+                machine_payload: false
+            } | SlotState::Suspended
+        )
     }
 
-    /// Returns the current state, reporting a claimed start as [`HartState::StartPending`].
-    #[inline]
-    pub(super) fn get(&self) -> HartState {
-        decode_state(self.load_state())
-    }
-
-    /// Returns the current state, spinning until any claimed start is published or canceled.
-    #[inline]
-    pub(super) fn wait(&self) -> HartState {
-        loop {
-            match self.load_state() {
-                INTERNAL_STATE_START_CLAIMED => spin_loop(),
-                state => return decode_state(state),
+    /// Requests that a stopped hart enter S-mode with its hart ID and `opaque` in `a0`/`a1`.
+    pub fn start(self, start_addr: PhysAddr, opaque: usize) -> Result<()> {
+        let pmp = PmpLayout::get().ok_or(Error::InvalidState)?;
+        SupervisorMap::get()?.validate_entry(start_addr, pmp)?;
+        let entry = StageEntry::supervisor(start_addr, opaque);
+        {
+            let mut slot = HART_STATE.get(self).lock();
+            match *slot {
+                SlotState::Stopped => *slot = SlotState::StartPending(entry),
+                SlotState::Started { .. } => return Err(Error::AlreadyAvailable),
+                _ => return Err(Error::InvalidState),
             }
         }
-    }
-
-}
-
-// Internal helpers.
-impl HartStateCell {
-    /// Creates a hart state cell representing an initialized stopped hart.
-    #[inline]
-    const fn new() -> Self {
-        Self {
-            state: AtomicU8::new(INTERNAL_STATE_STOPPED),
-            handoff: UnsafeCell::new(None),
+        if let Err(error) = wakeup::wake_target(self) {
+            let mut slot = HART_STATE.get(self).lock();
+            if matches!(*slot, SlotState::StartPending(_)) {
+                *slot = SlotState::Stopped;
+                return Err(error);
+            }
         }
-    }
-
-    #[inline]
-    fn load_state(&self) -> u8 {
-        self.state.load(Ordering::Acquire)
-    }
-
-    #[inline]
-    fn try_mark_start_claimed(&self) -> Result<u8, u8> {
-        self.state.compare_exchange(
-            INTERNAL_STATE_STOPPED,
-            INTERNAL_STATE_START_CLAIMED,
-            Ordering::Acquire,
-            Ordering::Relaxed,
-        )
-    }
-
-    /// Publishes the start handoff after the caller has written it.
-    #[inline]
-    fn mark_start_pending(&self) {
-        self.state
-            .store(INTERNAL_STATE_START_PENDING, Ordering::Release);
-    }
-
-    /// Marks a hart as started only if its start handoff is pending.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(())` if the state is not `START_PENDING`.
-    #[inline]
-    fn try_mark_started(&self) -> Result<u8, ()> {
-        self.state
-            .compare_exchange(
-                INTERNAL_STATE_START_PENDING,
-                INTERNAL_STATE_STARTED,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            )
-            .map_err(|_| ())
-    }
-
-    #[inline]
-    fn mark_started(&self, expected: u8) -> Result<u8, u8> {
-        self.state.compare_exchange(
-            expected,
-            INTERNAL_STATE_STARTED,
-            Ordering::Release,
-            Ordering::Relaxed,
-        )
-    }
-
-    #[inline]
-    fn try_mark_resume_pending(&self) -> Result<u8, ()> {
-        self.state
-            .compare_exchange(
-                INTERNAL_STATE_SUSPENDED_NONRETENTIVE,
-                INTERNAL_STATE_RESUME_PENDING,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            )
-            .map_err(|_| ())
-    }
-}
-
-/// A value associated with the hart that created this handle.
-pub(super) struct Current<T> {
-    value: T,
-    _local: PhantomData<*mut ()>,
-}
-
-impl<T: Deref> Deref for Current<T> {
-    type Target = T::Target;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        self.value.deref()
-    }
-}
-
-impl Current<&'static HartStateCell> {
-    /// Marks the hart as started and returns its execution target.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(())` if the state is not `START_PENDING`.
-    #[inline]
-    pub(super) fn try_start(&self, _irq: &LocalIrqDisabled) -> Result<NextStage, ()> {
-        self.try_mark_started()?;
-        // SAFETY: The CAS acquired the published target for the interrupt-masked owning hart.
-        let Some(Handoff::Start(stage)) = (unsafe { (*self.handoff.get()).take() }) else {
-            unreachable!("start state without staged start handoff");
-        };
-        Ok(stage)
-    }
-
-    /// Marks the current hart stopped if it is started.
-    #[inline]
-    pub(super) fn try_mark_stopped(&self, _irq: &LocalIrqDisabled) -> Result<(), ()> {
-        self.state
-            .compare_exchange(
-                INTERNAL_STATE_STARTED,
-                INTERNAL_STATE_STOPPED,
-                Ordering::Release,
-                Ordering::Relaxed,
-            )
-            .map(|_| ())
-            .map_err(|_| ())
-    }
-
-    /// Publishes retentive suspend and returns a handle to finish it.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(())` if the hart is not `STARTED`.
-    #[inline]
-    pub(super) fn try_suspend_retentive<'a>(
-        &self,
-        irq: &'a LocalIrqDisabled,
-    ) -> Result<RetentiveSuspend<'a>, ()> {
-        self.state
-            .compare_exchange(
-                INTERNAL_STATE_STARTED,
-                INTERNAL_STATE_SUSPENDED_RETENTIVE,
-                Ordering::Release,
-                Ordering::Relaxed,
-            )
-            .map_err(|_| ())?;
-        Ok(RetentiveSuspend {
-            state: self.value,
-            _irq: irq,
-        })
-    }
-
-    /// Records the resume target and publishes non-retentive suspend.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(())` if the hart is not `STARTED`.
-    #[inline]
-    pub(super) fn try_suspend_nonretentive(
-        &self,
-        _irq: &LocalIrqDisabled,
-        stage: NextStage,
-        prepare: fn(),
-    ) -> Result<(), ()> {
-        if self.state.load(Ordering::Relaxed) != INTERNAL_STATE_STARTED {
-            return Err(());
-        }
-        // SAFETY: This is the owning hart with local interrupts masked.
-        // Remote start writers can claim only STOPPED, and this path calls no handlers.
-        unsafe { *self.handoff.get() = Some(Handoff::Resume { stage, prepare }) };
-        self.state
-            .store(INTERNAL_STATE_SUSPENDED_NONRETENTIVE, Ordering::Release);
         Ok(())
     }
+}
 
-    /// Marks a non-retentive resume as pending and takes its handoff.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(())` if the hart is not in non-retentive suspend.
-    #[inline]
-    pub(super) fn try_resume(&self, _irq: &LocalIrqDisabled) -> Result<(NextStage, fn()), ()> {
-        self.try_mark_resume_pending()?;
-        // SAFETY: The CAS acquired the published handoff for the interrupt-masked owning hart.
-        let Some(Handoff::Resume { stage, prepare }) = (unsafe { (*self.handoff.get()).take() })
-        else {
-            unreachable!("suspended hart without staged resume handoff");
-        };
-        Ok((stage, prepare))
+/// Stages the initial boot entry for the current boot hart.
+///
+/// # Safety
+///
+/// Run on the boot hart before entering the park loop. The boot loader must
+/// authorize execution at `entry` in `mode`.
+pub(crate) unsafe fn stage_boot_entry(
+    mode: Privilege,
+    entry: PhysAddr,
+    opaque: usize,
+) -> Result<()> {
+    if mode == Privilege::User && !Misa::read().has_extension('U') {
+        return Err(Error::NotSupported);
+    }
+    let mut slot = HART_STATE.current().lock();
+    if !matches!(*slot, SlotState::Stopped) {
+        return Err(Error::InvalidState);
+    }
+    *slot = SlotState::StartPending(StageEntry::new(mode, entry, opaque));
+    Ok(())
+}
+
+/// Parks the current hart until a start handoff arrives, then enters it via `mret`.
+///
+/// # Safety
+///
+/// Call in M-mode with local interrupts masked, trap vector installed, and
+/// `sp`/`tp` initialized for this hart.
+pub(crate) unsafe fn enter_park_loop() -> ! {
+    // SAFETY: Caller masked local interrupts and is abandoning any prior frames.
+    unsafe {
+        irq::reset_nesting();
+        park_loop();
     }
 }
 
-/// An in-progress retentive suspend within the local interrupt exclusion scope.
-#[must_use = "call finish to mark the hart started again"]
-pub(super) struct RetentiveSuspend<'a> {
-    state: &'a HartStateCell,
-    _irq: &'a LocalIrqDisabled,
-}
+/// Stops the current hart and parks it in M-mode until the next start request.
+pub fn stop() -> Result<!> {
+    let irq = irq::disable_local();
+    let ipi = ipi::get().ok_or(Error::Io)?;
+    ipi.acknowledge(&irq)?;
+    ipi.enable_interrupt(&irq);
 
-impl RetentiveSuspend<'_> {
-    /// Marks the hart started after it wakes.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(())` if the hart is no longer in retentive suspend.
-    #[inline]
-    pub(super) fn finish(self) -> Result<(), ()> {
-        self.state
-            .mark_started(INTERNAL_STATE_SUSPENDED_RETENTIVE)
-            .map(|_| ())
-            .map_err(|_| ())
+    if !matches!(*HART_STATE.current().lock(), SlotState::Started { .. }) {
+        return Err(Error::InvalidState);
+    }
+    crate::sse::hart_stopping(HartId::current(), &irq);
+    *HART_STATE.current().lock() = SlotState::Stopped;
+
+    // SAFETY: Local interrupts are masked and `Stopped` is published.
+    unsafe {
+        irq::reset_nesting();
+        reset_stack_and_park()
     }
 }
 
-/// Exclusive access to a vacant handoff slot.
-#[must_use = "use the entry to publish the handoff or cancel the start"]
-pub(super) struct VacantHandoffEntry<'a> {
-    cell: &'a HartStateCell,
-}
-
-impl VacantHandoffEntry<'_> {
-    /// Consumes the entry, recording the next stage and marking the hart start-pending.
-    #[inline]
-    pub(super) fn insert(self, stage: NextStage) {
-        // SAFETY: The successful start claim grants exclusive access to the slot.
-        unsafe { *self.cell.handoff.get() = Some(Handoff::Start(stage)) };
-        self.cell.mark_start_pending();
-    }
-
-    /// Restores the stopped state when the wake request fails.
-    #[inline]
-    pub(super) fn cancel_start(self) {
-        self.cell.state.store(INTERNAL_STATE_STOPPED, Ordering::Release);
-    }
-}
-
-// SAFETY: Lifecycle transitions publish the state atomically and synchronize
-// handoff writes with consumption by the owning hart.
-unsafe impl Sync for HartStateCell {}
-
-static HART_STATES: Once<Box<[HartStateCell]>> = Once::new();
-
-#[inline]
-pub(super) fn of(hart: HartId) -> &'static HartStateCell {
-    &HART_STATES.call_once(|| HartId::all().map(|_| HartStateCell::new()).collect())[hart.index()]
-}
-
-#[inline]
-pub(super) fn current() -> Current<&'static HartStateCell> {
-    current_with_id().1
-}
-
-#[inline]
-pub(super) fn current_with_id() -> (HartId, Current<&'static HartStateCell>) {
-    let hart = current_hart();
-    let state = Current {
-        value: of(hart),
-        _local: PhantomData,
-    };
-    (hart, state)
-}
-
-#[inline]
-fn decode_state(state: u8) -> HartState {
-    match state {
-        INTERNAL_STATE_STARTED => HartState::Started,
-        INTERNAL_STATE_STOPPED => HartState::Stopped,
-        INTERNAL_STATE_START_PENDING | INTERNAL_STATE_START_CLAIMED => HartState::StartPending,
-        INTERNAL_STATE_SUSPENDED_RETENTIVE | INTERNAL_STATE_SUSPENDED_NONRETENTIVE => {
-            HartState::Suspended
+/// Waits for a wakeup and returns to the current supervisor context.
+pub fn suspend_retentive() -> Result<()> {
+    let irq = irq::disable_local();
+    prepare_suspend(&irq)?;
+    let previous = {
+        let mut slot = HART_STATE.current().lock();
+        let previous = *slot;
+        if !matches!(previous, SlotState::Started { .. }) {
+            return Err(Error::InvalidState);
         }
-        INTERNAL_STATE_RESUME_PENDING => HartState::ResumePending,
-        _ => unreachable!("BUG: invalid Runtime hart state"),
+        *slot = SlotState::Suspended;
+        previous
+    };
+    instruction::wait_for_interrupt();
+    *HART_STATE.current().lock() = previous;
+    Ok(())
+}
+
+/// Stages a validated S-mode resume target, waits for wakeup, runs `on_resume`,
+/// and enters S-mode directly via `mret`.
+pub fn suspend_non_retentive(resume_addr: PhysAddr, opaque: usize, on_resume: fn()) -> Result<!> {
+    let irq = irq::disable_local();
+    if !matches!(
+        *HART_STATE.current().lock(),
+        SlotState::Started {
+            machine_payload: false
+        }
+    ) {
+        return Err(Error::InvalidState);
     }
+    let pmp = PmpLayout::get().ok_or(Error::InvalidState)?;
+    SupervisorMap::get()?.validate_entry(resume_addr, pmp)?;
+    prepare_suspend(&irq)?;
+
+    *HART_STATE.current().lock() = SlotState::Suspended;
+    instruction::wait_for_interrupt();
+    *HART_STATE.current().lock() = SlotState::ResumePending;
+
+    on_resume();
+
+    let stage = StageEntry::supervisor(resume_addr, opaque);
+    // SAFETY: `resume_addr` was validated, `MIE` is masked, and `on_resume` completed.
+    unsafe { stage.prepare_return(&irq) };
+    *HART_STATE.current().lock() = SlotState::Started {
+        machine_payload: false,
+    };
+
+    let raw_id = HartId::current().raw();
+    // SAFETY: Return CSRs are staged and local interrupts remain masked until `mret`.
+    unsafe {
+        irq::reset_nesting();
+        stage.mret(raw_id)
+    }
+}
+
+fn prepare_suspend(irq: &irq::DisabledLocalIrqGuard) -> Result<()> {
+    let ipi = ipi::get().ok_or(Error::NotSupported)?;
+    ipi.acknowledge(irq)?;
+    ipi.process_pending(irq);
+    ipi.enable_interrupt(irq);
+    Ok(())
+}
+
+fn take_pending_start() -> Option<StageEntry> {
+    let mut slot = HART_STATE.current().lock();
+    let SlotState::StartPending(stage) = *slot else {
+        return None;
+    };
+    *slot = SlotState::Started {
+        machine_payload: stage.mode == Privilege::Machine,
+    };
+    Some(stage)
+}
+
+extern "C" fn park_loop() -> ! {
+    // SAFETY: Entered from boot or `reset_stack_and_park` with MIE clear.
+    let irq = unsafe { irq::DisabledLocalIrqGuard::assume_disabled() };
+    let ipi = ipi::get();
+    loop {
+        // Acknowledge before observing state so a concurrent start's wakeup is never erased.
+        if let Some(ipi) = ipi {
+            ipi.acknowledge(&irq)
+                .expect("BUG: could not acknowledge hart wake interrupt");
+            instruction::fence_all();
+        }
+        let next_stage = take_pending_start();
+        if let Some(ipi) = ipi {
+            ipi.process_pending(&irq);
+        }
+        if let Some(stage) = next_stage {
+            // SAFETY: Target was validated on `stage_boot_entry` or `HartId::start`.
+            unsafe { stage.prepare_return(&irq) };
+            let raw_id = HartId::current().raw();
+            // SAFETY: Return CSRs are staged and `irq` keeps MIE clear until `mret`.
+            unsafe {
+                irq::reset_nesting();
+                stage.mret(raw_id);
+            }
+        }
+        if let Some(ipi) = ipi {
+            ipi.enable_interrupt(&irq);
+        }
+        instruction::wait_for_interrupt();
+    }
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn reset_stack_and_park() -> ! {
+    core::arch::naked_asm!(
+        "call {locate}",
+        "tail {park}",
+        locate = sym topology::locate_stack,
+        park = sym park_loop,
+    );
 }

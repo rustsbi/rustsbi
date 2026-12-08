@@ -91,7 +91,7 @@ impl IpiDevice<External> for ImsicIpi {
         let identity = u32::from(self.iid.number()).to_le();
         self.files[hart.index()]
             .write(SET_EIPNUM_LE, identity)
-            .map_err(|_| Error::IoError)
+            .map_err(|_| Error::Io)
     }
 }
 
@@ -117,24 +117,24 @@ impl AddressLayout {
             || group_index_bits > MAX_GROUP_INDEX_BITS
             || group_index_shift > MAX_GROUP_INDEX_SHIFT
         {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
 
         let file_page_shift = IMSIC_FILE_SPAN.trailing_zeros();
         let hart_index_shift = file_page_shift
             .checked_add(guest_index_bits)
-            .ok_or(Error::Overflow)?;
+            .ok_or(Error::InvalidAddress)?;
         let hart_index_end = hart_index_shift
             .checked_add(hart_index_bits)
-            .ok_or(Error::Overflow)?;
+            .ok_or(Error::InvalidAddress)?;
         let group_index_end = group_index_shift
             .checked_add(group_index_bits)
-            .ok_or(Error::Overflow)?;
+            .ok_or(Error::InvalidAddress)?;
         if hart_index_end > usize::BITS
             || (group_index_bits != 0
                 && (group_index_shift < hart_index_end || group_index_end > usize::BITS))
         {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
 
         Ok(Self {
@@ -178,19 +178,19 @@ impl AddressLayout {
             if u64::from(machine_file.file_index) >= max_file_count
                 || hart_files[machine_file.hart.index()].is_some()
             {
-                return Err(Error::InvalidArgs);
+                return Err(Error::InvalidParam);
             }
             let hart_index = machine_file.file_index & hart_index_mask;
             let group_index = (machine_file.file_index >> self.hart_index_bits) & group_index_mask;
             let address = self
                 .machine_file_address(hart_index, group_index)
-                .ok_or(Error::Overflow)?;
+                .ok_or(Error::InvalidAddress)?;
             let target = PhysAddrRange::from_start_len(address, IMSIC_FILE_SPAN)?;
             let containing = register_ranges
                 .iter()
                 .copied()
                 .find(|range| range.contains(target))
-                .ok_or(Error::InvalidArgs)?;
+                .ok_or(Error::InvalidParam)?;
             let offset = address.as_usize() - containing.start().as_usize();
             let file = containing.subrange(offset, IMSIC_FILE_SPAN)?;
             hart_files[machine_file.hart.index()] = Some(file);
@@ -198,7 +198,7 @@ impl AddressLayout {
 
         Ok(hart_files
             .into_iter()
-            .map(|file| file.ok_or(Error::InvalidArgs))
+            .map(|file| file.ok_or(Error::InvalidParam))
             .collect::<Result<Vec<_>>>()?
             .into_boxed_slice())
     }
@@ -213,18 +213,18 @@ struct MachineInterruptFile {
 /// Parses one machine IMSIC node into a description.
 pub(crate) fn describe(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Option<Desc>> {
     let register_ranges = fdt.regs(node)?;
-    let first_register_range = register_ranges.first().ok_or(Error::InvalidArgs)?;
+    let first_register_range = register_ranges.first().ok_or(Error::InvalidParam)?;
     if register_ranges
         .iter()
         .any(|range| !range.has_aligned_bounds(IMSIC_FILE_SPAN))
     {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
 
     let machine_base = first_register_range.start();
     let num_iids = u32_property(node, "riscv,num-ids")
         .and_then(|num_iids| u16::try_from(num_iids).ok())
-        .ok_or(Error::InvalidArgs)?;
+        .ok_or(Error::InvalidParam)?;
     let sources = resolve_interrupts_extended(fdt, node)?;
     let machine_files = machine_interrupt_files(&sources)?;
     if machine_files.is_empty() {
@@ -233,7 +233,7 @@ pub(crate) fn describe(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Resul
 
     // Derive the default hart-index width from every `interrupts-extended`
     // entry: disabled CPUs may still own physical interrupt-file slots.
-    let file_count = u32::try_from(sources.len()).map_err(|_| Error::InvalidArgs)?;
+    let file_count = u32::try_from(sources.len()).map_err(|_| Error::InvalidParam)?;
     let default_hart_index_bits = file_count
         .checked_sub(1)
         .map_or(0, |last| u32::BITS - last.leading_zeros());
@@ -273,7 +273,7 @@ fn machine_interrupt_files(sources: &[CpuInterruptSource]) -> Result<Vec<Machine
             continue;
         };
         if !source.controller_enabled {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         machine_files.push(MachineInterruptFile {
             hart,

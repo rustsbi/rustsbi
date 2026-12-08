@@ -38,7 +38,7 @@ fn attribute_buffer(
         .checked_add(count)
         .filter(|&end| end as usize <= ATTR_COUNT)
         .ok_or_else(SbiRet::bad_range)? as usize;
-    let xlen = HartId::current().expect("BUG: current hart not in topology")
+    let xlen = HartId::current()
         .supervisor_xlen()
         .ok_or_else(SbiRet::failed)?;
     let width = match xlen {

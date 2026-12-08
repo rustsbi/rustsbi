@@ -20,9 +20,8 @@ use runtime::{
 };
 
 use self::flusher::FenceFlusher;
-use crate::cfg::{PAGE_SIZE, TLB_FLUSH_LIMIT};
+use crate::config::{PAGE_SIZE, TLB_FLUSH_LIMIT};
 use crate::sbi::{
-    features,
     ipi::ValidatedHartMask,
     pmu::{self, FirmwareEvent},
 };
@@ -78,14 +77,14 @@ impl SbiRfence {
         let mut has_active_target = false;
         for target in mask.active_targets() {
             has_active_target = true;
-            if requires_hypervisor && !features::has_hypervisor(target) {
+            if requires_hypervisor && !target.has_hypervisor() {
                 return Err(SbiRet::not_supported());
             }
-            op.validate_for(features::supervisor_xlen(target))?;
+            op.validate_for(target.supervisor_xlen())?;
         }
         // Validate requested IDs against the caller even when no target hart is active.
         if !has_active_target {
-            op.validate_for(features::supervisor_xlen(requester))?;
+            op.validate_for(requester.supervisor_xlen())?;
         }
         Ok(())
     }
@@ -98,17 +97,14 @@ impl SbiRfence {
         requires_hypervisor: bool,
         build_op: impl FnOnce(FlushRange) -> FenceOp,
     ) -> SbiRet {
-        let Ok(requester) = HartId::current() else {
-            return SbiRet::failed();
-        };
-        if requires_hypervisor && !features::has_hypervisor(requester) {
+        let requester = HartId::current();
+        if requires_hypervisor && !requester.has_hypervisor() {
             return SbiRet::not_supported();
         }
-        let range =
-            match Self::parse_flush_range(features::supervisor_xlen(requester), start_addr, size) {
-                Ok(range) => range,
-                Err(error) => return error,
-            };
+        let range = match Self::parse_flush_range(requester.supervisor_xlen(), start_addr, size) {
+            Ok(range) => range,
+            Err(error) => return error,
+        };
         self.execute_remote(requester, hart_mask, build_op(range))
     }
 
@@ -119,17 +115,14 @@ impl SbiRfence {
         size: usize,
         asid: Option<usize>,
     ) -> SbiRet {
-        let Ok(requester) = HartId::current() else {
-            return SbiRet::failed();
-        };
-        if !features::has_hypervisor(requester) {
+        let requester = HartId::current();
+        if !requester.has_hypervisor() {
             return SbiRet::not_supported();
         }
-        let range =
-            match Self::parse_flush_range(features::supervisor_xlen(requester), start_addr, size) {
-                Ok(range) => range,
-                Err(error) => return error,
-            };
+        let range = match Self::parse_flush_range(requester.supervisor_xlen(), start_addr, size) {
+            Ok(range) => range,
+            Err(error) => return error,
+        };
         let Ok(vmid) = fence::current_guest_vmid() else {
             return SbiRet::not_supported();
         };
@@ -193,10 +186,7 @@ const fn received_event(op: FenceOp) -> FirmwareEvent {
 
 impl rustsbi::Fence for SbiRfence {
     fn remote_fence_i(&self, hart_mask: HartMask) -> SbiRet {
-        let Ok(requester) = HartId::current() else {
-            return SbiRet::failed();
-        };
-        self.execute_remote(requester, hart_mask, FenceOp::Instruction)
+        self.execute_remote(HartId::current(), hart_mask, FenceOp::Instruction)
     }
 
     fn remote_sfence_vma(&self, hart_mask: HartMask, start_addr: usize, size: usize) -> SbiRet {

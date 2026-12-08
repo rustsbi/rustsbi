@@ -114,12 +114,12 @@ impl K1I2cController {
         let timebase = Timebase::new(
             description
                 .timebase_frequency_hz
-                .ok_or(Error::InvalidArgs)?,
+                .ok_or(Error::InvalidParam)?,
         )
-        .ok_or(Error::InvalidArgs)?;
+        .ok_or(Error::InvalidParam)?;
         let registers = description.registers.subrange(0, REGISTER_SPAN)?;
         if !registers.start().is_aligned_to(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self {
             registers: MmioRegion::acquire(registers)?,
@@ -159,7 +159,7 @@ impl K1I2cController {
     /// A bus error, NACK, or timeout resets the controller and reports a
     /// transaction failure. MMIO access errors are propagated unchanged.
     fn wait_for_status(&self, mask: Status) -> Result<Status> {
-        let start = timer::now()?.ok_or(Error::IoError)?;
+        let start = timer::now()?.ok_or(Error::Io)?;
         loop {
             let status = Status::from_bits_retain(self.read(Register::Status)?);
             if status.intersects(STATUS_ERRORS | Status::ACK_NAK) {
@@ -167,7 +167,7 @@ impl K1I2cController {
                 // cleanup also fails.
                 let _ = self.clear_status(status);
                 let _ = self.reset();
-                return Err(Error::IoError);
+                return Err(Error::Io);
             }
             if status.intersects(mask) {
                 self.clear_status(status)?;
@@ -175,7 +175,7 @@ impl K1I2cController {
             }
             if self.timebase.elapsed(start, TRANSFER_TIMEOUT)? {
                 let _ = self.reset();
-                return Err(Error::IoError);
+                return Err(Error::Io);
             }
             core::hint::spin_loop();
         }
@@ -198,7 +198,7 @@ impl K1I2cController {
 
         // A previous transfer may still own the bus; wait for both the unit
         // and the bus to report idle.
-        let start = timer::now()?.ok_or(Error::IoError)?;
+        let start = timer::now()?.ok_or(Error::Io)?;
         loop {
             let status = Status::from_bits_retain(self.read(Register::Status)?);
             if !status.intersects(Status::UNIT_BUSY | Status::BUS_BUSY) {
@@ -206,7 +206,7 @@ impl K1I2cController {
             }
             if self.timebase.elapsed(start, TRANSFER_TIMEOUT)? {
                 let _ = self.reset();
-                return Err(Error::IoError);
+                return Err(Error::Io);
             }
             core::hint::spin_loop();
         }
@@ -259,7 +259,7 @@ impl K1I2cController {
 
     /// Writes one byte to a device register.
     ///
-    /// A transaction failure is reported as [`Error::IoError`]; MMIO access
+    /// A transaction failure is reported as [`Error::Io`]; MMIO access
     /// errors are propagated unchanged.
     pub(in super::super) fn write_register(
         &self,
@@ -278,7 +278,7 @@ impl K1I2cController {
 
     /// Reads one byte from a device register.
     ///
-    /// A transaction failure is reported as [`Error::IoError`]; MMIO access
+    /// A transaction failure is reported as [`Error::Io`]; MMIO access
     /// errors are propagated unchanged.
     pub(in super::super) fn read_register(&self, device: I2cAddress, register: u8) -> Result<u8> {
         self.prepare_transfer()?;

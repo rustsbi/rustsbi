@@ -1,41 +1,39 @@
-#![forbid(unsafe_code)]
-
 use core::str::FromStr;
 use log::{Level, LevelFilter};
-use runtime::Result;
-use spin::Mutex;
+use runtime::{Error, Result, sync::SpinLock};
 
 use crate::println;
 
-/// Simple logger implementation for RustSBI that supports colored output.
-pub struct Logger;
+/// Synchronized logger implementation for RustSBI with ANSI colored output.
+pub(crate) struct Logger {
+    lock: SpinLock<()>,
+}
 
-static LOG_LOCK: Mutex<()> = Mutex::new(());
+static LOGGER: Logger = Logger {
+    lock: SpinLock::new(()),
+};
 
 impl Logger {
-    /// Initialize the logger with log level from RUST_LOG env var or default to Info.
-    pub fn init() -> Result<(), log::SetLoggerError> {
-        // Set max log level from LOG_LEVEL from config file, otherwise use Info
-        let max_level = LevelFilter::from_str(crate::cfg::LOG_LEVEL).unwrap_or(LevelFilter::Info);
+    /// Initializes the global logger using `config::LOG_LEVEL`, defaulting to `Info`.
+    pub(crate) fn init() -> Result<()> {
+        let max_level =
+            LevelFilter::from_str(crate::config::LOG_LEVEL).unwrap_or(LevelFilter::Info);
 
         log::set_max_level(max_level);
-        log::set_logger(&Logger)
+        log::set_logger(&LOGGER).map_err(|_| Error::AlreadyAvailable)
     }
 }
 
 impl log::Log for Logger {
-    // Always enable logging for all log levels
     #[inline]
     fn enabled(&self, _metadata: &log::Metadata) -> bool {
         true
     }
 
-    // Log messages with color-coded levels
     #[inline]
     fn log(&self, record: &log::Record) {
-        let _guard = LOG_LOCK.lock();
+        let _guard = self.lock.lock();
 
-        // ANSI color codes for different log levels
         const ERROR_COLOR: u8 = 31; // Red
         const WARN_COLOR: u8 = 93; // Bright yellow
         const INFO_COLOR: u8 = 32; // Green
@@ -57,7 +55,6 @@ impl log::Log for Logger {
         );
     }
 
-    // No-op flush since we use println! which is already line-buffered
     #[inline]
     fn flush(&self) {}
 }

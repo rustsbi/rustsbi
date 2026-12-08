@@ -128,7 +128,7 @@ pub(super) fn double_trap(
 
 /// Restores the interrupted context without writing SBI result registers.
 pub(super) fn complete(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen, saved: Interrupted) {
-    let hart = HartId::current().expect("BUG: current hart not in topology");
+    let hart = HartId::current();
     let landing_pad = hart.supports_supervisor_feature(SupervisorFeature::LandingPad);
     let double_trap = hart.supports_supervisor_feature(SupervisorFeature::DoubleTrap)
         && supervisor_feature::double_trap_enabled();

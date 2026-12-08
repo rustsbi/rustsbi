@@ -63,7 +63,7 @@ pub fn init(ipi: Ipi) -> Result<()> {
         initialized = true;
         ipi
     });
-    initialized.then_some(()).ok_or(Error::AlreadyInitialized)
+    initialized.then_some(()).ok_or(Error::AlreadyAvailable)
 }
 
 /// Returns the registered firmware IPI object, if initialized.

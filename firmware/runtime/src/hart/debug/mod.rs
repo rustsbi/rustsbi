@@ -140,7 +140,7 @@ impl Trigger {
     }
 
     fn with_slot<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        if self.owner != HartId::current().expect("BUG: current hart not in topology") {
+        if self.owner != HartId::current() {
             return Err(Error::InvalidState);
         }
         with_tselect(|| {
@@ -152,7 +152,7 @@ impl Trigger {
 
 /// Discovers unused, supervisor-usable hardware triggers on the current hart.
 pub fn discover_triggers() -> Vec<Trigger> {
-    let owner = HartId::current().expect("BUG: current hart not in topology");
+    let owner = HartId::current();
     let mut triggers = Vec::new();
     let _ = with_tselect(|| {
         let mut previous_chains = false;
@@ -232,7 +232,7 @@ fn read_owned_regs(installed: Option<TriggerControl>) -> Result<TriggerRegs> {
     if let Some(installed) = installed {
         check_installed(current, installed)?;
     } else if !current.unused() {
-        return Err(Error::IoError);
+        return Err(Error::Failed);
     }
     Ok(regs)
 }
@@ -266,7 +266,7 @@ fn write_regs(regs: TriggerRegs) -> Result<()> {
 
 fn check_installed(current: TriggerControl, installed: TriggerControl) -> Result<()> {
     if !current.supervisor_owned() || !current.matches(installed) {
-        return Err(Error::IoError);
+        return Err(Error::Failed);
     }
     Ok(())
 }

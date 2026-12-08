@@ -71,7 +71,7 @@ impl Sg2042HwmonMcu {
 impl ResetDevice for Sg2042HwmonMcu {
     fn system_reset(&mut self, request: ResetRequest) -> Result<!> {
         let Some(command) = Command::for_request(request) else {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         };
         if let Err(error) =
             self.i2c

@@ -5,40 +5,97 @@
 //! - Specification: [RISC-V SBI v3.0, Section 12](https://docs.riscv.org/reference/sbi/_attachments/riscv-sbi.pdf#page=51) —
 //!   DBCN transfers and function-specific error tables 50-52.
 
-#![forbid(unsafe_code)]
-
+use alloc::boxed::Box;
 use core::fmt;
 use runtime::{
-    Error, Result, console,
-    memory::{PhysAddr, PhysAddrRange, SupervisorMemory},
-    rustsbi::{Console as SbiConsoleDevice, Physical, SbiRet},
+    Error, Result,
+    memory::{PhysAddr, PhysAddrRange, SupervisorRam},
+    rustsbi::{self, Physical, SbiRet},
+    sync::{Once, SpinLock},
 };
 
+use crate::driver::console::ConsoleDevice;
+
 // Bound stack use and work performed while the console device lock is held.
-/// Maximum number of bytes per console operation.
 const MAX_TRANSFER_BYTES: usize = 256;
 
-/// Maps device errors to the errors supported by SBI DBCN.
-#[inline]
-fn console_error(error: Error) -> SbiRet {
-    match error {
-        Error::AccessDenied => SbiRet::denied(),
-        _ => SbiRet::failed(),
+static CONSOLE: Once<Console> = Once::new();
+
+/// Synchronized platform console service backing SBI DBCN and firmware logging.
+pub(crate) struct Console {
+    device: SpinLock<Box<dyn ConsoleDevice>>,
+}
+
+impl Console {
+    /// Registers the platform console device once during coldboot.
+    pub(crate) fn init(device: Box<dyn ConsoleDevice>) -> Result<&'static Self> {
+        let mut initialized = false;
+        let console = CONSOLE.call_once(|| {
+            initialized = true;
+            Self {
+                device: SpinLock::new(device),
+            }
+        });
+        initialized
+            .then_some(console)
+            .ok_or(Error::AlreadyAvailable)
+    }
+
+    /// Returns the registered console service, if initialized.
+    pub(super) fn get() -> Option<&'static Self> {
+        CONSOLE.get()
+    }
+
+    /// Performs one non-blocking write of at most `bytes.len()` bytes.
+    fn write_chunk(&self, bytes: &[u8]) -> Result<usize> {
+        let count = self.device.lock().write(bytes)?;
+        if count > bytes.len() {
+            return Err(Error::Io);
+        }
+        Ok(count)
+    }
+
+    /// Performs one non-blocking read of at most `bytes.len()` bytes.
+    fn read_chunk(&self, bytes: &mut [u8]) -> Result<usize> {
+        let count = self.device.lock().read(bytes)?;
+        if count > bytes.len() {
+            return Err(Error::Io);
+        }
+        Ok(count)
+    }
+
+    /// Writes every byte in `bytes`, spinning whenever the backend accepts zero bytes.
+    fn write_all_blocking(&self, bytes: &[u8]) -> Result<()> {
+        let mut written = 0;
+        while written < bytes.len() {
+            let count = self.write_chunk(&bytes[written..])?;
+            if count == 0 {
+                core::hint::spin_loop();
+            } else {
+                written += count;
+            }
+        }
+        Ok(())
     }
 }
 
-/// SBI console service over a platform console device.
-pub(crate) struct SbiConsole {
-    supervisor_memory: &'static SupervisorMemory,
+/// SBI console service over a registered [`Console`].
+pub(super) struct SbiConsole {
+    console: &'static Console,
 }
 
 impl SbiConsole {
-    /// Creates an SBI console service for the supervisor memory.
-    ///
-    /// The Runtime console device must already be registered.
+    pub(super) const fn new(console: &'static Console) -> Self {
+        Self { console }
+    }
+
+    /// Maps device errors to the errors supported by SBI DBCN.
     #[inline]
-    pub(crate) fn new(supervisor_memory: &'static SupervisorMemory) -> Self {
-        Self { supervisor_memory }
+    fn map_error(error: Error) -> SbiRet {
+        match error {
+            Error::Denied => SbiRet::denied(),
+            _ => SbiRet::failed(),
+        }
     }
 
     // Console transfers require the complete buffer to belong to registered
@@ -48,128 +105,74 @@ impl SbiConsole {
     // This differs from Section 3.2's generic `SBI_ERR_INVALID_ADDRESS` and
     // `SBI_ERR_FAILED` guidance; this adapter follows the DBCN tables.
     #[inline]
-    fn validate_buffer<P>(&self, buffer: &Physical<P>) -> Result<(PhysAddr, usize), SbiRet> {
-        let start = PhysAddr::new(buffer.phys_addr_lo());
+    fn validate_buffer<P>(buffer: &Physical<P>) -> Result<Option<SupervisorRam>, SbiRet> {
         let len = buffer.num_bytes();
         if len == 0 {
-            return Ok((start, 0));
+            return Ok(None);
         }
 
-        // The buffer base address is passed as two XLEN halves and may be
-        // wider than XLEN bits. An address above the native physical-address
-        // space cannot compose a registered supervisor-memory range. The DBCN
-        // write and read error tables assign INVALID_PARAM to buffers that do
-        // not satisfy the shared-memory address requirements, which is the
-        // DBCN-specific equivalent of the generic INVALID_ADDRESS.
         if buffer.phys_addr_hi() != 0 {
             return Err(SbiRet::invalid_param());
         }
 
-        let range =
-            PhysAddrRange::from_start_len(start, len).map_err(|_| SbiRet::invalid_param())?;
-        if self.supervisor_memory.check_range(range).is_err() {
-            return Err(SbiRet::invalid_param());
-        }
+        let range = PhysAddrRange::from_start_len(PhysAddr::new(buffer.phys_addr_lo()), len)
+            .map_err(|_| SbiRet::invalid_param())?;
+        let ram = SupervisorRam::validate(range).map_err(|_| SbiRet::invalid_param())?;
 
-        Ok((start, len))
-    }
-
-    pub(super) fn write_byte_blocking(&self, byte: u8) -> Result<()> {
-        loop {
-            let written = console::get()
-                .ok_or(Error::NotReady)?
-                .write_slice(&[byte])?;
-            match written {
-                0 => core::hint::spin_loop(),
-                1 => return Ok(()),
-                _ => return Err(Error::IoError),
-            }
-        }
+        Ok(Some(ram))
     }
 }
 
-impl SbiConsoleDevice for SbiConsole {
+impl rustsbi::Console for SbiConsole {
     /// Writes bytes from the physical buffer described by `buffer`.
     #[inline]
     fn write(&self, buffer: Physical<&[u8]>) -> SbiRet {
-        let (start, len) = match self.validate_buffer(&buffer) {
-            Ok(buffer) => buffer,
+        let ram = match Self::validate_buffer(&buffer) {
+            Ok(Some(ram)) => ram,
+            Ok(None) => return SbiRet::success(0),
             Err(error) => return error,
         };
-        if len == 0 {
-            return SbiRet::success(0);
-        }
 
         // One ecall performs at most one bounded-size device operation and
         // reports any unconsumed suffix to the supervisor.
         let mut chunk = [0; MAX_TRANSFER_BYTES];
-        let chunk_len = len.min(chunk.len());
-        // DBCN keeps the input buffer stable for this synchronous transfer.
-        if self
-            .supervisor_memory
-            .read(start, &mut chunk[..chunk_len])
-            .is_err()
-        {
+        let chunk_len = ram.range().size().min(chunk.len());
+        if ram.read_bytes(0, &mut chunk[..chunk_len]).is_err() {
             return SbiRet::invalid_param();
         }
-        let Some(mut console) = console::get() else {
-            return SbiRet::failed();
-        };
-        let result = console.write_slice(&chunk[..chunk_len]);
-        let count = match result {
-            Ok(count) => count,
-            Err(error) => return console_error(error),
-        };
-        if count > chunk_len {
-            return SbiRet::failed();
+        match self.console.write_chunk(&chunk[..chunk_len]) {
+            Ok(count) => SbiRet::success(count),
+            Err(error) => Self::map_error(error),
         }
-        SbiRet::success(count)
     }
 
     /// Reads bytes into the physical buffer described by `buffer`.
     #[inline]
     fn read(&self, buffer: Physical<&mut [u8]>) -> SbiRet {
-        let (start, len) = match self.validate_buffer(&buffer) {
-            Ok(buffer) => buffer,
+        let ram = match Self::validate_buffer(&buffer) {
+            Ok(Some(ram)) => ram,
+            Ok(None) => return SbiRet::success(0),
             Err(error) => return error,
         };
-        if len == 0 {
-            return SbiRet::success(0);
-        }
 
-        // As with writes, one ecall performs one bounded-size device operation
-        // and reports the partial result directly.
         let mut chunk = [0; MAX_TRANSFER_BYTES];
-        let chunk_len = len.min(chunk.len());
-        let Some(mut console) = console::get() else {
-            return SbiRet::failed();
-        };
-        let result = console.read_slice(&mut chunk[..chunk_len]);
-        let count = match result {
+        let chunk_len = ram.range().size().min(chunk.len());
+        let count = match self.console.read_chunk(&mut chunk[..chunk_len]) {
             Ok(count) => count,
-            Err(error) => return console_error(error),
+            Err(error) => return Self::map_error(error),
         };
-        if count > chunk_len {
-            return SbiRet::failed();
-        }
-        // DBCN reserves the output buffer for this synchronous transfer.
-        if count != 0
-            && self
-                .supervisor_memory
-                .write(start, &chunk[..count])
-                .is_err()
-        {
+        if count != 0 && ram.write_bytes(0, &chunk[..count]).is_err() {
             return SbiRet::invalid_param();
         }
         SbiRet::success(count)
     }
 
-    /// Writes `byte` to the console.
+    /// Writes `byte` to the console, blocking until accepted.
     #[inline]
     fn write_byte(&self, byte: u8) -> SbiRet {
-        match self.write_byte_blocking(byte) {
+        match self.console.write_all_blocking(&[byte]) {
             Ok(()) => SbiRet::success(0),
-            Err(error) => console_error(error),
+            Err(error) => Self::map_error(error),
         }
     }
 }
@@ -177,42 +180,27 @@ impl SbiConsoleDevice for SbiConsole {
 /// Prints formatted arguments to the console device, if one is present.
 ///
 /// Used by the `print!` and `println!` macros.
-/// Retries until all bytes have been written,
-/// spinning whenever a write returns zero.
+/// Retries until all bytes have been written, spinning whenever a write returns zero.
 /// Does nothing if no console device has been initialized.
 /// Stops on backend errors without recursively logging through the failed device.
-pub fn _print(args: fmt::Arguments) {
+pub(crate) fn _print(args: fmt::Arguments) {
     use core::fmt::Write as _;
 
-    struct ConsoleWriter;
+    struct ConsoleWriter<'a>(&'a Console);
 
-    impl fmt::Write for ConsoleWriter {
+    impl fmt::Write for ConsoleWriter<'_> {
         #[inline]
         fn write_str(&mut self, s: &str) -> fmt::Result {
-            let bytes = s.as_bytes();
-            let mut written = 0;
-            while written < bytes.len() {
-                let n = console::get()
-                    .ok_or(fmt::Error)?
-                    .write_slice(&bytes[written..])
-                    .map_err(|_| fmt::Error)?;
-                if n > bytes.len() - written {
-                    return Err(fmt::Error);
-                }
-                if n == 0 {
-                    core::hint::spin_loop();
-                } else {
-                    written += n;
-                }
-            }
-            Ok(())
+            self.0
+                .write_all_blocking(s.as_bytes())
+                .map_err(|_| fmt::Error)
         }
     }
 
-    if console::get().is_none() {
+    let Some(console) = Console::get() else {
         return;
-    }
-    let _ = ConsoleWriter.write_fmt(args);
+    };
+    let _ = ConsoleWriter(console).write_fmt(args);
 }
 
 #[macro_export]

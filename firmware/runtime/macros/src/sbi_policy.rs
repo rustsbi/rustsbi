@@ -15,7 +15,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
         return quote! { compile_error!("`sbi_policy` structure must not be generic"); };
     }
     let policy_name = policy.ident;
-    // Do not let a generated identifier shadow the annotated item.
     let name = policy_name.to_string();
     let name = name.trim_start_matches("r#");
     let ident = |base: &str| {
@@ -33,27 +32,24 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
         #item
 
         const _: () = {
-            static POLICY: ::core::sync::atomic::AtomicPtr<#policy_name> =
-                ::core::sync::atomic::AtomicPtr::new(::core::ptr::null_mut());
+            static POLICY: ::runtime::__private::Once<#policy_name> =
+                ::runtime::__private::Once::new();
 
             impl #policy_name {
                 /// Publishes this policy once for SBI calls on every hart.
-                pub(crate) fn publish(&'static self) -> runtime::Result<()> {
+                pub(crate) fn publish(self) -> ::runtime::Result<()> {
                     fn assert_sync<T: Sync + 'static>() {}
                     assert_sync::<#policy_name>();
-                    POLICY.compare_exchange(
-                        ::core::ptr::null_mut(),
-                        ::core::ptr::from_ref(self).cast_mut(),
-                        ::core::sync::atomic::Ordering::AcqRel,
-                        ::core::sync::atomic::Ordering::Acquire,
-                    ).map(|_| ()).map_err(|_| runtime::Error::AlreadyInitialized)
-                }
-
-                /// Returns the published policy after platform initialization.
-                pub(crate) fn get() -> Option<&'static Self> {
-                    let policy = POLICY.load(::core::sync::atomic::Ordering::Acquire);
-                    // SAFETY: Publication stores only a static reference of this type.
-                    unsafe { policy.as_ref() }
+                    let mut published = false;
+                    POLICY.call_once(|| {
+                        published = true;
+                        self
+                    });
+                    if published {
+                        Ok(())
+                    } else {
+                        Err(::runtime::Error::AlreadyAvailable)
+                    }
                 }
             }
 
@@ -62,26 +58,17 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
                 #extension: usize,
                 #function: usize,
                 #args: [usize; 6],
-            ) -> runtime::rustsbi::SbiRet {
-                let policy = POLICY.load(::core::sync::atomic::Ordering::Acquire);
-                if policy.is_null() {
+            ) -> ::runtime::rustsbi::SbiRet {
+                let Some(policy) = POLICY.get() else {
                     #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
-                    // SAFETY: The fail-stop entry is an assembly jump target
-                    // and does not access a policy or return.
+                    // SAFETY: `halt_hart` stops this hart without accessing memory or returning.
                     unsafe {
-                        ::core::arch::asm!(
-                            "j {fail}",
-                            fail = sym runtime::boot::fail_stop,
-                            options(noreturn),
-                        )
+                        ::runtime::__private::halt_hart()
                     }
                     #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64")))]
                     panic!("SBI policy not published");
-                }
-                // SAFETY: Only `publish` writes this pointer, from a static
-                // reference of this exact Sync type. Acquire observes publication.
-                let policy = unsafe { &*policy };
-                runtime::rustsbi::RustSBI::handle_ecall(policy, #extension, #function, #args)
+                };
+                ::runtime::rustsbi::RustSBI::handle_ecall(policy, #extension, #function, #args)
             }
         };
     }

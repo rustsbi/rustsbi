@@ -64,6 +64,6 @@ impl TryFrom<u64> for PhysAddr {
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         usize::try_from(value)
             .map(Self)
-            .map_err(|_| Error::Overflow)
+            .map_err(|_| Error::InvalidAddress)
     }
 }

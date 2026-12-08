@@ -34,11 +34,11 @@ impl HartSlotMap {
     /// Assigns one device slot to an enabled hart.
     pub(super) fn insert(&mut self, hart: HartId, slot: u32) -> Result<()> {
         let Self::Table { slots, .. } = self else {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         };
-        let entry = slots.get_mut(hart.index()).ok_or(Error::InvalidArgs)?;
+        let entry = slots.get_mut(hart.index()).ok_or(Error::InvalidParam)?;
         if entry.is_some() {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         *entry = Some(slot);
         Ok(())
@@ -66,10 +66,10 @@ impl HartSlotMap {
 
     /// Returns the byte offset for a hart when `stride` is the slot size.
     pub(super) fn offset(&self, hart: HartId, stride: usize) -> Result<usize> {
-        let slot = self.get(hart).ok_or(Error::InvalidArgs)?;
+        let slot = self.get(hart).ok_or(Error::InvalidParam)?;
         usize::try_from(slot)
             .ok()
             .and_then(|slot| slot.checked_mul(stride))
-            .ok_or(Error::Overflow)
+            .ok_or(Error::InvalidAddress)
     }
 }

@@ -41,10 +41,10 @@ impl V104Watchdog {
         } = description;
         let timebase = timebase_frequency_hz
             .and_then(Timebase::new)
-            .ok_or(Error::InvalidArgs)?;
+            .ok_or(Error::InvalidParam)?;
         let registers = registers.subrange(0, REGISTER_SPAN)?;
         if !registers.start().is_aligned_to(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self {
             registers: MmioRegion::acquire(registers)?,
@@ -93,9 +93,9 @@ impl ResetDevice for V104Watchdog {
                 ResetReason::NoReason | ResetReason::SystemFailure,
             )
         ) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
-        self.start_reset().map_err(|_| Error::IoError)?;
+        self.start_reset().map_err(|_| Error::Io)?;
         // Reset is asynchronous. Park while the watchdog counts down.
         halt_after_reset()
     }

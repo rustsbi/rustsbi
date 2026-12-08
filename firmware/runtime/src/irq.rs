@@ -131,11 +131,3 @@ pub(crate) unsafe fn reset_nesting() {
         nesting.saved_mie.set(false);
     }
 }
-
-pub(crate) type LocalIrqDisabled = DisabledLocalIrqGuard;
-
-#[inline]
-pub(crate) fn with_local_disabled<R>(f: impl FnOnce(&DisabledLocalIrqGuard) -> R) -> R {
-    let guard = disable_local();
-    f(&guard)
-}

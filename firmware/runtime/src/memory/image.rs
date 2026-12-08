@@ -34,7 +34,7 @@ impl LinkedImage {
         let rodata_start = PhysAddr::new(rodata_start);
         let heap = PhysAddrRange::new(PhysAddr::new(heap_start), PhysAddr::new(heap_end))?;
         if !range.contains(heap) || !range.contains_address(rodata_start) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self {
             range,

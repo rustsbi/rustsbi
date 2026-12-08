@@ -32,13 +32,13 @@ impl<'tree> DeviceTreeView<'tree> {
 
     /// Iterates over hardware IDs of enabled CPU nodes without allocating.
     pub(crate) fn hart_ids(&self) -> Result<impl Iterator<Item = Result<usize>> + '_> {
-        let cpus = self.find_enabled_node("/cpus").ok_or(Error::InvalidArgs)?;
+        let cpus = self.find_enabled_node("/cpus").ok_or(Error::InvalidParam)?;
         let cells = cpus
             .property("#address-cells")
             .and_then(|property| property.as_usize())
-            .ok_or(Error::InvalidArgs)?;
+            .ok_or(Error::InvalidParam)?;
         if !(1..=2).contains(&cells) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(cpus
             .children()
@@ -55,16 +55,16 @@ impl<'tree> DeviceTreeView<'tree> {
 
     /// Decodes the hardware ID (`reg`) of a `/cpus/cpu` node, including disabled nodes.
     pub fn cpu_hart_id(node: FdtNode<'_, '_>) -> Result<usize> {
-        let reg = node.property("reg").ok_or(Error::InvalidArgs)?.value;
+        let reg = node.property("reg").ok_or(Error::InvalidParam)?.value;
         let register = node
             .raw_reg()
             .and_then(|mut registers| registers.next())
-            .ok_or(Error::InvalidArgs)?;
+            .ok_or(Error::InvalidParam)?;
         if !matches!(register.address.len(), 4 | 8)
             || reg.len() != register.address.len()
             || !register.size.is_empty()
         {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         decode_be_usize(register.address)
     }
@@ -133,9 +133,9 @@ impl<'tree> DeviceTreeView<'tree> {
                 Token::Nop | Token::Property { .. } => {}
                 Token::BeginNode(raw_name) => {
                     let expected_name = if raw_name.is_empty() { "/" } else { raw_name };
-                    let node = nodes.next().ok_or(Error::InvalidArgs)?;
+                    let node = nodes.next().ok_or(Error::InvalidParam)?;
                     if node.name != expected_name {
-                        return Err(Error::InvalidArgs);
+                        return Err(Error::InvalidParam);
                     }
                     if disabled_depth.is_none() {
                         if Self::node_is_enabled(node) {
@@ -147,10 +147,10 @@ impl<'tree> DeviceTreeView<'tree> {
                             disabled_depth = Some(depth);
                         }
                     }
-                    depth = depth.checked_add(1).ok_or(Error::InvalidArgs)?;
+                    depth = depth.checked_add(1).ok_or(Error::InvalidParam)?;
                 }
                 Token::EndNode => {
-                    depth = depth.checked_sub(1).ok_or(Error::InvalidArgs)?;
+                    depth = depth.checked_sub(1).ok_or(Error::InvalidParam)?;
                     if disabled_depth == Some(depth) {
                         disabled_depth = None;
                     } else if disabled_depth.is_none() {
@@ -162,7 +162,7 @@ impl<'tree> DeviceTreeView<'tree> {
             }
         }
         if depth != 0 || disabled_depth.is_some() {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(())
     }
@@ -178,7 +178,7 @@ impl<'tree> DeviceTreeView<'tree> {
     pub fn regs(&self, node: FdtNode<'_, 'tree>) -> Result<Vec<RegRange>> {
         let ranges = self.registers(node)?.collect::<Result<Vec<_>>>()?;
         if ranges.is_empty() {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(ranges)
     }
@@ -188,12 +188,12 @@ impl<'tree> DeviceTreeView<'tree> {
         node: FdtNode<'_, 'tree>,
     ) -> Result<impl Iterator<Item = Result<RegRange>> + 'tree> {
         if !Self::node_is_enabled(node) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let _ = self
             .property_bytes(node, "reg")?
-            .ok_or(Error::InvalidArgs)?;
-        let registers = node.raw_reg().ok_or(Error::InvalidArgs)?.map(|register| {
+            .ok_or(Error::InvalidParam)?;
+        let registers = node.raw_reg().ok_or(Error::InvalidParam)?.map(|register| {
             decode_raw_reg_range(register.address, register.size).map(RegRange::new)
         });
         Ok(registers)
@@ -208,7 +208,7 @@ impl<'tree> DeviceTreeView<'tree> {
             return Ok(None);
         };
         if !names.ends_with(&[0]) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let Some(index) = names
             .split(|byte| *byte == 0)
@@ -220,13 +220,13 @@ impl<'tree> DeviceTreeView<'tree> {
         registers
             .get(index)
             .copied()
-            .ok_or(Error::InvalidArgs)
+            .ok_or(Error::InvalidParam)
             .map(Some)
     }
 
     /// Returns the first validated register window of an enabled node.
     pub fn reg(&self, node: FdtNode<'_, 'tree>) -> Result<RegRange> {
-        self.registers(node)?.next().ok_or(Error::InvalidArgs)?
+        self.registers(node)?.next().ok_or(Error::InvalidParam)?
     }
 
     /// Returns the validated byte slice of `name` on `node`, if present.
@@ -244,14 +244,14 @@ impl<'tree> DeviceTreeView<'tree> {
 
     fn check_property_storage(&self, bytes: &[u8]) -> Result<()> {
         if bytes.is_empty() {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let tree = self.source.as_ptr_range();
         let property = bytes.as_ptr_range();
         if tree.start <= property.start && property.end <= tree.end {
             Ok(())
         } else {
-            Err(Error::AccessDenied)
+            Err(Error::Denied)
         }
     }
 }

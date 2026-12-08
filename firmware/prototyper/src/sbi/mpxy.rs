@@ -14,8 +14,8 @@ use runtime::{
 };
 use sbi_spec::binary::SharedPtr;
 
-use super::{features, shmem};
-use crate::cfg::PAGE_SIZE;
+use super::shmem;
+use crate::config::PAGE_SIZE;
 
 // The MPXY ABI requires at least one 4096-byte page and requires the reported
 // size to be a multiple of that page. No channels are exposed yet, so the
@@ -35,17 +35,14 @@ pub(super) struct SbiMpxy {
 }
 
 impl SbiMpxy {
-    pub(super) fn new() -> runtime::Result<Self> {
-        Ok(Self {
-            shmem: PerHart::new(|_| SpinLock::new(None))?,
-        })
+    pub(super) fn new() -> Self {
+        Self {
+            shmem: PerHart::new(|_| SpinLock::new(None)),
+        }
     }
 
     fn unsupported_channel_operation(&self) -> SbiRet {
-        let Ok(hart) = HartId::current() else {
-            return SbiRet::failed();
-        };
-        if self.shmem.get(hart).lock().is_none() {
+        if self.shmem.get(HartId::current()).lock().is_none() {
             return SbiRet::no_shmem();
         }
         SbiRet::not_supported()
@@ -58,9 +55,7 @@ impl Mpxy for SbiMpxy {
     }
 
     fn set_shmem(&self, shared_memory: SharedPtr<u8>, flags: usize) -> SbiRet {
-        let Ok(hart) = HartId::current() else {
-            return SbiRet::failed();
-        };
+        let hart = HartId::current();
         let Some(flags) = ShmemFlags::from_bits(flags) else {
             return SbiRet::invalid_param();
         };
@@ -78,7 +73,7 @@ impl Mpxy for SbiMpxy {
 
         let mut slot = self.shmem.get(hart).lock();
         if flags.contains(ShmemFlags::OVERWRITE_RETURN) {
-            let Some(xlen) = features::supervisor_xlen(hart) else {
+            let Some(xlen) = hart.supervisor_xlen() else {
                 return SbiRet::failed();
             };
             // OVERWRITE-RETURN stores the previous address as two little-endian
@@ -96,10 +91,7 @@ impl Mpxy for SbiMpxy {
     }
 
     fn get_channel_ids(&self, start_index: u32) -> SbiRet {
-        let Ok(hart) = HartId::current() else {
-            return SbiRet::failed();
-        };
-        let Some(ram) = *self.shmem.get(hart).lock() else {
+        let Some(ram) = *self.shmem.get(HartId::current()).lock() else {
             return SbiRet::no_shmem();
         };
         if start_index != 0 {

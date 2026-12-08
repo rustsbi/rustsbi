@@ -15,11 +15,11 @@ impl rustsbi::Timer for SbiTimer {
         pmu::record(FirmwareEvent::SetTimer);
         let Some(timer) = timer::get() else {
             error!("SBI timer request failed: timer unavailable");
-            crate::fail::stop();
+            crate::panic::halt_forever();
         };
         if let Err(error) = timer.set_deadline(deadline) {
             error!("SBI timer request failed: {error}");
-            crate::fail::stop();
+            crate::panic::halt_forever();
         }
     }
 }

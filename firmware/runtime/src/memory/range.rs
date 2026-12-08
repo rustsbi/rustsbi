@@ -15,20 +15,20 @@ pub struct PhysAddrRange {
 impl PhysAddrRange {
     /// Creates the half-open range `[start, end)`.
     ///
-    /// Returns [`Error::InvalidArgs`] when the range is empty or reversed.
+    /// Returns [`Error::InvalidParam`] when the range is empty or reversed.
     pub fn new(start: PhysAddr, end: PhysAddr) -> Result<Self> {
         if start >= end {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self { start, end })
     }
 
     /// Creates the half-open range `[start, start + len)`.
     ///
-    /// Returns [`Error::InvalidArgs`] when `len` is zero and [`Error::Overflow`]
+    /// Returns [`Error::InvalidParam`] when `len` is zero and [`Error::InvalidAddress`]
     /// when the end address is not representable.
     pub fn from_start_len(start: PhysAddr, len: usize) -> Result<Self> {
-        Self::new(start, start.checked_add(len).ok_or(Error::Overflow)?)
+        Self::new(start, start.checked_add(len).ok_or(Error::InvalidAddress)?)
     }
 
     /// Returns the first address in the range.
@@ -103,17 +103,20 @@ impl PhysAddrRange {
 
     /// Returns the non-empty subrange beginning `offset` bytes from `start`.
     ///
-    /// Returns [`Error::InvalidArgs`] when the requested bytes extend beyond
-    /// this range or `len` is zero, and [`Error::Overflow`] when either
+    /// Returns [`Error::InvalidParam`] when the requested bytes extend beyond
+    /// this range or `len` is zero, and [`Error::InvalidAddress`] when either
     /// address calculation cannot be represented.
     pub fn subrange(self, offset: usize, len: usize) -> Result<Self> {
         if len == 0 {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
-        let start = self.start.checked_add(offset).ok_or(Error::Overflow)?;
-        let end = start.checked_add(len).ok_or(Error::Overflow)?;
+        let start = self
+            .start
+            .checked_add(offset)
+            .ok_or(Error::InvalidAddress)?;
+        let end = start.checked_add(len).ok_or(Error::InvalidAddress)?;
         if end > self.end {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self { start, end })
     }

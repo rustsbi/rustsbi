@@ -22,15 +22,6 @@ pub fn fence_all() {
     }
 }
 
-/// All memory and device ordering bits for legacy `instruction::fence` callers.
-pub const ALL: u8 = 0x0f;
-
-/// Orders memory and device accesses using a full `fence iorw, iorw` barrier.
-#[inline(always)]
-pub fn fence(_predecessor: u8, _successor: u8) {
-    fence_all();
-}
-
 /// Orders ordinary memory writes before device outputs (`fence w, o`).
 #[inline(always)]
 pub(crate) fn fence_wo() {

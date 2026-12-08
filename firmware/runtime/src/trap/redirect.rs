@@ -44,12 +44,12 @@ pub(super) unsafe fn forward(
     irq: &DisabledLocalIrqGuard,
 ) -> Result<()> {
     let TrapCause::Exception(mut exception) = trap.cause() else {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     };
     let supervisor_xlen = trap
         .xlen(Privilege::Supervisor)
         .ok_or(Error::NotSupported)?;
-    let privilege = trap.supervisor_privilege().ok_or(Error::InvalidArgs)?;
+    let privilege = trap.supervisor_privilege().ok_or(Error::InvalidParam)?;
     let menvcfg_dte = supervisor_feature::double_trap_enabled();
     let henvcfg_dte = if trap.is_virtualized() {
         // SAFETY: Virtualized origin establishes H, and `.ex_table` handles absent `henvcfg`.
@@ -59,7 +59,7 @@ pub(super) unsafe fn forward(
     } else {
         false
     };
-    let has_zicfilp = HartId::current().expect("BUG: current hart not in topology").supports_supervisor_feature(SupervisorFeature::LandingPad);
+    let has_zicfilp = HartId::current().supports_supervisor_feature(SupervisorFeature::LandingPad);
 
     // SAFETY: Virtualized origin establishes H.
     if trap.is_virtualized() && unsafe { read_hedeleg_bit(exception) }.unwrap_or(false) {

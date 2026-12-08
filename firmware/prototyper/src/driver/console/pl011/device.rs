@@ -105,8 +105,8 @@ impl Device {
             registers,
             clock_hz,
         } = description;
-        let clock_hz = clock_hz.ok_or(Error::InvalidArgs)?;
-        let divisors = BaudDivisors::from_clock_hz(clock_hz).ok_or(Error::InvalidArgs)?;
+        let clock_hz = clock_hz.ok_or(Error::InvalidParam)?;
+        let divisors = BaudDivisors::from_clock_hz(clock_hz).ok_or(Error::InvalidParam)?;
         let uart = Self {
             registers: MmioRegion::acquire(registers)?,
         };
@@ -144,7 +144,7 @@ impl Device {
         let data_register = self.read_reg(Register::Data)?;
         let errors = DataStatus::from_bits_truncate(data_register);
         if !errors.is_empty() {
-            return Err(Error::IoError);
+            return Err(Error::Io);
         }
         Ok(Some(data_register as u8))
     }

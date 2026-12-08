@@ -34,10 +34,10 @@ impl ActionDesc {
         let provider = Self::resolve_provider(fdt, node, parent)?;
         Self::validate_provider(provider)?;
 
-        let offset = Self::read_u32(node, "offset")?.ok_or(Error::InvalidArgs)?;
-        let offset = usize::try_from(offset).map_err(|_| Error::Overflow)?;
+        let offset = Self::read_u32(node, "offset")?.ok_or(Error::InvalidParam)?;
+        let offset = usize::try_from(offset).map_err(|_| Error::InvalidAddress)?;
         if !offset.is_multiple_of(size_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let (value, mask) = Self::value_and_mask(
             Self::read_u32(node, "value")?,
@@ -45,7 +45,7 @@ impl ActionDesc {
         )?;
         let registers = fdt.reg(provider)?.subrange(offset, size_of::<u32>())?;
         if !registers.start().is_aligned_to(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(Self {
             registers,
@@ -62,14 +62,14 @@ impl ActionDesc {
         match (value, mask) {
             (Some(value), Some(mask)) => Ok((value, mask)),
             (Some(value), None) | (None, Some(value)) => Ok((value, u32::MAX)),
-            (None, None) => Err(Error::InvalidArgs),
+            (None, None) => Err(Error::InvalidParam),
         }
     }
 
     fn read_u32(node: FdtNode<'_, '_>, name: &str) -> Result<Option<u32>> {
         node.property(name)
             .map(|property| {
-                let bytes = property.value.try_into().map_err(|_| Error::InvalidArgs)?;
+                let bytes = property.value.try_into().map_err(|_| Error::InvalidParam)?;
                 Ok(u32::from_be_bytes(bytes))
             })
             .transpose()
@@ -83,14 +83,14 @@ impl ActionDesc {
         // Without `regmap`, the binding uses the parent node
         // as the syscon provider.
         match Self::read_u32(node, "regmap")? {
-            Some(0 | u32::MAX) => Err(Error::InvalidArgs),
+            Some(0 | u32::MAX) => Err(Error::InvalidParam),
             Some(phandle) => find_first(fdt, |candidate| {
                 let handle = Self::read_u32(candidate, "phandle")?
                     .or(Self::read_u32(candidate, "linux,phandle")?);
                 Ok((handle == Some(phandle)).then_some(candidate))
             })?
-            .ok_or(Error::InvalidArgs),
-            None => parent.ok_or(Error::InvalidArgs),
+            .ok_or(Error::InvalidParam),
+            None => parent.ok_or(Error::InvalidParam),
         }
     }
 
@@ -100,7 +100,7 @@ impl ActionDesc {
             || Self::read_u32(node, "reg-io-width")?.is_some_and(|width| width != 4)
             || node.property("big-endian").is_some()
         {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(())
     }

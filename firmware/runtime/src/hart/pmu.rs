@@ -46,7 +46,7 @@ pub(crate) unsafe fn install_overflow_control(control: &'static dyn OverflowCont
         control
     });
     if !installed {
-        return Err(Error::AlreadyInitialized);
+        return Err(Error::AlreadyAvailable);
     }
     let irq = irq::disable_local();
     // SAFETY: Caller confirmed the platform's overflow CSRs with IRQs disabled.
@@ -400,14 +400,14 @@ fn probe_counter_width(
             return Ok(0);
         }
         if was_stopped {
-            write_inhibit(counter, true, irq).map_err(|_| Error::IoError)?;
+            write_inhibit(counter, true, irq).map_err(|_| Error::Io)?;
         }
         let width = match counter {
             CounterId::Cycle | CounterId::InstructionsRetired => 64,
             CounterId::Hpm(hpm) => measure_stopped_mhpmcounter(hpm).unwrap_or(0),
         };
         if !was_stopped {
-            write_inhibit(counter, false, irq).map_err(|_| Error::IoError)?;
+            write_inhibit(counter, false, irq).map_err(|_| Error::Io)?;
         }
         Ok(width)
     }

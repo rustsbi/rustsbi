@@ -37,14 +37,14 @@ impl V105Watchdog {
         } = description;
         let registers = registers.subrange(0, REGISTER_SPAN)?;
         if !registers.start().is_aligned_to(align_of::<u32>()) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         let registers = MmioRegion::acquire(registers)?;
         let reset_gate = reset_gate
             .map(|registers| {
                 let gate = registers.subrange(RESET_GATE_OFFSET, size_of::<u32>())?;
                 if !gate.start().is_aligned_to(align_of::<u32>()) {
-                    return Err(Error::InvalidArgs);
+                    return Err(Error::InvalidParam);
                 }
                 MmioRegion::acquire(gate)
             })
@@ -97,9 +97,9 @@ impl ResetDevice for V105Watchdog {
                 ResetReason::NoReason | ResetReason::SystemFailure,
             )
         ) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
-        self.start_reset().map_err(|_| Error::IoError)?;
+        self.start_reset().map_err(|_| Error::Io)?;
         halt_after_reset()
     }
 }

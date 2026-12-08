@@ -58,12 +58,12 @@ impl Timebase {
     }
 
     fn elapsed(self, start: u64, duration: Duration) -> Result<bool> {
-        let now = timer::now()?.ok_or(Error::IoError)?;
+        let now = timer::now()?.ok_or(Error::Io)?;
         Ok(now.wrapping_sub(start) >= self.ticks_for(duration))
     }
 
     fn delay(self, duration: Duration) -> Result<()> {
-        let start = timer::now()?.ok_or(Error::IoError)?;
+        let start = timer::now()?.ok_or(Error::Io)?;
         while !self.elapsed(start, duration)? {
             core::hint::spin_loop();
         }
@@ -171,8 +171,8 @@ pub(crate) struct ResetRequest {
 pub(crate) trait ResetDevice: Send {
     /// Attempts the requested reset.
     ///
-    /// Returns [`runtime::Error::InvalidArgs`] if this device cannot represent the
-    /// request, or [`runtime::Error::IoError`] if the reset operation fails.
+    /// Returns [`runtime::Error::InvalidParam`] if this device cannot represent the
+    /// request, or [`runtime::Error::Io`] if the reset operation fails.
     /// A successful reset does not return, so `Ok` is uninhabited.
     fn system_reset(&mut self, request: ResetRequest) -> Result<!>;
 }

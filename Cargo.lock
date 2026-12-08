@@ -309,12 +309,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "panic-halt"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a513e167849a384b7f9b746e517604398518590a9142f4846a32e3c2a4de7b11"
-
-[[package]]
 name = "pastey"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,11 +566,9 @@ version = "0.0.0"
 dependencies = [
  "bitflags",
  "log",
- "panic-halt",
  "riscv-csr-spec",
  "rustsbi-firmware-runtime",
  "sbi-spec",
- "spin",
  "static-toml",
 ]
 

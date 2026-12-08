@@ -39,8 +39,7 @@ impl Ipi {
     pub(super) fn new(device: Device) -> Self {
         Self {
             device,
-            pending: PerHart::new(|_| AtomicUsize::new(0))
-                .expect("BUG: topology must be published before Ipi::new"),
+            pending: PerHart::new(|_| AtomicUsize::new(0)),
             handlers: [const { Once::new() }; EVENT_COUNT],
         }
     }
@@ -55,7 +54,7 @@ impl Ipi {
             registered = true;
             handler
         });
-        registered.then_some(()).ok_or(Error::AlreadyInitialized)
+        registered.then_some(()).ok_or(Error::AlreadyAvailable)
     }
 
     pub(super) fn handler(&self, event: IpiEvent) -> Option<fn(HartId)> {
@@ -68,7 +67,7 @@ impl Ipi {
 
     pub(crate) fn process_pending(&self, _irq: &DisabledLocalIrqGuard) {
         fence_all();
-        let hart = HartId::current().expect("BUG: current hart not in topology");
+        let hart = HartId::current();
         let pending = self.pending.get(hart).swap(0, Acquire);
         for event in PROCESS_ORDER {
             if pending & event.mask() != 0 {

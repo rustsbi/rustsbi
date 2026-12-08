@@ -3,8 +3,7 @@
 mod hw;
 
 use alloc::vec::Vec;
-use csr::standard::isa::privileged::machine;
-pub use machine::{PmpEntry, PmpPermission, PmpRange, read_pmpaddr as read_addr};
+use csr::standard::isa::privileged::machine::PmpPermission;
 
 use crate::{
     Error, Result,
@@ -66,7 +65,7 @@ impl PmpLayout {
             || rodata_start < firmware_start
             || rodata_start > firmware_end
         {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
 
         let firmware_region = PmpRegion::from_range(firmware);
@@ -123,7 +122,7 @@ impl PmpLayout {
         // SAFETY: Coldboot owns unlocked PMP CSRs with local IRQs masked.
         let available = unsafe { hw::writable_slot_count(irq) };
         if needed > available {
-            return Err(Error::NotEnoughResources);
+            return Err(Error::Failed);
         }
         let mut published = false;
         let layout = PMP_LAYOUT.call_once(|| {
@@ -131,7 +130,7 @@ impl PmpLayout {
             self
         });
         if !published {
-            return Err(Error::AlreadyInitialized);
+            return Err(Error::AlreadyAvailable);
         }
         // SAFETY: Entries were validated against hardware capacity on this hart.
         unsafe { layout.apply_current_hart(irq) };
@@ -185,22 +184,22 @@ fn resolve_alias(
         .iter()
         .copied()
         .find(|ram| ram.contains(firmware))
-        .ok_or(Error::InvalidArgs)?;
+        .ok_or(Error::InvalidParam)?;
     if !offset.is_power_of_two() || offset < firmware_ram.end().as_u64() {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     let start = firmware
         .start()
         .as_u64()
         .checked_add(offset)
-        .ok_or(Error::Overflow)?;
+        .ok_or(Error::InvalidAddress)?;
     let end = firmware
         .end()
         .as_u64()
         .checked_add(offset)
-        .ok_or(Error::Overflow)?;
+        .ok_or(Error::InvalidAddress)?;
     if end > hw::MAX_PMP_ADDR {
-        return Err(Error::Overflow);
+        return Err(Error::InvalidAddress);
     }
     Ok(PmpRegion { start, end })
 }
@@ -211,109 +210,14 @@ fn validate_deny_range(
     alias: Option<PmpRegion>,
 ) -> Result<PmpRegion> {
     if !range.has_aligned_bounds(4) {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     let region = PmpRegion::from_range(range);
     if region.end > hw::MAX_PMP_ADDR {
-        return Err(Error::Overflow);
+        return Err(Error::InvalidAddress);
     }
     if region.overlaps(firmware) || alias.is_some_and(|alias| region.overlaps(alias)) {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     Ok(region)
-}
-
-/// Legacy NAPOT region retained until board/boot migrate to [`PmpLayout`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PmpNapotRegion {
-    base: u64,
-    size: u64,
-    encoded_address: usize,
-}
-
-impl PmpNapotRegion {
-    /// Creates a NAPOT region when `size >= 8`, `size` is a power of two, and aligned.
-    pub fn new(base: u64, size: u64) -> Option<Self> {
-        if size < 8 || !size.is_power_of_two() || (base & (size - 1)) != 0 {
-            return None;
-        }
-        let end = base.checked_add(size)?;
-        if end > hw::MAX_PMP_ADDR {
-            return None;
-        }
-        let encoded = (base >> 2) | ((size >> 3) - 1);
-        let encoded_address = usize::try_from(encoded).ok()?;
-        Some(Self {
-            base,
-            size,
-            encoded_address,
-        })
-    }
-
-    /// Creates a NAPOT region covering every range in `windows`.
-    pub fn coalesce_containing(base: u64, size: u64, windows: &[PhysAddrRange]) -> Option<Self> {
-        if windows.is_empty() {
-            return None;
-        }
-        let region = Self::new(base, size)?;
-        let region_end = base.checked_add(size)?;
-        for window in windows {
-            let start = window.start().as_usize() as u64;
-            let end = window.end().as_usize() as u64;
-            if start < base || end > region_end {
-                return None;
-            }
-        }
-        Some(region)
-    }
-
-    /// Physical start address of the region.
-    pub const fn base(self) -> u64 {
-        self.base
-    }
-
-    /// Byte length of the region.
-    pub const fn size(self) -> u64 {
-        self.size
-    }
-
-    /// Encoded `pmpaddr` value for `PmpRange::Napot`.
-    pub const fn encoded_address(self) -> usize {
-        self.encoded_address
-    }
-}
-
-const fn cfg_location(index: u8) -> (u8, usize) {
-    let slot = index % size_of::<usize>() as u8;
-    let cfg_reg = (index - slot) / 4;
-    (cfg_reg, slot as usize)
-}
-
-/// Legacy PMP entry writer retained until boot migrates to [`PmpLayout`].
-///
-/// # Safety
-///
-/// Caller must run in M-mode, own PMP CSRs, and synchronize translations afterward.
-pub unsafe fn write_entry(index: u8, entry: PmpEntry, addr: usize) -> bool {
-    let (cfg_reg, slot) = cfg_location(index);
-    let Some(current) = machine::read_pmpcfg(cfg_reg) else {
-        return false;
-    };
-    unsafe {
-        if !machine::write_pmpaddr(index, addr) {
-            return false;
-        }
-        let shift = slot * 8;
-        let updated = (current & !(0xffusize << shift)) | ((entry.bits() as usize) << shift);
-        machine::write_pmpcfg(cfg_reg, updated)
-    }
-}
-
-/// Legacy PMP entry reader retained until boot migrates to [`PmpLayout`].
-pub fn read_entry(index: u8) -> Option<(PmpEntry, usize)> {
-    let (cfg_reg, slot) = cfg_location(index);
-    let word = machine::read_pmpcfg(cfg_reg)?;
-    let addr = machine::read_pmpaddr(index)?;
-    let entry = PmpEntry::from_bits_truncate((word >> (slot * 8)) as u8);
-    Some((entry, addr))
 }

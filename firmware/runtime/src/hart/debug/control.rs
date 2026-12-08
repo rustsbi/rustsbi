@@ -87,13 +87,13 @@ impl TriggerControl {
         let word = control_width(word, (xlen.bytes() * 8) as u32, usize::BITS);
         let control = Self::from_raw(word);
         if control.0.dmode() || matches!(control.kind(), TYPE_NONE | 8..=11 | TYPE_DISABLED) {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         if SUPPORTED_TYPES & (1 << control.kind()) == 0 {
             return Err(Error::NotSupported);
         }
         if !control.supervisor_owned() {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         if control.kind() != TYPE_ICOUNT
             && !matches!(
@@ -101,7 +101,7 @@ impl TriggerControl {
                 0..=5 | 8 | 9 | 12 | 13
             )
         {
-            return Err(Error::InvalidArgs);
+            return Err(Error::InvalidParam);
         }
         Ok(control)
     }
@@ -203,7 +203,7 @@ fn validate_tdata3(tdata3: usize, xlen: Xlen) -> Result<()> {
     };
     let extra = tdata3 as u64;
     if extra & reserved != 0 || extra & 0b11 == 0b11 || (extra >> mhselect) & 0b11 == 0b11 {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     Ok(())
 }

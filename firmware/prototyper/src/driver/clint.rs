@@ -46,13 +46,13 @@ pub(crate) fn describe(
     let ipi_size = hart_slots
         .slot_count()
         .checked_mul(size_of::<u32>())
-        .ok_or(Error::Overflow)?;
+        .ok_or(Error::InvalidAddress)?;
     let compare_size = hart_slots
         .slot_count()
         .checked_mul(size_of::<u64>())
-        .ok_or(Error::Overflow)?;
+        .ok_or(Error::InvalidAddress)?;
     if ipi_size > MTIMECMP_OFFSET || compare_size > MTIME_OFFSET - MTIMECMP_OFFSET {
-        return Err(Error::InvalidArgs);
+        return Err(Error::InvalidParam);
     }
     let ipi = mswi::Desc {
         registers: registers.subrange(0, ipi_size)?,

@@ -152,7 +152,7 @@ impl SupervisorFeature {
                 self.apply(usize::from(svadu), false, irq)
                     .map_err(|err| match err {
                         ApplyError::Rejected(error) => error,
-                        ApplyError::RollbackFailed => Error::IoError,
+                        ApplyError::RollbackFailed => Error::Io,
                     })?;
             }
             return Ok(false);
@@ -165,7 +165,7 @@ impl SupervisorFeature {
         match self {
             Self::PointerMasking => pointer_masking::validate(value),
             _ if value <= 1 => Ok(()),
-            _ => Err(Error::InvalidArgs),
+            _ => Err(Error::InvalidParam),
         }
     }
 
@@ -240,7 +240,7 @@ impl SupervisorFeature {
         let original = self.read_value(irq)?;
         if original != 0 && !self.write_verified(0, irq) {
             if !self.restore(original, irq) {
-                return Err(Error::IoError);
+                return Err(Error::Io);
             }
             return Err(Error::NotSupported);
         }
@@ -253,7 +253,7 @@ impl SupervisorFeature {
             let accepted = self.write_verified(candidate, irq);
             if !self.restore(0, irq) {
                 if !self.restore(original, irq) {
-                    return Err(Error::IoError);
+                    return Err(Error::Io);
                 }
                 return Err(Error::NotSupported);
             }
@@ -275,7 +275,7 @@ impl SupervisorFeature {
             return if original == value {
                 Ok(())
             } else {
-                Err(ApplyError::Rejected(Error::Locked))
+                Err(ApplyError::Rejected(Error::DeniedLocked))
             };
         }
         self.validate_value(value).map_err(ApplyError::Rejected)?;
