@@ -1,65 +1,66 @@
 //! Inter-processor interrupts and firmware IPI delivery.
-//!
-//! # References
-//!
-//! - Specification: [RISC-V SBI IPI extension](https://docs.riscv.org/reference/sbi/v3.0/ext-ipi.html) —
-//!   hart-mask handling and IPI delivery semantics.
 
-#![forbid(unsafe_code)]
-
-use super::features::hart_privilege_checked;
-use super::pmu::{firmware_event_code, pmu_firmware_counter_increment};
+use super::pmu::{self, FirmwareEvent};
 use runtime::{
     Result,
-    hart::{self, HartId},
-    ipi::{self, IpiEvent},
+    hart::HartId,
+    ipi::{self, Ipi as RuntimeIpi, IpiEvent},
     rustsbi::{HartMask, Ipi, SbiRet},
 };
 
-/// SBI IPI extension.
-///
-/// The platform publishes this extension only after Runtime initializes IPI.
-pub struct SbiIpi;
+/// SBI hart mask whose selected hardware hart IDs have been validated against
+/// Runtime's enabled hart topology.
+#[derive(Clone, Copy)]
+pub(super) struct ValidatedHartMask(HartMask);
+
+impl ValidatedHartMask {
+    /// Validates an SBI hart mask without iterating over all enabled harts.
+    pub(super) fn parse(hart_mask: HartMask) -> Result<Self, SbiRet> {
+        let (mask, base) = hart_mask.into_inner();
+        if base != HartMask::IGNORE_MASK {
+            for bit in HartMask::from_mask_base(mask, 0) {
+                let raw = base.checked_add(bit).ok_or_else(SbiRet::invalid_param)?;
+                HartId::from_raw(raw).map_err(|_| SbiRet::invalid_param())?;
+            }
+        }
+        Ok(Self(hart_mask))
+    }
+
+    /// Iterates over enabled, IPI-capable target harts matching this mask.
+    pub(super) fn active_targets(self) -> impl Iterator<Item = HartId> {
+        let hart_mask = self.0;
+        HartId::all().filter(move |hart| hart_mask.has_bit(hart.raw()) && hart.can_receive_ipi())
+    }
+}
+
+/// SBI IPI extension backed by Runtime's initialized IPI service.
+pub(super) struct SbiIpi {
+    ipi: &'static RuntimeIpi,
+}
+
+impl SbiIpi {
+    /// Registers the supervisor software-interrupt delivery handler and returns the extension.
+    pub(super) fn init(ipi: &'static RuntimeIpi) -> Result<Self> {
+        ipi.register(IpiEvent::Supervisor, handle_supervisor_ipi)?;
+        Ok(Self { ipi })
+    }
+}
+
+fn handle_supervisor_ipi(_hart: HartId) {
+    pmu::record(FirmwareEvent::IpiReceived);
+    ipi::set_supervisor_pending();
+}
 
 impl Ipi for SbiIpi {
-    /// Sends IPIs to the specified harts.
     #[inline]
     fn send_ipi(&self, hart_mask: HartMask) -> SbiRet {
-        pmu_firmware_counter_increment(firmware_event_code!(IPI_SENT));
-        if let Err(error) = validate_hart_mask(hart_mask) {
-            return error;
-        }
-
-        let Some(ipi) = ipi::get() else {
-            return SbiRet::failed();
+        let targets = match ValidatedHartMask::parse(hart_mask) {
+            Ok(mask) => mask,
+            Err(error) => return error,
         };
-        ipi.send(IpiEvent::Supervisor, active_target_harts(hart_mask))
+        pmu::record(FirmwareEvent::IpiSent);
+        self.ipi
+            .send(IpiEvent::Supervisor, targets.active_targets())
             .map_or(SbiRet::failed(), |_| SbiRet::success(0))
     }
-}
-
-/// Validates an SBI hart mask without iterating over all enabled harts.
-pub(super) fn validate_hart_mask(hart_mask: HartMask) -> Result<(), SbiRet> {
-    let (mask, base) = hart_mask.into_inner();
-    if base != HartMask::IGNORE_MASK {
-        // Reject an invalid mask before sending to any target.
-        for bit in HartMask::from_mask_base(mask, 0) {
-            let raw = base.checked_add(bit).ok_or_else(SbiRet::invalid_param)?;
-            HartId::from_raw(raw).map_err(|_| SbiRet::invalid_param())?;
-        }
-    }
-    Ok(())
-}
-
-/// Iterates over enabled, IPI-capable target harts matching `hart_mask`.
-///
-/// Stopped harts remain valid but are skipped.
-/// Availability is checked as each hart is visited
-/// and can change concurrently with hart lifecycle calls.
-pub(super) fn active_target_harts(hart_mask: HartMask) -> impl Iterator<Item = HartId> {
-    HartId::all().filter(move |hart| {
-        hart_mask.has_bit(hart.as_usize())
-            && hart_privilege_checked(*hart)
-            && hart::can_receive_ipi(*hart)
-    })
 }

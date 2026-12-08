@@ -1,10 +1,10 @@
 //! SBI supervisor timer.
 
-use super::pmu::{firmware_event_code, pmu_firmware_counter_increment};
-use runtime::{Error, rustsbi, timer};
+use super::pmu::{self, FirmwareEvent};
+use runtime::{rustsbi, timer};
 
-/// SBI TIME backed by Runtime's timer.
-pub struct SbiTimer;
+/// SBI TIME backed by Runtime's timer service.
+pub(super) struct SbiTimer;
 
 impl rustsbi::Timer for SbiTimer {
     fn _rustsbi_probe(&self) -> usize {
@@ -12,11 +12,12 @@ impl rustsbi::Timer for SbiTimer {
     }
 
     fn set_timer(&self, deadline: u64) {
-        pmu_firmware_counter_increment(firmware_event_code!(SET_TIMER));
-        if let Err(error) = timer::get()
-            .ok_or(Error::NotSupported)
-            .and_then(|timer| timer.set_deadline(deadline))
-        {
+        pmu::record(FirmwareEvent::SetTimer);
+        let Some(timer) = timer::get() else {
+            error!("SBI timer request failed: timer unavailable");
+            crate::fail::stop();
+        };
+        if let Err(error) = timer.set_deadline(deadline) {
             error!("SBI timer request failed: {error}");
             crate::fail::stop();
         }
