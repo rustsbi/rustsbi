@@ -38,14 +38,41 @@ impl SbiRfence {
     }
 
     fn execute_remote(&self, requester: HartId, hart_mask: HartMask, op: FenceOp) -> SbiRet {
+        let (bits, base) = hart_mask.into_inner();
+        let validate_targets = !matches!(
+            op,
+            FenceOp::Instruction | FenceOp::Supervisor { asid: None, .. }
+        );
+        if base != HartMask::IGNORE_MASK
+            && bits.is_power_of_two()
+            && requester
+                .raw()
+                .checked_sub(base)
+                .is_some_and(|bit| bit < usize::BITS as usize && bits == 1 << bit)
+        {
+            let active = requester.can_receive_ipi();
+            if validate_targets
+                && let Err(error) =
+                    Self::validate_targets(requester, active.then_some(requester), op)
+            {
+                return error;
+            }
+            if op.is_empty() {
+                return SbiRet::success(0);
+            }
+            pmu::record(sent_event(op));
+            return if !active || flusher::execute_local(op).is_ok() {
+                SbiRet::success(0)
+            } else {
+                SbiRet::failed()
+            };
+        }
         let mask = match ValidatedHartMask::parse(hart_mask) {
             Ok(mask) => mask,
             Err(error) => return error,
         };
-        if !matches!(
-            op,
-            FenceOp::Instruction | FenceOp::Supervisor { asid: None, .. }
-        ) && let Err(error) = Self::validate_targets(requester, mask, op)
+        if validate_targets
+            && let Err(error) = Self::validate_targets(requester, mask.active_targets(), op)
         {
             return error;
         }
@@ -53,7 +80,6 @@ impl SbiRfence {
             return SbiRet::success(0);
         }
         pmu::record(sent_event(op));
-        let (bits, base) = hart_mask.into_inner();
         if bits == 0 && base != HartMask::IGNORE_MASK {
             return SbiRet::success(0);
         }
@@ -66,7 +92,7 @@ impl SbiRfence {
 
     fn validate_targets(
         requester: HartId,
-        mask: ValidatedHartMask,
+        targets: impl IntoIterator<Item = HartId>,
         op: FenceOp,
     ) -> Result<(), SbiRet> {
         let requires_hypervisor = matches!(
@@ -74,7 +100,7 @@ impl SbiRfence {
             FenceOp::GuestPhysical { .. } | FenceOp::GuestVirtual { .. }
         );
         let mut has_active_target = false;
-        for target in mask.active_targets() {
+        for target in targets {
             has_active_target = true;
             if requires_hypervisor && !target.has_hypervisor() {
                 return Err(SbiRet::not_supported());
@@ -100,7 +126,7 @@ impl SbiRfence {
         if requires_hypervisor && !requester.has_hypervisor() {
             return SbiRet::not_supported();
         }
-        let range = match Self::parse_flush_range(requester.supervisor_xlen(), start_addr, size) {
+        let range = match Self::parse_flush_range(requester, start_addr, size) {
             Ok(range) => range,
             Err(error) => return error,
         };
@@ -118,7 +144,7 @@ impl SbiRfence {
         if !requester.has_hypervisor() {
             return SbiRet::not_supported();
         }
-        let range = match Self::parse_flush_range(requester.supervisor_xlen(), start_addr, size) {
+        let range = match Self::parse_flush_range(requester, start_addr, size) {
             Ok(range) => range,
             Err(error) => return error,
         };
@@ -134,7 +160,7 @@ impl SbiRfence {
 
     /// Decodes an SBI RFENCE address range into a [`FlushRange`].
     fn parse_flush_range(
-        xlen: Option<Xlen>,
+        requester: HartId,
         start_addr: usize,
         size: usize,
     ) -> Result<FlushRange, SbiRet> {
@@ -145,7 +171,7 @@ impl SbiRfence {
             .checked_add(size.saturating_sub(1))
             .ok_or_else(SbiRet::invalid_address)?;
         if start_addr & (PAGE_SIZE - 1) != 0
-            || (last > u32::MAX as usize && xlen != Some(Xlen::X64))
+            || (last > u32::MAX as usize && requester.supervisor_xlen() != Some(Xlen::X64))
         {
             return Err(SbiRet::invalid_address());
         }

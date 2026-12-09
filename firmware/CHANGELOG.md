@@ -74,6 +74,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Modified
 - Map the contiguous hart ID prefix directly to per-hart storage indices.
+- Optimize self-only RFENCE and defer supervisor XLEN reads.
 - Share Runtime warmboot for hart starts and non-retentive resumes, removing the resume check from ordinary SBI ecalls.
 - Refine SBI error reporting for hart start and suspend.
 - Use the never type for successful firmware resets.
