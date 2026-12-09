@@ -7,7 +7,7 @@ use core::sync::atomic::{
 
 use super::{Device, Ipi};
 use crate::{
-    Error, Result,
+    Result,
     hart::{HartId, PerHart},
     instruction::fence_all,
     irq::DisabledLocalIrqGuard,
@@ -44,17 +44,8 @@ impl Ipi {
         }
     }
 
-    /// Registers a permanent handler for a firmware IPI event.
-    ///
-    /// Runtime invokes the handler on the target hart in M-mode with local
-    /// machine interrupts disabled.
-    pub fn register(&self, event: IpiEvent, handler: fn(HartId)) -> Result<()> {
-        let mut registered = false;
-        self.handlers[event as usize].call_once(|| {
-            registered = true;
-            handler
-        });
-        registered.then_some(()).ok_or(Error::AlreadyAvailable)
+    pub(super) fn register_handler(&self, event: IpiEvent, handler: fn(HartId)) -> Result<()> {
+        self.handlers[event as usize].init(handler).map(|_| ())
     }
 
     pub(super) fn handler(&self, event: IpiEvent) -> Option<fn(HartId)> {

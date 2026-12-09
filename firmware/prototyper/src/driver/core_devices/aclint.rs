@@ -25,7 +25,7 @@ use runtime::{
     memory::{PhysAddrRange, RegRange},
 };
 
-use crate::devicetree::resolve_interrupts_extended;
+use crate::devicetree::CpuIntcMap;
 
 use super::{
     hart_slot::HartSlotMap,
@@ -41,13 +41,17 @@ const MSWI_INTERRUPT_ID: u32 = 3;
 /// ACLINT timer interrupts use local interrupt cause 7.
 const MTIMER_INTERRUPT_ID: u32 = 7;
 
-pub(crate) const MSWI_COMPATIBLES: [&str; 2] = ["riscv,aclint-mswi", "thead,c900-aclint-mswi"];
-pub(crate) const MTIMER_COMPATIBLE: &str = "riscv,aclint-mtimer";
-pub(crate) const THEAD_MTIMER_COMPATIBLE: &str = "thead,c900-aclint-mtimer";
+pub(super) const MSWI_COMPATIBLES: [&str; 2] = ["riscv,aclint-mswi", "thead,c900-aclint-mswi"];
+pub(super) const MTIMER_COMPATIBLE: &str = "riscv,aclint-mtimer";
+pub(super) const THEAD_MTIMER_COMPATIBLE: &str = "thead,c900-aclint-mtimer";
 
-pub(crate) fn describe_mswi(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<mswi::Desc> {
+pub(super) fn describe_mswi(
+    fdt: &DeviceTreeView<'_>,
+    node: FdtNode<'_, '_>,
+    intc_map: &CpuIntcMap,
+) -> Result<mswi::Desc> {
     let registers = fdt.reg(node)?;
-    let hart_slots = hart_slots(fdt, node, MSWI_INTERRUPT_ID)?;
+    let hart_slots = hart_slots(intc_map, node, MSWI_INTERRUPT_ID)?;
     if !hart_slots.covers_all_enabled() {
         return Err(Error::InvalidParam);
     }
@@ -57,13 +61,14 @@ pub(crate) fn describe_mswi(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> 
     })
 }
 
-pub(crate) fn describe_mtimer(
+pub(super) fn describe_mtimer(
     fdt: &DeviceTreeView<'_>,
     node: FdtNode<'_, '_>,
+    intc_map: &CpuIntcMap,
     access: MmioAccess,
 ) -> Result<mtimer::Desc> {
     let (compare, time) = mtimer_ranges(fdt, node)?;
-    let hart_slots = hart_slots(fdt, node, MTIMER_INTERRUPT_ID)?;
+    let hart_slots = hart_slots(intc_map, node, MTIMER_INTERRUPT_ID)?;
     Ok(mtimer::Desc {
         compare,
         time,
@@ -74,7 +79,7 @@ pub(crate) fn describe_mtimer(
 
 /// Collects the physical register ranges of enabled ACLINT MSWI and MTIMER nodes
 /// from `fdt` for board-level PMP validation.
-pub(crate) fn collect_ranges(
+pub(super) fn collect_ranges(
     fdt: &DeviceTreeView<'_>,
 ) -> Result<(Option<PhysAddrRange>, Vec<PhysAddrRange>)> {
     let mut mswi = None;
@@ -108,11 +113,11 @@ pub(crate) fn collect_ranges(
 }
 
 fn hart_slots(
-    fdt: &DeviceTreeView<'_>,
+    intc_map: &CpuIntcMap,
     node: FdtNode<'_, '_>,
     interrupt_id: u32,
 ) -> Result<HartSlotMap> {
-    let sources = resolve_interrupts_extended(fdt, node)?;
+    let sources = intc_map.resolve_interrupts_extended(node)?;
     let hart_count = sources.len();
     if hart_count > ACLINT_MAX_HARTS {
         return Err(Error::InvalidParam);

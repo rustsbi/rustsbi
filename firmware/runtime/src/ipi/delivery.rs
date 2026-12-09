@@ -9,8 +9,11 @@ use super::{Device, Ipi, IpiEvent};
 use crate::{Error, Result, hart::HartId, instruction::fence_wo, irq::DisabledLocalIrqGuard};
 
 impl Ipi {
-    /// Sends a firmware event to the target harts.
-    pub fn send(&self, event: IpiEvent, targets: impl IntoIterator<Item = HartId>) -> Result<()> {
+    pub(super) fn send_event(
+        &self,
+        event: IpiEvent,
+        targets: impl IntoIterator<Item = HartId>,
+    ) -> Result<()> {
         if self.handler(event).is_none() {
             return Err(Error::InvalidState);
         }
@@ -21,8 +24,7 @@ impl Ipi {
         Ok(())
     }
 
-    /// Wakes `target` with a hardware IPI if it is not the current hart.
-    pub fn wake_hart(&self, target: HartId) -> Result<()> {
+    pub(super) fn wake_target(&self, target: HartId) -> Result<()> {
         if target != HartId::current() {
             self.send_hardware_ipi(target).map_err(|_| Error::Io)?;
         }

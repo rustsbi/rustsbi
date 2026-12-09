@@ -10,7 +10,6 @@ use crate::{
     memory::{PhysAddr, RegRange},
 };
 
-#[cfg(target_arch = "riscv32")]
 const NONCACHEABLE_ALIAS_OFFSET: u64 = 0x1_0000_0000;
 const PLMT_CLOCK_CONTROL: PhysAddr = PhysAddr::new(0x4200_1000 + 0x10);
 const PRCM_SYSTEM_PRIVATE0: PhysAddr = PhysAddr::new(0x4a00_0200);
@@ -69,10 +68,14 @@ impl AllwinnerV821Soc {
         }
     }
 
-    /// Verifies single-hart RV32 Andes hardware, marks V821's 4 GiB..8 GiB
-    /// physical mirror non-cacheable in Andes PMA entry 15, and returns the
-    /// mirror offset for PMP protection.
-    pub fn init_noncacheable_alias(self) -> Result<u64> {
+    /// Returns the physical offset of V821's 4 GiB..8 GiB non-cacheable mirror.
+    pub const fn noncacheable_alias_offset(self) -> u64 {
+        NONCACHEABLE_ALIAS_OFFSET
+    }
+
+    /// Verifies single-hart RV32 Andes hardware and marks V821's 4 GiB..8 GiB
+    /// physical mirror non-cacheable in Andes PMA entry 15.
+    pub fn init_noncacheable_alias(self) -> Result<()> {
         #[cfg(target_arch = "riscv32")]
         {
             use crate::{hart::HartId, instruction::fence_all, irq};
@@ -97,7 +100,7 @@ impl AllwinnerV821Soc {
                 Pmacfg3::write(cfg);
                 fence_all();
             }
-            Ok(NONCACHEABLE_ALIAS_OFFSET)
+            Ok(())
         }
         #[cfg(not(target_arch = "riscv32"))]
         {

@@ -21,10 +21,10 @@ use runtime::{
     memory::{MmioRegion, PhysAddr, PhysAddrRange, RegRange},
 };
 
-use crate::devicetree::{CpuInterruptSource, resolve_interrupts_extended, u32_property};
+use crate::devicetree::{CpuIntcMap, CpuInterruptSource, u32_property};
 
 /// FDT `compatible` string identifying an IMSIC interrupt controller.
-pub(crate) const COMPATIBLE: &str = "riscv,imsics";
+pub(super) const COMPATIBLE: &str = "riscv,imsics";
 
 /// Minor interrupt identity used for firmware-delivered IPIs.
 const IPI_IID: Iid = Iid::new(1).expect("BUG: firmware IPI identity must be nonzero");
@@ -43,23 +43,23 @@ const MAX_GROUP_INDEX_SHIFT: u32 = 55;
 const DEFAULT_GROUP_INDEX_SHIFT: u32 = 24;
 
 /// Parsed machine IMSIC resources before acquisition.
-pub(crate) struct Desc {
+pub(super) struct Desc {
     machine_base: PhysAddr,
-    pub(crate) hart_index_bits: u32,
+    pub(super) hart_index_bits: u32,
     num_iids: u16,
     hart_files: Box<[RegRange]>,
 }
 
 impl Desc {
     /// Returns the enclosing physical window covering all machine interrupt files.
-    pub(crate) fn machine_files_range(&self) -> Option<PhysAddrRange> {
+    pub(super) fn machine_files_range(&self) -> Option<PhysAddrRange> {
         let end = self.hart_files.iter().copied().map(RegRange::end).max()?;
         PhysAddrRange::new(self.machine_base, end).ok()
     }
 }
 
 /// A firmware IPI sender backed by IMSIC interrupt files.
-pub(crate) struct ImsicIpi {
+pub(super) struct ImsicIpi {
     iid: Iid,
     files: Box<[MmioRegion]>,
 }
@@ -70,7 +70,7 @@ impl ImsicIpi {
     ///
     /// Returns [`Error::NotSupported`] without acquiring MMIO if the boot hart
     /// does not implement machine AIA CSRs.
-    pub(crate) fn init(description: Desc) -> Result<Self> {
+    pub(super) fn init(description: Desc) -> Result<Self> {
         ipi::imsic::init(IPI_IID, description.num_iids)?;
         let files = description
             .hart_files
@@ -211,7 +211,11 @@ struct MachineInterruptFile {
 }
 
 /// Parses one machine IMSIC node into a description.
-pub(crate) fn describe(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Option<Desc>> {
+pub(super) fn describe(
+    fdt: &DeviceTreeView<'_>,
+    node: FdtNode<'_, '_>,
+    intc_map: &CpuIntcMap,
+) -> Result<Option<Desc>> {
     let register_ranges = fdt.regs(node)?;
     let first_register_range = register_ranges.first().ok_or(Error::InvalidParam)?;
     if register_ranges
@@ -225,7 +229,7 @@ pub(crate) fn describe(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Resul
     let num_iids = u32_property(node, "riscv,num-ids")
         .and_then(|num_iids| u16::try_from(num_iids).ok())
         .ok_or(Error::InvalidParam)?;
-    let sources = resolve_interrupts_extended(fdt, node)?;
+    let sources = intc_map.resolve_interrupts_extended(node)?;
     let machine_files = machine_interrupt_files(&sources)?;
     if machine_files.is_empty() {
         return Ok(None);

@@ -11,9 +11,12 @@ extern crate log;
 mod board;
 mod boot;
 mod config;
+mod console;
 mod devicetree;
 mod driver;
+mod harts;
 mod heap;
+mod logger;
 mod panic;
 mod sbi;
 
@@ -33,13 +36,13 @@ use runtime::{
 fn main(boot: &BootInfo) -> ColdbootHandoff {
     boot::cold_boot(boot).unwrap_or_else(|error| {
         error!("Failed to initialize the boot hart: {error}");
-        panic::halt_forever()
+        runtime::irq::disable_local_and_halt()
     })
 }
 
 fn warm_boot() -> IsaExtensions {
     boot::warm_boot().unwrap_or_else(|error| {
         error!("Failed to initialize the hart: {error}");
-        panic::halt_forever()
+        runtime::irq::disable_local_and_halt()
     })
 }

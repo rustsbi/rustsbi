@@ -2,14 +2,14 @@
 
 pub(crate) mod allwinner_v821;
 mod allwinner_v861;
+mod qemu_virt;
 mod sophgo_sg2042;
 mod spacemit_k1;
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::boxed::Box;
 use runtime::{
     Error, Result,
-    boot::DeviceTreeView,
-    memory::PhysAddrRange,
+    boot::{ColdbootHandoff, DeviceTreeView},
     soc::{
         Soc,
         allwinner::{AllwinnerV821Soc, AllwinnerV861Soc},
@@ -19,40 +19,57 @@ use runtime::{
     sync::Once,
 };
 
-use crate::sbi::vendor::Vendor;
+/// Boot stage passed to [`Board::early_init`].
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum BootStage {
+    /// Initial boot hart before core devices are initialized.
+    Cold,
+    /// Secondary or hardware-reset hart entering warmboot.
+    Warm,
+}
+
+/// Board-initialized hardware handles consumed by vendor SBI extensions.
+pub(crate) enum VendorDevices {
+    /// Allwinner V821 Andes cache maintenance and optional USB DMA bypass hardware.
+    AllwinnerV821(allwinner_v821::Devices),
+}
 
 /// Board-specific startup operations performed across coldboot and warmboot.
 pub(crate) trait Board: Send + Sync {
-    /// Hardware setup required before console and core timer/IPI MMIO access.
-    fn early_init(&self, _uses_plmt_timer: bool) -> Result<Option<u64>> {
-        Ok(None)
+    /// Runs before core devices on coldboot and on every warmboot hart.
+    fn early_init(&self, _stage: BootStage) -> Result<()> {
+        Ok(())
     }
 
-    /// Initializes board-specific wakeup, isolation, or vendor SBI hardware
-    /// after core devices are ready.
+    /// Runs once on coldboot after core devices are ready and before SBI publication.
     fn init(
         &self,
         _fdt: &DeviceTreeView<'_>,
-        _pmp_deny: &mut Vec<PhysAddrRange>,
-    ) -> Result<Option<Vendor>> {
+        _handoff: &mut ColdbootHandoff,
+    ) -> Result<Option<VendorDevices>> {
         Ok(None)
-    }
-
-    /// Runs board-specific setup on secondary or hardware-reset warmboot harts.
-    fn warm_init(&self) -> Result<()> {
-        Ok(())
     }
 }
 
 /// Default board with no platform-specific startup overrides.
-pub(crate) struct Generic;
+struct Generic;
 
 impl Board for Generic {}
 
 static BOARD: Once<Box<dyn Board>> = Once::new();
 
-/// Selects the concrete board from Runtime's recognized SoC capabilities.
-pub(crate) fn select(fdt: &DeviceTreeView<'_>) -> Result<Box<dyn Board>> {
+/// Selects and publishes the concrete board once during coldboot.
+pub(crate) fn init(fdt: &DeviceTreeView<'_>) -> Result<&'static dyn Board> {
+    let board = select(fdt)?;
+    Ok(BOARD.init(board)?.as_ref())
+}
+
+/// Returns the published board for warmboot initialization.
+pub(crate) fn current() -> Result<&'static dyn Board> {
+    BOARD.get().map(Box::as_ref).ok_or(Error::InvalidState)
+}
+
+fn select(fdt: &DeviceTreeView<'_>) -> Result<Box<dyn Board>> {
     if let Some(soc) = AllwinnerV821Soc::detect(fdt)? {
         return Ok(Box::new(allwinner_v821::AllwinnerV821::new(soc)));
     }
@@ -65,20 +82,8 @@ pub(crate) fn select(fdt: &DeviceTreeView<'_>) -> Result<Box<dyn Board>> {
     if let Some(soc) = SophgoSg2042Soc::detect(fdt)? {
         return Ok(Box::new(sophgo_sg2042::SophgoSg2042::new(soc)));
     }
+    if qemu_virt::detect(fdt) {
+        return Ok(Box::new(qemu_virt::QemuVirt));
+    }
     Ok(Box::new(Generic))
-}
-
-/// Publishes the selected board once at the end of coldboot for warmboot harts.
-pub(crate) fn publish(board: Box<dyn Board>) -> Result<()> {
-    let mut published = false;
-    BOARD.call_once(|| {
-        published = true;
-        board
-    });
-    published.then_some(()).ok_or(Error::AlreadyAvailable)
-}
-
-/// Returns the published board for warmboot initialization.
-pub(crate) fn current() -> Result<&'static dyn Board> {
-    BOARD.get().map(Box::as_ref).ok_or(Error::InvalidState)
 }

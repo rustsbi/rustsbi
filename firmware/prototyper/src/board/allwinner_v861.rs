@@ -5,20 +5,19 @@
 //! - Platform source: [V861 OpenSBI platform](https://github.com/YuzukiHD/opensbi/blob/c1ea219a901ff309e88e99c4b4e66ef9a55548de/platform/generic/allwinner/sun252i-v861.c)
 //!   — C907 hart count, fixed register locations, and power-on sequence.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::boxed::Box;
 use runtime::{
     Error, Result,
-    boot::DeviceTreeView,
+    boot::{ColdbootHandoff, DeviceTreeView},
     hart::{
         HartId,
         wakeup::{self, ResetWakeupDevice},
     },
-    memory::{MmioRegion, PhysAddr, PhysAddrRange, io_barrier},
+    memory::{MmioRegion, PhysAddr, io_barrier},
     soc::allwinner::AllwinnerV861Soc,
 };
 
-use super::Board;
-use crate::sbi::vendor::Vendor;
+use super::{Board, BootStage, VendorDevices};
 
 const CLOCK_CONTROL_ENABLE: u32 = 0x0001_0001;
 const RESET_VECTOR_MODE_MASK: u32 = 0x3 << 8;
@@ -38,16 +37,18 @@ impl AllwinnerV861 {
 }
 
 impl Board for AllwinnerV861 {
-    fn early_init(&self, _uses_plmt_timer: bool) -> Result<Option<u64>> {
-        self.0.init_c907_cache();
-        Ok(None)
+    fn early_init(&self, stage: BootStage) -> Result<()> {
+        if stage == BootStage::Cold {
+            self.0.init_c907_cache();
+        }
+        Ok(())
     }
 
     fn init(
         &self,
         _fdt: &DeviceTreeView<'_>,
-        _pmp_deny: &mut Vec<PhysAddrRange>,
-    ) -> Result<Option<Vendor>> {
+        _handoff: &mut ColdbootHandoff,
+    ) -> Result<Option<VendorDevices>> {
         let device = HartWakeup::init(self.0)?;
         wakeup::init(Box::new(device))?;
         Ok(None)

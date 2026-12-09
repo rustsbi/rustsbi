@@ -20,19 +20,19 @@ use super::hart_slot::HartSlotMap;
 const MSIP_STRIDE: usize = size_of::<u32>();
 
 /// A machine software-interrupt register window before acquisition.
-pub(crate) struct Desc {
-    pub(crate) registers: RegRange,
+pub(super) struct Desc {
+    pub(super) registers: RegRange,
     pub(super) hart_slots: HartSlotMap,
 }
 
 /// A machine software-interrupt device backed by per-hart MSIP registers.
-pub(crate) struct Mswi {
+pub(super) struct Mswi {
     registers: MmioRegion,
     hart_slots: HartSlotMap,
 }
 
 impl Mswi {
-    pub(crate) fn init(description: Desc) -> Result<Self> {
+    pub(super) fn init(description: Desc) -> Result<Self> {
         let size = description
             .hart_slots
             .slot_count()
