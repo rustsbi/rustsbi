@@ -179,6 +179,9 @@ impl HartId {
     #[inline]
     pub fn from_raw(raw: usize) -> Result<Self> {
         let entries = entries().ok_or(Error::InvalidState)?;
+        if entries.get(raw).is_some_and(|entry| entry.raw_id == raw) {
+            return Ok(Self { raw, index: raw });
+        }
         let index = entries
             .binary_search_by_key(&raw, |entry| entry.raw_id)
             .map_err(|_| Error::InvalidParam)?;
