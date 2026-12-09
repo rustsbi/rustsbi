@@ -2,7 +2,7 @@
 
 use riscv_csr_spec::standard::isa::values::xlen::Xlen;
 
-use super::frame::{TrapFrame, TrapInfo};
+use super::frame::TrapFrame;
 use crate::{irq::DisabledLocalIrqGuard, rustsbi::SbiRet};
 
 // The firmware supplies this symbol through `#[runtime::sbi_policy]`.
@@ -12,15 +12,10 @@ unsafe extern "Rust" {
         extension: usize,
         function: usize,
         args: [usize; 6],
-    ) -> SbiRet;
+    ) -> Option<SbiRet>;
 }
 
-pub(super) fn handle(
-    frame: &mut TrapFrame,
-    info: &TrapInfo,
-    xlen: Xlen,
-    irq: &DisabledLocalIrqGuard,
-) {
+pub(super) fn handle(frame: &mut TrapFrame, xlen: Xlen, irq: &DisabledLocalIrqGuard) {
     let regs = &mut frame.general;
     let (extension, function) = (regs.a7, regs.a6);
     let args = [regs.a0, regs.a1, regs.a2, regs.a3, regs.a4, regs.a5];
@@ -29,11 +24,13 @@ pub(super) fn handle(
     } else {
         args
     };
-    // SAFETY: The firmware's `sbi_policy` symbol has the declared ABI and
-    // handles ecalls only after its policy state has been initialized.
-    let ret = unsafe { __rustsbi_runtime_handle_ecall(extension, function, args) };
+    // SAFETY: The firmware's `sbi_policy` symbol has the declared ABI.
+    let Some(ret) = (unsafe { __rustsbi_runtime_handle_ecall(extension, function, args) }) else {
+        // SAFETY: `halt_hart` stops this hart without accessing memory or returning.
+        unsafe { crate::instruction::halt_hart() }
+    };
     if let Some(saved) = crate::sse::take_staged_completion(irq) {
-        super::sse::complete(frame, info, xlen, saved);
+        super::sse::complete(frame, xlen, saved);
         return;
     }
     let regs = &mut frame.general;

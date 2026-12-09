@@ -21,7 +21,7 @@ mod sbi_policy;
 ///
 /// The annotated coldboot function receives `&runtime::boot::BootInfo` and
 /// returns `runtime::boot::ColdbootHandoff`, while the `warm_boot` callback
-/// takes no arguments and returns `runtime::boot::IsaExtensions`. A
+/// takes no arguments and returns `runtime::hart::IsaExtensions`. A
 /// `Privilege::Machine` target in `NextStageTarget` is permitted only for the
 /// trusted initial boot handoff and is never an S/VS-selectable return mode.
 #[proc_macro_attribute]

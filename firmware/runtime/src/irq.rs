@@ -39,27 +39,48 @@ impl !Sync for DisabledLocalIrqGuard {}
 /// Disables local machine interrupts and returns a guard restoring them on drop.
 #[inline]
 pub fn disable_local() -> DisabledLocalIrqGuard {
-    // SAFETY: Clearing MIE atomically preserves all other status bits.
-    let was_enabled = unsafe { Mstatus::write(Clear(Mstatus::MIE)) }.get(Mstatus::MIE);
     if crate::hart::local::is_ready() {
-        // SAFETY: `tp` is initialized and local IRQs are now masked on this hart.
+        // SAFETY: `tp` is initialized. If `depth > 0`, an outer guard already keeps `MIE == 0`
+        // on this hart, so incrementing `depth` needs no CSR write. If `depth == 0`, an
+        // interrupting handler restores `depth` to 0 before returning, so clearing `MIE` below
+        // establishes exclusion cleanly.
         let nesting = unsafe { IRQ_NESTING.current_unchecked() };
         let depth = nesting.depth.get();
-        if depth == 0 {
-            nesting.saved_mie.set(was_enabled);
+        if depth > 0 {
+            nesting.depth.set(depth + 1);
+            return DisabledLocalIrqGuard {
+                counted: true,
+                saved_mie: false,
+                _not_send_sync: PhantomData,
+            };
         }
-        nesting.depth.set(depth + 1);
+        // SAFETY: Clearing MIE atomically preserves all other status bits.
+        let was_enabled = unsafe { Mstatus::write(Clear(Mstatus::MIE)) }.get(Mstatus::MIE);
+        nesting.saved_mie.set(was_enabled);
+        nesting.depth.set(1);
         DisabledLocalIrqGuard {
             counted: true,
             saved_mie: false,
             _not_send_sync: PhantomData,
         }
     } else {
+        // SAFETY: Clearing MIE atomically preserves all other status bits.
+        let was_enabled = unsafe { Mstatus::write(Clear(Mstatus::MIE)) }.get(Mstatus::MIE);
         DisabledLocalIrqGuard {
             counted: false,
             saved_mie: was_enabled,
             _not_send_sync: PhantomData,
         }
+    }
+}
+
+/// Disables local machine interrupts and halts the current hart forever.
+#[cold]
+pub fn disable_local_and_halt() -> ! {
+    // SAFETY: Clearing MIE masks local interrupts permanently before halting.
+    let _ = unsafe { Mstatus::write(Clear(Mstatus::MIE)) };
+    loop {
+        crate::instruction::wait_for_interrupt();
     }
 }
 

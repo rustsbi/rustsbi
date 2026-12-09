@@ -6,7 +6,7 @@ use core::{
 };
 
 use crate::{
-    Error, Result,
+    Result,
     hart::{HartId, hart_local},
     irq::{self, DisabledLocalIrqGuard},
     sync::Once,
@@ -53,12 +53,7 @@ static CALLBACKS: Once<&'static dyn EventCallbacks> = Once::new();
 
 /// Installs SSE event callbacks once during firmware initialization.
 pub fn install(callbacks: &'static dyn EventCallbacks) -> Result<()> {
-    let mut installed = false;
-    CALLBACKS.call_once(|| {
-        installed = true;
-        callbacks
-    });
-    installed.then_some(()).ok_or(Error::AlreadyAvailable)
+    CALLBACKS.init(callbacks).map(|_| ())
 }
 
 /// Publishes whether an event is ready to run on `hart`.

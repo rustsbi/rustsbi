@@ -20,11 +20,11 @@ pub use isa::{HartIsa, IsaExtensions};
 pub(crate) use local::hart_local;
 pub use state::{HartState, stop, suspend_non_retentive, suspend_retentive};
 pub(crate) use state::{enter_park_loop, stage_boot_entry};
-pub use topology::PerHart;
 pub(crate) use topology::{
     HartEntry, STACK_HEADER_BYTES, is_published as topology_is_published, locate_stack,
     publish as publish_topology,
 };
+pub use topology::{PerHart, PerHartCell};
 
 /// A validated RISC-V hart identifier.
 ///

@@ -124,14 +124,7 @@ impl PmpLayout {
         if needed > available {
             return Err(Error::Failed);
         }
-        let mut published = false;
-        let layout = PMP_LAYOUT.call_once(|| {
-            published = true;
-            self
-        });
-        if !published {
-            return Err(Error::AlreadyAvailable);
-        }
+        let layout = PMP_LAYOUT.init(self)?;
         // SAFETY: Entries were validated against hardware capacity on this hart.
         unsafe { layout.apply_current_hart(irq) };
         Ok(layout)

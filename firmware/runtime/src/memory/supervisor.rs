@@ -20,12 +20,7 @@ impl SupervisorMap {
 
     /// Publishes this immutable supervisor RAM/ROM partition once during coldboot.
     pub(crate) fn publish(self) -> Result<()> {
-        let mut published = false;
-        SUPERVISOR_MAP.call_once(|| {
-            published = true;
-            self
-        });
-        published.then_some(()).ok_or(Error::AlreadyAvailable)
+        SUPERVISOR_MAP.init(self).map(|_| ())
     }
 
     /// Returns the published supervisor RAM/ROM partition.

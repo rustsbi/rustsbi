@@ -21,20 +21,19 @@ static IMSIC: Once<Imsic> = Once::new();
 
 /// Publishes the machine IMSIC configuration after probing this hart's `mtopei`.
 pub fn init(iid: Iid, num_iids: u16) -> Result<()> {
-    let mut initialized = false;
-    IMSIC.try_call_once(|| -> Result<Imsic> {
-        if !(MIN_IID_COUNT..=MAX_IID_COUNT).contains(&num_iids)
-            || num_iids % IID_COUNT_GROUP != IID_COUNT_GROUP - 1
-            || iid.number() > num_iids
-        {
-            return Err(Error::InvalidParam);
-        }
-        let irq = irq::disable_local();
-        Imsic::detect(&irq)?;
-        initialized = true;
-        Ok(Imsic { iid, num_iids })
-    })?;
-    initialized.then_some(()).ok_or(Error::AlreadyAvailable)
+    IMSIC
+        .try_init_with(|| {
+            if !(MIN_IID_COUNT..=MAX_IID_COUNT).contains(&num_iids)
+                || num_iids % IID_COUNT_GROUP != IID_COUNT_GROUP - 1
+                || iid.number() > num_iids
+            {
+                return Err(Error::InvalidParam);
+            }
+            let irq = irq::disable_local();
+            Imsic::detect(&irq)?;
+            Ok(Imsic { iid, num_iids })
+        })
+        .map(|_| ())
 }
 
 pub(super) fn get() -> Option<&'static Imsic> {

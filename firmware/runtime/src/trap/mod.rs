@@ -34,14 +34,7 @@ static EXCEPTION_OBSERVER: Once<fn(Exception)> = Once::new();
 /// Registers a single observer invoked on lower-mode synchronous exceptions
 /// handled or forwarded by Runtime (used for SBI PMU firmware event counters).
 pub fn set_exception_observer(observer: fn(Exception)) -> Result<()> {
-    let mut installed = false;
-    EXCEPTION_OBSERVER.call_once(|| {
-        installed = true;
-        observer
-    });
-    installed
-        .then_some(())
-        .ok_or(RuntimeError::AlreadyAvailable)
+    EXCEPTION_OBSERVER.init(observer).map(|_| ())
 }
 
 #[inline]
