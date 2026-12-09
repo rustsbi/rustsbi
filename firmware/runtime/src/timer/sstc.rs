@@ -5,7 +5,7 @@ use csr::{
     standard::isa::privileged::{machine::Menvcfg, supervisor::Stimecmp},
 };
 
-use crate::irq::{self, DisabledLocalIrqGuard};
+use crate::irq::DisabledLocalIrqGuard;
 
 /// Supervisor comparison registers detected on the current hart.
 #[derive(Clone, Copy)]
@@ -25,8 +25,10 @@ impl Sstc {
 
     /// Replaces the current hart's absolute supervisor deadline.
     pub(super) fn set_deadline(&self, deadline: u64) {
-        let _irq = irq::disable_local();
-        // SAFETY: Detection established `stimecmp`; interrupts stay masked across RV32 writes.
+        // RV64 writes stimecmp in one instruction, so local IRQs can stay enabled.
+        #[cfg(not(target_arch = "riscv64"))]
+        let _irq = crate::irq::disable_local();
+        // SAFETY: M-mode probing verified the comparator CSR(s) on this hart.
         unsafe { Stimecmp::write(deadline) };
     }
 }

@@ -9,6 +9,7 @@ use csr::{
             machine::{Mcounteren, Misa},
             supervisor::Scounteren,
         },
+        unprivileged::Time,
         values::{counter::Counter, status::Privilege, xlen::Xlen},
     },
 };
@@ -42,9 +43,11 @@ pub(super) fn store(frame: &mut TrapFrame, info: &TrapInfo) -> Result<(), Error>
 
 pub(super) fn time_read(frame: &mut TrapFrame, info: &TrapInfo) -> Result<(), Error> {
     let xlen = info.lower_xlen().ok_or(Error::Unsupported)?;
-    // mtval may contain instruction bits; otherwise fetch under saved privilege.
     let bits = info.tval as u32;
     let (raw, len) = if bits & 3 == 3 {
+        if !matches!((bits >> 20) as u16, Time::NUMBER | Time::HIGH_NUMBER) {
+            return Err(Error::Unsupported);
+        }
         (bits, 4)
     } else {
         memory::fetch(info, xlen)?
