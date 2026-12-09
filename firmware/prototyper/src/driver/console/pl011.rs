@@ -1,11 +1,20 @@
-//! Arm PL011 UART hardware device.
+//! Arm PrimeCell UART (PL011).
+//!
+//! # References
+//!
+//! - Hardware manual: [Arm DDI 0183G, *PrimeCell UART (PL011) Technical Reference Manual*](https://developer.arm.com/documentation/ddi0183/g/),
+//!   Programmer's Model — register layout, fields, and baud-rate divisors.
 
 use bitflags::bitflags;
-use core::mem::size_of;
-use runtime::{Error, Result, memory::MmioRegion};
+use core::mem::{align_of, size_of};
+use runtime::{
+    Error, Result,
+    boot::{DeviceTreeView, FdtNode},
+    memory::MmioRegion,
+};
 
-use super::super::ConsoleDevice;
-use super::description::Desc;
+use super::ConsoleDevice;
+use crate::devicetree::u32_property;
 
 const BAUD_RATE: u32 = 115_200;
 // PL011 derives Baud16 from UARTCLK / 16.
@@ -32,8 +41,7 @@ impl Register {
     }
 }
 
-/// Minimum PL011 register-window size required by this driver.
-pub(super) const SPAN: usize = Register::Control.offset() + size_of::<u32>();
+const SPAN: usize = Register::Control.offset() + size_of::<u32>();
 
 bitflags! {
     /// PL011 flag bits used for FIFO readiness.
@@ -94,18 +102,18 @@ impl BaudDivisors {
 }
 
 /// An Arm PL011 UART bound to an acquired register window.
-pub(in crate::driver::console) struct Device {
+pub(super) struct Pl011Uart {
     registers: MmioRegion,
 }
 
-impl Device {
-    /// Configures 115200 baud and 8N1 using validated divisors.
-    pub(in crate::driver::console) fn init(description: Desc) -> Result<Self> {
-        let Desc {
-            registers,
-            clock_hz,
-        } = description;
-        let clock_hz = clock_hz.ok_or(Error::InvalidParam)?;
+impl Pl011Uart {
+    /// Configures 115200 baud and 8N1 using validated divisors from `node`.
+    pub(super) fn init(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Self> {
+        let registers = fdt.reg(node)?.subrange(0, SPAN)?;
+        if !registers.has_aligned_bounds(align_of::<u32>()) {
+            return Err(Error::InvalidParam);
+        }
+        let clock_hz = u32_property(node, "clock-frequency").ok_or(Error::InvalidParam)?;
         let divisors = BaudDivisors::from_clock_hz(clock_hz).ok_or(Error::InvalidParam)?;
         let uart = Self {
             registers: MmioRegion::acquire(registers)?,
@@ -150,7 +158,7 @@ impl Device {
     }
 }
 
-impl ConsoleDevice for Device {
+impl ConsoleDevice for Pl011Uart {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         let mut count = 0;
         for byte in buf.iter_mut() {

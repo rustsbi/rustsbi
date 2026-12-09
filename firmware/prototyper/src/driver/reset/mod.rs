@@ -1,7 +1,4 @@
 //! System-reset firmware drivers.
-//!
-//! Discovery selects one supported reset description without acquiring MMIO.
-//! Initialization then creates the selected [`ResetDevice`].
 
 mod pmic_spacemit_p1;
 mod sg2042_hwmon_mcu;
@@ -11,17 +8,11 @@ mod syscon;
 
 use alloc::boxed::Box;
 use core::time::Duration;
-use runtime::{Error, Result, boot::DeviceTreeView, timer};
-
-use crate::devicetree::find_unique;
-
-use pmic_spacemit_p1::P1Pmic;
-use sg2042_hwmon_mcu::Sg2042HwmonMcu;
-use sifive_test::SifiveTestDevice;
-use sunxi_watchdog::{v104::V104Watchdog, v105::V105Watchdog};
-use syscon::SysconReset;
-
-const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
+use runtime::{
+    Error, Result,
+    boot::{DeviceTreeView, FdtNode},
+    timer,
+};
 
 /// A validated 7-bit I2C slave address shared by I2C-attached reset drivers.
 #[derive(Clone, Copy)]
@@ -35,18 +26,33 @@ impl I2cAddress {
             .map(Self)
     }
 
+    fn from_node(node: FdtNode<'_, '_>) -> Result<Self> {
+        if let Some(raw) = crate::devicetree::u32_property(node, "reg") {
+            return Self::new(raw as usize).ok_or(Error::InvalidParam);
+        }
+        let mut entries = node.reg().ok_or(Error::InvalidParam)?;
+        let entry = entries.next().ok_or(Error::InvalidParam)?;
+        if entries.next().is_some() {
+            return Err(Error::InvalidParam);
+        }
+        Self::new(entry.starting_address as usize).ok_or(Error::InvalidParam)
+    }
+
     const fn get(self) -> u8 {
         self.0
     }
 }
+
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
 /// Platform timer frequency used to measure polling timeouts and short delays.
 #[derive(Clone, Copy)]
 struct Timebase(u64);
 
 impl Timebase {
-    fn new(frequency_hz: u32) -> Option<Self> {
-        (frequency_hz != 0).then_some(Self(u64::from(frequency_hz)))
+    fn current() -> Result<Self> {
+        let frequency_hz = crate::harts::timebase_frequency_hz().ok_or(Error::InvalidParam)?;
+        Ok(Self(u64::from(frequency_hz)))
     }
 
     fn ticks_for(self, duration: Duration) -> u64 {
@@ -57,81 +63,54 @@ impl Timebase {
         whole_seconds.saturating_add(fractional)
     }
 
-    fn elapsed(self, start: u64, duration: Duration) -> Result<bool> {
-        let now = timer::now()?.ok_or(Error::Io)?;
-        Ok(now.wrapping_sub(start) >= self.ticks_for(duration))
-    }
-
     fn delay(self, duration: Duration) -> Result<()> {
         let start = timer::now()?.ok_or(Error::Io)?;
-        while !self.elapsed(start, duration)? {
+        let ticks = self.ticks_for(duration);
+        while timer::now()?.ok_or(Error::Io)?.wrapping_sub(start) < ticks {
             core::hint::spin_loop();
         }
         Ok(())
     }
-}
 
-/// Parks the calling hart in WFI after issuing an asynchronous reset or poweroff.
-fn halt_after_reset() -> ! {
-    loop {
-        runtime::hart::wait_for_interrupt();
+    fn poll_until<T>(
+        self,
+        timeout: Duration,
+        mut check: impl FnMut() -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let start = timer::now()?.ok_or(Error::Io)?;
+        let ticks = self.ticks_for(timeout);
+        loop {
+            if let Some(value) = check()? {
+                return Ok(Some(value));
+            }
+            if timer::now()?.ok_or(Error::Io)?.wrapping_sub(start) >= ticks {
+                return Ok(None);
+            }
+            core::hint::spin_loop();
+        }
     }
 }
 
-/// A selected reset description whose MMIO windows have not been acquired.
-pub(crate) enum Desc {
-    SifiveTest(sifive_test::Desc),
-    SpacemitP1(pmic_spacemit_p1::Desc),
-    SunxiV105(sunxi_watchdog::v105::Desc),
-    SunxiV104(sunxi_watchdog::v104::Desc),
-    Sg2042HwmonMcu(sg2042_hwmon_mcu::Desc),
-    Syscon(syscon::Desc),
-}
-
-impl Desc {
-    /// Acquires MMIO and initializes the selected reset device.
-    pub(crate) fn init(self) -> Result<Box<dyn ResetDevice>> {
-        let device: Box<dyn ResetDevice> = match self {
-            Self::SifiveTest(desc) => Box::new(SifiveTestDevice::init(desc)?),
-            Self::SpacemitP1(desc) => Box::new(P1Pmic::init(desc)?),
-            Self::SunxiV105(desc) => Box::new(V105Watchdog::init(desc)?),
-            Self::SunxiV104(desc) => Box::new(V104Watchdog::init(desc)?),
-            Self::Sg2042HwmonMcu(desc) => Box::new(Sg2042HwmonMcu::init(desc)?),
-            Self::Syscon(desc) => Box::new(SysconReset::init(desc)?),
-        };
-        Ok(device)
-    }
-}
-
-/// Selects the highest-priority reset description without acquiring MMIO.
+/// Discovers and initializes the highest-priority reset device in `fdt`.
 ///
 /// An error in a higher-priority candidate stops discovery before fallback.
-pub(crate) fn describe(
-    fdt: &DeviceTreeView<'_>,
-    timebase_frequency_hz: Option<u32>,
-) -> Result<Option<Desc>> {
-    if let Some(desc) = find_unique(fdt, |node, _| sifive_test::describe(fdt, node))? {
-        return Ok(Some(Desc::SifiveTest(desc)));
+pub(crate) fn init(fdt: &DeviceTreeView<'_>) -> Result<Option<Box<dyn ResetDevice>>> {
+    if let Some(device) = sifive_test::init(fdt)? {
+        return Ok(Some(Box::new(device)));
     }
-    if let Some(desc) = find_unique(fdt, |node, parent| {
-        pmic_spacemit_p1::describe(fdt, node, parent, timebase_frequency_hz)
-    })? {
-        return Ok(Some(Desc::SpacemitP1(desc)));
+    if let Some(device) = pmic_spacemit_p1::init(fdt)? {
+        return Ok(Some(Box::new(device)));
     }
-    if let Some(desc) = sunxi_watchdog::v105::describe(fdt)? {
-        return Ok(Some(Desc::SunxiV105(desc)));
+    if let Some(device) = sunxi_watchdog::init_v105(fdt)? {
+        return Ok(Some(Box::new(device)));
     }
-    if let Some(desc) = find_unique(fdt, |node, _| {
-        sunxi_watchdog::v104::describe(fdt, node, timebase_frequency_hz)
-    })? {
-        return Ok(Some(Desc::SunxiV104(desc)));
+    if let Some(device) = sunxi_watchdog::init_v104(fdt)? {
+        return Ok(Some(Box::new(device)));
     }
-    if let Some(desc) = find_unique(fdt, |node, parent| {
-        sg2042_hwmon_mcu::describe(fdt, node, parent, timebase_frequency_hz)
-    })? {
-        return Ok(Some(Desc::Sg2042HwmonMcu(desc)));
+    if let Some(device) = sg2042_hwmon_mcu::init(fdt)? {
+        return Ok(Some(Box::new(device)));
     }
-    Ok(syscon::describe(fdt)?.map(Desc::Syscon))
+    Ok(syscon::init(fdt)?.map(|device| Box::new(device) as Box<dyn ResetDevice>))
 }
 
 /// A supported system-reset type.

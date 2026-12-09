@@ -17,10 +17,12 @@
 use bitflags::bitflags;
 use core::mem::{align_of, size_of};
 use core::time::Duration;
-use runtime::{Error, Result, memory::MmioRegion, timer};
+use runtime::{
+    Error, Result,
+    memory::{MmioRegion, RegRange},
+};
 
-use super::super::super::{I2cAddress, Timebase};
-use super::description::Desc;
+use super::super::{I2cAddress, Timebase};
 
 #[repr(usize)]
 #[derive(Clone, Copy)]
@@ -74,20 +76,15 @@ enum DisablePolicy {
 }
 
 /// DesignWare I2C controller bound to its MMIO region and platform timebase.
-pub(in super::super) struct DwI2cController {
+pub(super) struct DwI2cController {
     registers: MmioRegion,
     timebase: Timebase,
 }
 
 impl DwI2cController {
-    pub(in super::super) fn init(description: Desc) -> Result<Self> {
-        let timebase = Timebase::new(
-            description
-                .timebase_frequency_hz
-                .ok_or(Error::InvalidParam)?,
-        )
-        .ok_or(Error::InvalidParam)?;
-        let registers = description.registers.subrange(0, REGISTER_SPAN)?;
+    pub(super) fn init(registers: RegRange) -> Result<Self> {
+        let timebase = Timebase::current()?;
+        let registers = registers.subrange(0, REGISTER_SPAN)?;
         if !registers.start().is_aligned_to(align_of::<u32>()) {
             return Err(Error::InvalidParam);
         }
@@ -109,30 +106,25 @@ impl DwI2cController {
 
     fn disable(&self) -> Result<()> {
         self.write(Register::Enable, 0)?;
-        let start = timer::now()?.ok_or(Error::Io)?;
-        loop {
-            if (self.read(Register::EnableStatus)? & ENABLE_STATUS_EN) == 0 {
-                return Ok(());
-            }
-            if self.timebase.elapsed(start, TRANSFER_TIMEOUT)? {
-                return Err(Error::Io);
-            }
-            core::hint::spin_loop();
-        }
+        self.timebase
+            .poll_until(TRANSFER_TIMEOUT, || {
+                Ok(((self.read(Register::EnableStatus)? & ENABLE_STATUS_EN) == 0).then_some(()))
+            })?
+            .ok_or(Error::Io)
     }
 
     fn drain_rx_fifo(&self) -> Result<()> {
-        let start = timer::now()?.ok_or(Error::Io)?;
-        while Status::from_bits_retain(self.read(Register::Status)?)
-            .contains(Status::RX_FIFO_NOT_EMPTY)
-        {
-            let _ = self.read(Register::DataCmd)?;
-            if self.timebase.elapsed(start, TRANSFER_TIMEOUT)? {
-                return Err(Error::Io);
-            }
-            core::hint::spin_loop();
-        }
-        Ok(())
+        self.timebase
+            .poll_until(TRANSFER_TIMEOUT, || {
+                if !Status::from_bits_retain(self.read(Register::Status)?)
+                    .contains(Status::RX_FIFO_NOT_EMPTY)
+                {
+                    return Ok(Some(()));
+                }
+                let _ = self.read(Register::DataCmd)?;
+                Ok(None)
+            })?
+            .ok_or(Error::Io)
     }
 
     fn prepare_target(&self, device: I2cAddress) -> Result<()> {
@@ -148,22 +140,17 @@ impl DwI2cController {
     where
         F: FnMut(Status, RawIntrStat) -> bool,
     {
-        let start = timer::now()?.ok_or(Error::Io)?;
-        loop {
-            let status = Status::from_bits_retain(self.read(Register::Status)?);
-            let intr = RawIntrStat::from_bits_retain(self.read(Register::RawIntrStat)?);
-            if intr.contains(RawIntrStat::TX_ABRT) {
-                let _ = self.read(Register::ClrTxAbrt)?;
-                return Err(Error::Io);
-            }
-            if done_fn(status, intr) {
-                return Ok(());
-            }
-            if self.timebase.elapsed(start, TRANSFER_TIMEOUT)? {
-                return Err(Error::Io);
-            }
-            core::hint::spin_loop();
-        }
+        self.timebase
+            .poll_until(TRANSFER_TIMEOUT, || {
+                let status = Status::from_bits_retain(self.read(Register::Status)?);
+                let intr = RawIntrStat::from_bits_retain(self.read(Register::RawIntrStat)?);
+                if intr.contains(RawIntrStat::TX_ABRT) {
+                    let _ = self.read(Register::ClrTxAbrt)?;
+                    return Err(Error::Io);
+                }
+                Ok(done_fn(status, intr).then_some(()))
+            })?
+            .ok_or(Error::Io)
     }
 
     fn with_target<T, F>(
@@ -194,7 +181,7 @@ impl DwI2cController {
     }
 
     /// Reads one byte from a device register.
-    pub(in super::super) fn read_register(&self, device: I2cAddress, register: u8) -> Result<u8> {
+    pub(super) fn read_register(&self, device: I2cAddress, register: u8) -> Result<u8> {
         self.with_target(device, DisablePolicy::Strict, |ctrl| {
             ctrl.wait_ready(|status, _| status.contains(Status::TX_FIFO_EMPTY))?;
             ctrl.write(Register::DataCmd, u32::from(register))?;
@@ -205,12 +192,7 @@ impl DwI2cController {
     }
 
     /// Writes one byte to a device register.
-    pub(in super::super) fn write_register(
-        &self,
-        device: I2cAddress,
-        register: u8,
-        value: u8,
-    ) -> Result<()> {
+    pub(super) fn write_register(&self, device: I2cAddress, register: u8, value: u8) -> Result<()> {
         // Once STOP_DET, TX_FIFO_EMPTY, and !MST_ACTIVITY confirm the write
         // has completed, tolerate a trailing disable timeout (e.g., if the
         // target MCU already begins poweroff/reboot).

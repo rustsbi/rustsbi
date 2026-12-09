@@ -1,11 +1,20 @@
-//! Intel XScale/PXA UART hardware device.
+//! Intel XScale/PXA UART.
+//!
+//! # References
+//!
+//! - Hardware manual: [Intel PXA27x Processor Family Developer's Manual, order 280000-001](https://support.eurotech-inc.com/developers/datasheets/PXA270_DeveloperManual.pdf),
+//!   Chapter 10 — full-function UART register layout and fields.
 
 use bitflags::bitflags;
-use core::mem::size_of;
-use runtime::{Error, Result, memory::MmioRegion};
+use core::mem::{align_of, size_of};
+use runtime::{
+    Error, Result,
+    boot::{DeviceTreeView, FdtNode},
+    memory::MmioRegion,
+};
 
-use super::super::ConsoleDevice;
-use super::description::Desc;
+use super::ConsoleDevice;
+use crate::devicetree::u32_property;
 
 const BAUD_RATE: u32 = 115_200;
 const CLOCK_OVERSAMPLING: u32 = 16;
@@ -27,8 +36,7 @@ impl Register {
     }
 }
 
-/// Minimum XScale UART register-window size required by this driver.
-pub(super) const SPAN: usize = Register::LineStatus.offset() + size_of::<u32>();
+const SPAN: usize = Register::LineStatus.offset() + size_of::<u32>();
 
 bitflags! {
     /// XScale interrupt-enable bits.
@@ -65,19 +73,19 @@ fn baud_divisor(clock_hz: u32) -> Option<u16> {
 }
 
 /// An XScale UART bound to an acquired register window.
-pub(in crate::driver::console) struct Device {
+pub(super) struct XscaleUart {
     registers: MmioRegion,
 }
 
-impl Device {
-    /// Enables 8N1 operation and applies the selected baud setup.
-    pub(in crate::driver::console) fn init(description: Desc) -> Result<Self> {
-        let Desc {
-            registers,
-            clock_hz,
-        } = description;
+impl XscaleUart {
+    /// Enables 8N1 operation and applies any clock-derived baud setup from `node`.
+    pub(super) fn init(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Self> {
+        let registers = fdt.reg(node)?.subrange(0, SPAN)?;
+        if !registers.has_aligned_bounds(align_of::<u32>()) {
+            return Err(Error::InvalidParam);
+        }
         // Preserve the previous boot stage's divisor if no clock rate is supplied.
-        let divisor = clock_hz
+        let divisor = u32_property(node, "clock-frequency")
             .map(|clock_hz| baud_divisor(clock_hz).ok_or(Error::InvalidParam))
             .transpose()?;
         let uart = Self {
@@ -139,7 +147,7 @@ impl Device {
     }
 }
 
-impl ConsoleDevice for Device {
+impl ConsoleDevice for XscaleUart {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         let mut count = 0;
         for byte in buf.iter_mut() {
