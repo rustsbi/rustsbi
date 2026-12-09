@@ -73,6 +73,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Map the contiguous hart ID prefix directly to per-hart storage indices.
 - Share Runtime warmboot for hart starts and non-retentive resumes, removing the resume check from ordinary SBI ecalls.
 - Refine SBI error reporting for hart start and suspend.
 - Use the never type for successful firmware resets.
