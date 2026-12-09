@@ -4,7 +4,7 @@ use super::pmu::{self, FirmwareEvent};
 use runtime::{
     Result,
     hart::HartId,
-    ipi::{self, Ipi as RuntimeIpi, IpiEvent},
+    ipi::{self, IpiEvent},
     rustsbi::{HartMask, Ipi, SbiRet},
 };
 
@@ -34,15 +34,13 @@ impl ValidatedHartMask {
 }
 
 /// SBI IPI extension backed by Runtime's initialized IPI service.
-pub(super) struct SbiIpi {
-    ipi: &'static RuntimeIpi,
-}
+pub(super) struct SbiIpi;
 
 impl SbiIpi {
     /// Registers the supervisor software-interrupt delivery handler and returns the extension.
-    pub(super) fn init(ipi: &'static RuntimeIpi) -> Result<Self> {
-        ipi.register(IpiEvent::Supervisor, handle_supervisor_ipi)?;
-        Ok(Self { ipi })
+    pub(super) fn init() -> Result<Self> {
+        ipi::register(IpiEvent::Supervisor, handle_supervisor_ipi)?;
+        Ok(Self)
     }
 }
 
@@ -59,8 +57,7 @@ impl Ipi for SbiIpi {
             Err(error) => return error,
         };
         pmu::record(FirmwareEvent::IpiSent);
-        self.ipi
-            .send(IpiEvent::Supervisor, targets.active_targets())
+        ipi::send(IpiEvent::Supervisor, targets.active_targets())
             .map_or(SbiRet::failed(), |_| SbiRet::success(0))
     }
 }

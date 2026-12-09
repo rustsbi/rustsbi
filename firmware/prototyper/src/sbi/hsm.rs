@@ -9,16 +9,40 @@ use runtime::{
 };
 use sbi_spec::hsm::{hart_state, suspend_type};
 
-use crate::boot;
+use crate::harts;
 
 /// SBI HSM extension composed from platform policy and Runtime hart mechanism.
 pub(super) struct SbiHsm;
+
+/// Performs SBI non-retentive hart suspend for HSM and SUSP extensions.
+pub(super) fn suspend_non_retentive(resume_addr: usize, opaque: usize) -> SbiRet {
+    let hart = HartId::current();
+    if hart.supervisor_xlen().is_none() {
+        return SbiRet::failed();
+    }
+    let resume_addr = PhysAddr::new(resume_addr);
+    if let Err(error) = SbiHsm::validate_entry_addr(hart, resume_addr) {
+        return error;
+    }
+    // Non-retentive suspend discards the context that SSE completion would restore.
+    if super::sse::has_running() {
+        return SbiRet::failed();
+    }
+    match hart::suspend_non_retentive(resume_addr, opaque, super::pmu::reset_current) {
+        Err(Error::InvalidAddress) => SbiRet::invalid_address(),
+        Err(Error::NotSupported) => SbiRet::not_supported(),
+        Err(_) => SbiRet::failed(),
+    }
+}
 
 impl SbiHsm {
     /// Looks up a target hart by raw hardware ID and rejects harts already known to lack S-mode.
     fn target_hart(raw: usize) -> Result<HartId, SbiRet> {
         let hart = HartId::from_raw(raw).map_err(|_| SbiRet::invalid_param())?;
-        if hart.is_booted() && hart.supervisor_xlen().is_none() {
+        if hart
+            .isa()
+            .is_some_and(|isa| isa.supervisor_xlen().is_none())
+        {
             return Err(SbiRet::invalid_param());
         }
         Ok(hart)
@@ -26,7 +50,7 @@ impl SbiHsm {
 
     /// Checks target-hart ABI alignment and SXL width; Runtime validates RAM/ROM and PMP.
     fn validate_entry_addr(hart: HartId, address: PhysAddr) -> Result<(), SbiRet> {
-        let alignment = boot::instruction_alignment(hart);
+        let alignment = harts::instruction_alignment(hart);
         if !address.is_aligned_to(alignment)
             || (address.as_u64() > u64::from(u32::MAX) && hart.supervisor_xlen() == Some(Xlen::X32))
         {
@@ -56,9 +80,7 @@ impl Hsm for SbiHsm {
 
     #[inline]
     fn hart_stop(&self) -> SbiRet {
-        if let Some(timer) = timer::get()
-            && timer.set_deadline(u64::MAX).is_err()
-        {
+        if timer::is_available() && timer::set_deadline(u64::MAX).is_err() {
             return SbiRet::failed();
         }
         match hart::stop() {
@@ -90,29 +112,7 @@ impl Hsm for SbiHsm {
                 Err(Error::NotSupported) => SbiRet::not_supported(),
                 Err(_) => SbiRet::failed(),
             },
-            suspend_type::NON_RETENTIVE => {
-                let hart = HartId::current();
-                if hart.supervisor_xlen().is_none() {
-                    return SbiRet::failed();
-                }
-                let resume_addr = PhysAddr::new(resume_addr);
-                if let Err(error) = Self::validate_entry_addr(hart, resume_addr) {
-                    return error;
-                }
-                // Non-retentive suspend discards the context that SSE completion would restore.
-                if super::sse::has_running() {
-                    return SbiRet::failed();
-                }
-                match hart::suspend_non_retentive(
-                    resume_addr,
-                    opaque,
-                    crate::sbi::pmu::reset_current,
-                ) {
-                    Err(Error::InvalidAddress) => SbiRet::invalid_address(),
-                    Err(Error::NotSupported) => SbiRet::not_supported(),
-                    Err(_) => SbiRet::failed(),
-                }
-            }
+            suspend_type::NON_RETENTIVE => suspend_non_retentive(resume_addr, opaque),
             _ => SbiRet::invalid_param(),
         }
     }

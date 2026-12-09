@@ -3,9 +3,8 @@
 use core::ops::Range;
 use runtime::{
     Result,
-    hart::{HartId, Xlen},
-    ipi::Ipi,
-    memory::{PhysAddr, PhysAddrRange, SupervisorRam},
+    hart::HartId,
+    memory::{PhysAddr, SupervisorRam},
     rustsbi::{SbiRet, Sse, spec::binary::SharedPtr},
 };
 
@@ -19,9 +18,9 @@ pub(super) struct SbiSse {
 }
 
 impl SbiSse {
-    pub(super) fn new(ipi: &'static Ipi) -> Result<Self> {
+    pub(super) fn init() -> Result<Self> {
         Ok(Self {
-            events: EventService::install(ipi)?,
+            events: EventService::init()?,
         })
     }
 }
@@ -38,22 +37,17 @@ fn attribute_buffer(
         .checked_add(count)
         .filter(|&end| end as usize <= ATTR_COUNT)
         .ok_or_else(SbiRet::bad_range)? as usize;
-    let xlen = HartId::current()
+    let width = HartId::current()
         .supervisor_xlen()
-        .ok_or_else(SbiRet::failed)?;
-    let width = match xlen {
-        Xlen::X32 => size_of::<u32>(),
-        Xlen::X64 => size_of::<u64>(),
-    };
-    let address = PhysAddr::new(ptr.phys_addr_lo());
-    if ptr.phys_addr_hi() != 0 || !address.is_aligned_to(width) {
+        .ok_or_else(SbiRet::failed)?
+        .bytes();
+    if !PhysAddr::new(ptr.phys_addr_lo()).is_aligned_to(width) {
         return Err(SbiRet::invalid_address());
     }
     let indices = base as usize..end;
     let len = indices.len() * width;
-    let range =
-        PhysAddrRange::from_start_len(address, len).map_err(|_| SbiRet::invalid_address())?;
-    let ram = SupervisorRam::validate(range).map_err(|_| SbiRet::invalid_address())?;
+    let ram = super::shmem::validate_ram(ptr.phys_addr_lo(), ptr.phys_addr_hi(), len)
+        .map_err(|_| SbiRet::invalid_address())?;
     Ok((indices, ram, width))
 }
 

@@ -7,10 +7,10 @@ use runtime::{
         pmu::{self, OverflowRoute, PerformanceMonitor},
         supervisor_feature::SupervisorFeature,
     },
-    ipi::Ipi,
+    ipi,
     irq::DisabledLocalIrqGuard,
     sse::{self, EventCallbacks, Interrupted},
-    sync::{Once, SpinLock},
+    sync::{Once, SpinLock, SpinLockGuard},
 };
 use sbi_spec::sse::{attr_id, event_id};
 
@@ -34,7 +34,6 @@ pub(in crate::sbi) fn has_running() -> bool {
 /// Manages supervisor events and their delivery to the target hart.
 pub(super) struct EventService {
     state: SpinLock<Events>,
-    ipi: &'static Ipi,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -213,17 +212,16 @@ impl Events {
 }
 
 impl EventService {
-    pub(super) fn install(ipi: &'static Ipi) -> Result<&'static Self> {
+    pub(super) fn init() -> Result<&'static Self> {
         let preferred = HartId::current();
-        let service = SERVICE.call_once(|| Self {
+        let service = SERVICE.init(Self {
             state: SpinLock::new(Events {
                 harts: PerHart::new(|_| HartEvents::default()),
                 global: Event::default(),
                 preferred,
                 global_hart: None,
             }),
-            ipi,
-        });
+        })?;
         sse::install(service)?;
         Ok(service)
     }
@@ -238,33 +236,30 @@ impl EventService {
     }
 
     fn reroute_global(&self, events: &mut Events, caller: HartId) -> Result<()> {
-        events
-            .route_global(caller)
-            .map_or(Ok(()), |target| self.ipi.wake_hart(target))
+        events.route_global(caller).map_or(Ok(()), ipi::wake_hart)
     }
 
     fn operation<T>(
         &self,
         id: u32,
-        f: impl FnOnce(&mut Events, Kind, HartId, &DisabledLocalIrqGuard) -> Result<T>,
+        f: impl FnOnce(&mut SpinLockGuard<'_, Events>, Kind, HartId) -> Result<T>,
     ) -> Result<T> {
         let kind = Kind::from_id(id)?;
         let mut guard = self.state.lock();
         let hart = HartId::current();
         Self::check_support(kind, hart)?;
-        let irq = runtime::irq::disable_local();
-        f(&mut guard, kind, hart, &irq)
+        f(&mut guard, kind, hart)
     }
 
     pub(super) fn read_attrs(&self, id: u32) -> Result<[usize; ATTR_COUNT]> {
-        self.operation(id, |events, kind, hart, _| {
+        self.operation(id, |events, kind, hart| {
             let target = events.preferred_hart(kind, hart);
             Ok(events.event(kind, hart).attrs(target))
         })
     }
 
     pub(super) fn write_attrs(&self, id: u32, base: usize, values: &[usize]) -> Result<()> {
-        self.operation(id, |events, kind, hart, _| {
+        self.operation(id, |events, kind, hart| {
             let end = base
                 .checked_add(values.len())
                 .filter(|&end| end <= ATTR_COUNT && !values.is_empty())
@@ -322,7 +317,7 @@ impl EventService {
     }
 
     pub(super) fn register(&self, id: u32, pc: usize, arg: usize) -> Result<()> {
-        self.operation(id, |events, kind, hart, irq| {
+        self.operation(id, |events, kind, hart| {
             if pc & 1 != 0 {
                 return Err(Error::InvalidParam);
             }
@@ -334,14 +329,15 @@ impl EventService {
             event.entry_arg = arg;
             event.state = State::Registered;
             if matches!(kind, Kind::PmuOverflow) {
-                PerformanceMonitor::current().set_overflow_route(OverflowRoute::MachineMasked, irq);
+                PerformanceMonitor::current()
+                    .set_overflow_route(OverflowRoute::MachineMasked, events.irq());
             }
             Ok(())
         })
     }
 
     pub(super) fn unregister(&self, id: u32) -> Result<()> {
-        self.operation(id, |events, kind, hart, irq| {
+        self.operation(id, |events, kind, hart| {
             let event = events.event(kind, hart);
             if event.state != State::Registered {
                 return Err(Error::InvalidState);
@@ -352,14 +348,15 @@ impl EventService {
             event.interrupted = Interrupted::default();
             event.state = State::Unused;
             if matches!(kind, Kind::PmuOverflow) {
-                PerformanceMonitor::current().set_overflow_route(OverflowRoute::Supervisor, irq);
+                PerformanceMonitor::current()
+                    .set_overflow_route(OverflowRoute::Supervisor, events.irq());
             }
             Ok(())
         })
     }
 
     pub(super) fn enable(&self, id: u32) -> Result<()> {
-        self.operation(id, |events, kind, hart, irq| {
+        self.operation(id, |events, kind, hart| {
             let event = events.event(kind, hart);
             if event.state != State::Registered {
                 return Err(Error::InvalidState);
@@ -375,14 +372,15 @@ impl EventService {
                 events.publish_ready(hart);
             }
             if matches!(kind, Kind::PmuOverflow) {
-                PerformanceMonitor::current().set_overflow_route(OverflowRoute::MachineArmed, irq);
+                PerformanceMonitor::current()
+                    .set_overflow_route(OverflowRoute::MachineArmed, events.irq());
             }
             Ok(())
         })
     }
 
     pub(super) fn disable(&self, id: u32) -> Result<()> {
-        self.operation(id, |events, kind, hart, irq| {
+        self.operation(id, |events, kind, hart| {
             let event = events.event(kind, hart);
             if event.state != State::Enabled {
                 return Err(Error::InvalidState);
@@ -394,7 +392,8 @@ impl EventService {
                 events.publish_ready(hart);
             }
             if matches!(kind, Kind::PmuOverflow) {
-                PerformanceMonitor::current().set_overflow_route(OverflowRoute::MachineMasked, irq);
+                PerformanceMonitor::current()
+                    .set_overflow_route(OverflowRoute::MachineMasked, events.irq());
             }
             Ok(())
         })
@@ -448,7 +447,7 @@ impl EventService {
             Some(target)
         };
         if let Some(recipient) = recipient
-            && let Err(error) = self.ipi.wake_hart(recipient)
+            && let Err(error) = ipi::wake_hart(recipient)
         {
             events.event(kind, target).pending = was_pending;
             if matches!(kind, Kind::Global) {

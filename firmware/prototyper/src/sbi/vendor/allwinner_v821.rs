@@ -16,7 +16,7 @@ use runtime::{
     soc::andes::AndesCctl,
 };
 
-use crate::board::allwinner_v821::{A27L2Cache, UsbDmaBypass};
+use crate::board::allwinner_v821::{A27L2Cache, Devices, UsbDmaBypass};
 
 /// EID of the V821 BSP's Andes cache-maintenance extension.
 const ANDES_EXTENSION: usize = 0x0900_031e;
@@ -33,7 +33,7 @@ const FID_USB_DMA_BYPASS: usize = 11;
 /// Vendor-specific extensions implemented by the V821 platform.
 #[derive(VendorSBI)]
 #[rustsbi(crate = rustsbi)]
-pub(crate) struct Extensions {
+pub(super) struct Extensions {
     #[rustsbi(extension(eid = ANDES_EXTENSION))]
     andes: Andes,
     #[rustsbi(extension(eid = AWBASE_EXTENSION))]
@@ -42,14 +42,13 @@ pub(crate) struct Extensions {
 
 impl Extensions {
     /// Assembles the V821 vendor extensions from initialized board devices.
-    pub(crate) fn new(
-        cctl: AndesCctl,
-        cache: A27L2Cache,
-        usb_dma_bypass: Option<UsbDmaBypass>,
-    ) -> Self {
+    pub(super) fn new(devices: Devices) -> Self {
         Self {
-            andes: Andes { cctl, cache },
-            awbase: usb_dma_bypass.map(|device| Awbase { device }),
+            andes: Andes {
+                cctl: devices.cctl,
+                cache: devices.cache,
+            },
+            awbase: devices.usb_dma_bypass.map(|device| Awbase { device }),
         }
     }
 }

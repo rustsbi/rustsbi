@@ -6,12 +6,12 @@ use alloc::vec::Vec;
 use runtime::{
     Error, Result,
     hart::{
-        HartId, PerHart, Xlen,
+        HartId, PerHart, PerHartCell, Xlen,
         debug::{self, Trigger, TriggerControl},
     },
     memory::SupervisorRam,
     rustsbi::{Dbtr, SbiRet},
-    sync::SpinLock,
+    sync::Once,
 };
 use sbi_spec::binary::{SharedPtr, TriggerMask};
 
@@ -35,29 +35,32 @@ impl HartState {
 
 /// SBI debug-trigger service with per-hart registrations and allocations.
 pub(super) struct SbiDbtr {
-    harts: PerHart<SpinLock<HartState>>,
+    counts: PerHart<Once<usize>>,
+    harts: PerHartCell<HartState>,
 }
 
 impl SbiDbtr {
     pub(super) fn new() -> Self {
         Self {
-            harts: PerHart::new(|_| SpinLock::new(HartState::default())),
+            counts: PerHart::new(|_| Once::new()),
+            harts: PerHartCell::new(|_| HartState::default()),
         }
     }
 
     fn with_shmem(&self, f: impl FnOnce(&mut [Trigger], Shmem) -> Result<(), SbiRet>) -> SbiRet {
         let hart = HartId::current();
-        let mut state = self.harts.get(hart).lock();
-        let Some(ram) = state.shmem else {
-            return SbiRet::no_shmem();
-        };
-        let Some(xlen) = hart.supervisor_xlen() else {
-            return SbiRet::failed();
-        };
-        let shmem = Shmem { ram, xlen };
-        f(state.triggers(), shmem)
-            .err()
-            .unwrap_or(SbiRet::success(0))
+        self.harts.with(|state| {
+            let Some(ram) = state.shmem else {
+                return SbiRet::no_shmem();
+            };
+            let Some(xlen) = hart.supervisor_xlen() else {
+                return SbiRet::failed();
+            };
+            let shmem = Shmem { ram, xlen };
+            f(state.triggers(), shmem)
+                .err()
+                .unwrap_or(SbiRet::success(0))
+        })
     }
 
     fn modify_mask(
@@ -65,25 +68,32 @@ impl SbiDbtr {
         triggers_mask: TriggerMask,
         mut f: impl FnMut(&mut Trigger) -> Result<()>,
     ) -> SbiRet {
-        let mut state = self.harts.get(HartId::current()).lock();
-        let triggers = state.triggers();
-        let (mask, base) = triggers_mask.into_inner();
-        let selected = (0..usize::BITS as usize)
-            .filter(|bit| mask & (1 << bit) != 0)
-            .map(|bit| base.saturating_add(bit));
-        if selected.clone().any(|index| {
-            triggers
-                .get(index)
-                .is_none_or(|trigger| trigger.installed().is_none())
-        }) {
-            return SbiRet::invalid_param();
-        }
-        for index in selected {
-            if f(&mut triggers[index]).is_err() {
-                return SbiRet::failed();
+        self.harts.with(|state| {
+            let triggers = state.triggers();
+            let (mask, base) = triggers_mask.into_inner();
+            let mut bits = mask;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let index = base.saturating_add(bit);
+                if triggers
+                    .get(index)
+                    .is_none_or(|trigger| trigger.installed().is_none())
+                {
+                    return SbiRet::invalid_param();
+                }
             }
-        }
-        SbiRet::success(0)
+            let mut bits = mask;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let index = base.saturating_add(bit);
+                if f(&mut triggers[index]).is_err() {
+                    return SbiRet::failed();
+                }
+            }
+            SbiRet::success(0)
+        })
     }
 }
 
@@ -94,10 +104,11 @@ impl Dbtr for SbiDbtr {
 
     fn num_triggers(&self, tdata1: usize) -> usize {
         let hart = HartId::current();
-        let mut state = self.harts.get(hart).lock();
-        let triggers = state.triggers();
         if tdata1 == 0 {
-            return triggers.len();
+            return *self
+                .counts
+                .get(hart)
+                .call_once(|| self.harts.with(|state| state.triggers().len()));
         }
         let Some(xlen) = hart.supervisor_xlen() else {
             return 0;
@@ -105,10 +116,13 @@ impl Dbtr for SbiDbtr {
         let Ok(control) = TriggerControl::from_word(tdata1, xlen) else {
             return 0;
         };
-        triggers
-            .iter()
-            .filter(|trigger| trigger.supports_configuration(control))
-            .count()
+        self.harts.with(|state| {
+            state
+                .triggers()
+                .iter()
+                .filter(|trigger| trigger.supports_configuration(control))
+                .count()
+        })
     }
 
     fn set_shmem(&self, shared_memory: SharedPtr<u8>, flags: usize) -> SbiRet {
@@ -116,24 +130,25 @@ impl Dbtr for SbiDbtr {
             return SbiRet::invalid_param();
         }
         let hart = HartId::current();
-        let mut state = self.harts.get(hart).lock();
-        if shmem::is_disable_sentinel(shared_memory) {
-            state.shmem = None;
-            return SbiRet::success(0);
-        }
-        let Some(xlen) = hart.supervisor_xlen() else {
-            return SbiRet::failed();
-        };
-        let words = (state.triggers().len() * ENTRY_WORDS).max(1);
-        let Some(len) = words.checked_mul(xlen.bytes()) else {
-            return SbiRet::invalid_address();
-        };
-        let ram = match shmem::validate_region(shared_memory, xlen.bytes(), len) {
-            Ok(ram) => ram,
-            Err(error) => return error,
-        };
-        state.shmem = Some(ram);
-        SbiRet::success(0)
+        self.harts.with(|state| {
+            if shmem::is_disable_sentinel(shared_memory) {
+                state.shmem = None;
+                return SbiRet::success(0);
+            }
+            let Some(xlen) = hart.supervisor_xlen() else {
+                return SbiRet::failed();
+            };
+            let words = (state.triggers().len() * ENTRY_WORDS).max(1);
+            let Some(len) = words.checked_mul(xlen.bytes()) else {
+                return SbiRet::invalid_address();
+            };
+            let ram = match shmem::validate_region(shared_memory, xlen.bytes(), len) {
+                Ok(ram) => ram,
+                Err(error) => return error,
+            };
+            state.shmem = Some(ram);
+            SbiRet::success(0)
+        })
     }
 
     fn read_triggers(&self, base: usize, count: usize) -> SbiRet {

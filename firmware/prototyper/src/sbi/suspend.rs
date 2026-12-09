@@ -2,11 +2,11 @@
 
 use runtime::{
     hart::{HartId, HartState},
-    rustsbi::{Hsm, SbiRet, Susp},
+    rustsbi::{SbiRet, Susp},
 };
-use sbi_spec::{hsm::suspend_type, susp::sleep_type};
+use sbi_spec::susp::sleep_type;
 
-use super::hsm::SbiHsm;
+use super::hsm;
 
 /// SBI System Suspend extension.
 pub(super) struct SbiSuspend;
@@ -22,6 +22,6 @@ impl Susp for SbiSuspend {
                 return SbiRet::denied();
             }
         }
-        SbiHsm.hart_suspend(suspend_type::NON_RETENTIVE, resume_addr, opaque)
+        hsm::suspend_non_retentive(resume_addr, opaque)
     }
 }
