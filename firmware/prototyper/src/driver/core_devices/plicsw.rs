@@ -9,7 +9,7 @@ use runtime::{
 };
 
 /// The PLICSW compatible string.
-pub(crate) const COMPATIBLE: &str = "allwinner,sun300i-plicsw";
+pub(super) const COMPATIBLE: &str = "allwinner,sun300i-plicsw";
 
 /// Number of source and target entries in each PLICSW matrix dimension.
 const MATRIX_WIDTH: usize = 8;
@@ -24,13 +24,13 @@ const CLAIM_COMPLETE_OFFSET: usize = size_of::<u32>();
 const ALL_SOURCES_ENABLE_MASK: u32 = 0x0101_0101;
 
 /// A PLICSW software-IPI controller.
-pub(crate) struct PlicSw {
+pub(super) struct PlicSw {
     registers: MmioRegion,
 }
 
 impl PlicSw {
     /// Acquires and configures the PLICSW source/target matrix.
-    pub(crate) fn init(registers: RegRange) -> Result<Self> {
+    pub(super) fn init(registers: RegRange) -> Result<Self> {
         let raw_id_limit = HartId::raw_id_limit()?;
         if raw_id_limit > MATRIX_WIDTH || !registers.has_aligned_bounds(align_of::<u32>()) {
             return Err(Error::InvalidParam);

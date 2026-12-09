@@ -224,10 +224,8 @@ unsafe fn configure_hart_runtime(isa_extensions: IsaExtensions, irq: &DisabledLo
         fence::init_current_hypervisor(irq);
     }
     timer::init_hart(irq).expect("could not initialize hart timer");
-    if let Some(timer) = timer::get() {
-        timer
-            .set_deadline(u64::MAX)
-            .expect("could not cancel hart timer deadline");
+    if timer::is_available() {
+        timer::set_deadline(u64::MAX).expect("could not cancel hart timer deadline");
     }
     if let Some(ipi) = ipi::get() {
         ipi.init_hart(irq).expect("could not initialize hart IPI");

@@ -1,4 +1,4 @@
-//! QEMU `virt` M-level APLIC setup when machine IMSIC is active.
+//! QEMU `virt` board hooks: M-level APLIC delegation when machine IMSIC is active.
 //!
 //! [RISC-V AIA 1.0], sections 4.5.2–4.5.4 and 4.5.11, defines the register semantics.
 //! The pinned [QEMU `virt`] source defines addresses and source count;
@@ -14,8 +14,15 @@ use bitflags::bitflags;
 use core::mem::size_of;
 use runtime::{
     Error, Result,
+    boot::{ColdbootHandoff, DeviceTreeView},
+    ipi,
     memory::{MmioRegion, PhysAddr, PhysAddrRange, RegRange},
 };
+
+use super::{Board, VendorDevices};
+use crate::driver::core_devices::{self, AiaTopology};
+
+const MODEL: &str = "riscv-virtio,qemu";
 
 const SUPERVISOR_IMSIC_BASE: PhysAddr = PhysAddr::new(0x2800_0000);
 const CLINT_BASE: PhysAddr = PhysAddr::new(0x0200_0000);
@@ -29,22 +36,46 @@ const HART_INDEX_WIDTH_SHIFT: u32 = 12;
 const HART_INDEX_WIDTH_FIELD_WIDTH: u32 = 4;
 const MAX_HART_INDEX_BITS: u32 = (1 << HART_INDEX_WIDTH_FIELD_WIDTH) - 1;
 
+/// Reports whether `fdt` describes a QEMU `virt` machine.
+pub(super) fn detect(fdt: &DeviceTreeView<'_>) -> bool {
+    fdt.root()
+        .property("model")
+        .and_then(|property| property.as_str())
+        == Some(MODEL)
+}
+
+/// QEMU `virt` board hooks.
+pub(super) struct QemuVirt;
+
+impl Board for QemuVirt {
+    fn init(
+        &self,
+        fdt: &DeviceTreeView<'_>,
+        handoff: &mut ColdbootHandoff,
+    ) -> Result<Option<VendorDevices>> {
+        if !ipi::uses_imsic() {
+            return Ok(None);
+        }
+        let topology = core_devices::aia_topology(fdt)?;
+        for range in configure_aia(topology)? {
+            handoff.deny_pmp(range);
+        }
+        Ok(None)
+    }
+}
+
 /// Configures QEMU `virt`'s M-level APLIC and returns the CLINT, APLIC, and
 /// machine IMSIC physical windows that must be denied to S/U-mode in PMP.
-pub(crate) fn configure_aia(
-    machine_aplic: Option<RegRange>,
-    clint: Option<PhysAddrRange>,
-    machine_files: Option<PhysAddrRange>,
-    hart_index_bits: u32,
-) -> Result<[PhysAddrRange; 3]> {
-    let aplic = machine_aplic.ok_or(Error::InvalidParam)?;
-    let imsic = machine_files.ok_or(Error::InvalidParam)?;
-    let clint = match clint {
+fn configure_aia(topology: AiaTopology) -> Result<[PhysAddrRange; 3]> {
+    let aplic = topology.machine_aplic.ok_or(Error::InvalidParam)?;
+    let imsic = topology.imsic_files.ok_or(Error::InvalidParam)?;
+    let clint = match topology.clint {
         Some(range) => range,
         None => PhysAddrRange::from_start_len(CLINT_BASE, CLINT_SIZE)?,
     };
-    let machine_msi = EncodedMsiAddress::machine(imsic.start(), hart_index_bits)?;
-    let supervisor_msi = EncodedMsiAddress::supervisor(SUPERVISOR_IMSIC_BASE, hart_index_bits)?;
+    let machine_msi = EncodedMsiAddress::machine(imsic.start(), topology.hart_index_bits)?;
+    let supervisor_msi =
+        EncodedMsiAddress::supervisor(SUPERVISOR_IMSIC_BASE, topology.hart_index_bits)?;
 
     let registers = AplicRegisters::acquire(aplic)?;
     if registers.configure_and_delegate_sources(machine_msi, supervisor_msi)? {

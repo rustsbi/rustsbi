@@ -1,27 +1,21 @@
+//! Global `log` backend formatted onto the platform console.
+
 use core::str::FromStr;
 use log::{Level, LevelFilter};
-use runtime::{Error, Result, sync::SpinLock};
+use runtime::{Error, Result};
 
-use crate::println;
+use crate::console;
 
-/// Synchronized logger implementation for RustSBI with ANSI colored output.
-pub(crate) struct Logger {
-    lock: SpinLock<()>,
-}
+struct Logger;
 
-static LOGGER: Logger = Logger {
-    lock: SpinLock::new(()),
-};
+static LOGGER: Logger = Logger;
 
-impl Logger {
-    /// Initializes the global logger using `config::LOG_LEVEL`, defaulting to `Info`.
-    pub(crate) fn init() -> Result<()> {
-        let max_level =
-            LevelFilter::from_str(crate::config::LOG_LEVEL).unwrap_or(LevelFilter::Info);
+/// Initializes the global logger using `config::LOG_LEVEL`, defaulting to `Info`.
+pub(crate) fn init() -> Result<()> {
+    let max_level = LevelFilter::from_str(crate::config::LOG_LEVEL).unwrap_or(LevelFilter::Info);
 
-        log::set_max_level(max_level);
-        log::set_logger(&LOGGER).map_err(|_| Error::AlreadyAvailable)
-    }
+    log::set_max_level(max_level);
+    log::set_logger(&LOGGER).map_err(|_| Error::AlreadyAvailable)
 }
 
 impl log::Log for Logger {
@@ -32,8 +26,6 @@ impl log::Log for Logger {
 
     #[inline]
     fn log(&self, record: &log::Record) {
-        let _guard = self.lock.lock();
-
         const ERROR_COLOR: u8 = 31; // Red
         const WARN_COLOR: u8 = 93; // Bright yellow
         const INFO_COLOR: u8 = 32; // Green
@@ -48,11 +40,11 @@ impl log::Log for Logger {
             Level::Trace => TRACE_COLOR,
         };
 
-        println!(
+        console::write_line(format_args!(
             "\x1b[1;37m[RustSBI] \x1b[1;{color_code}m{:^5}\x1b[0m - {}",
             record.level(),
             record.args(),
-        );
+        ));
     }
 
     #[inline]

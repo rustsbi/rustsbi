@@ -22,7 +22,7 @@ pub use riscv_csr_spec::standard::aia::Iid;
 static IPI: Once<Ipi> = Once::new();
 
 /// Firmware IPI delivery through the platform's selected interrupt mode.
-pub struct Ipi {
+pub(crate) struct Ipi {
     device: Device,
     pending: PerHart<AtomicUsize>,
     handlers: [Once<fn(HartId)>; event::EVENT_COUNT],
@@ -36,38 +36,54 @@ enum Device {
     },
 }
 
-impl Ipi {
-    /// Constructs an IPI service using a machine software interrupt device.
-    pub fn software(device: Box<dyn IpiDevice<Software>>) -> Result<Self> {
-        Ok(Self::new(Device::Software(device)))
-    }
-
-    /// Constructs an IPI service using a machine external interrupt device.
-    pub fn external(device: Box<dyn IpiDevice<External>>) -> Result<Self> {
-        let imsic = imsic::get().ok_or(Error::InvalidState)?;
-        Ok(Self::new(Device::External { device, imsic }))
-    }
+/// Registers the platform's firmware IPI service using a machine software interrupt device.
+pub fn init_software(device: Box<dyn IpiDevice<Software>>) -> Result<()> {
+    IPI.init(Ipi::new(Device::Software(device))).map(|_| ())
 }
 
-pub(crate) fn uses_imsic() -> bool {
+/// Registers the platform's firmware IPI service using a machine external interrupt device.
+pub fn init_external(device: Box<dyn IpiDevice<External>>) -> Result<()> {
+    let imsic = imsic::get().ok_or(Error::InvalidState)?;
+    IPI.init(Ipi::new(Device::External { device, imsic }))
+        .map(|_| ())
+}
+
+/// Reports whether the firmware IPI service has been initialized.
+pub fn is_available() -> bool {
+    IPI.get().is_some()
+}
+
+/// Reports whether the initialized firmware IPI service uses machine IMSIC delivery.
+pub fn uses_imsic() -> bool {
     matches!(
         IPI.get().map(|ipi| &ipi.device),
         Some(Device::External { .. })
     )
 }
 
-/// Registers the platform's single firmware IPI object.
-pub fn init(ipi: Ipi) -> Result<()> {
-    let mut initialized = false;
-    IPI.call_once(|| {
-        initialized = true;
-        ipi
-    });
-    initialized.then_some(()).ok_or(Error::AlreadyAvailable)
+/// Registers a permanent handler for a firmware IPI event.
+///
+/// Runtime invokes the handler on the target hart in M-mode with local
+/// machine interrupts disabled.
+pub fn register(event: IpiEvent, handler: fn(HartId)) -> Result<()> {
+    IPI.get()
+        .ok_or(Error::InvalidState)?
+        .register_handler(event, handler)
 }
 
-/// Returns the registered firmware IPI object, if initialized.
-pub fn get() -> Option<&'static Ipi> {
+/// Sends a firmware event to the target harts.
+pub fn send(event: IpiEvent, targets: impl IntoIterator<Item = HartId>) -> Result<()> {
+    IPI.get()
+        .ok_or(Error::InvalidState)?
+        .send_event(event, targets)
+}
+
+/// Wakes `target` with a hardware IPI if it is not the current hart.
+pub fn wake_hart(target: HartId) -> Result<()> {
+    IPI.get().ok_or(Error::InvalidState)?.wake_target(target)
+}
+
+pub(crate) fn get() -> Option<&'static Ipi> {
     IPI.get()
 }
 

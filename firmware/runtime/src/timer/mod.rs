@@ -25,7 +25,7 @@ struct HartTimer {
 }
 
 /// The platform timer and current-hart supervisor timer delivery.
-pub struct Timer {
+struct Timer {
     device: Option<Box<dyn TimerDevice>>,
     harts: PerHart<HartTimer>,
 }
@@ -35,8 +35,7 @@ impl Timer {
         self.harts.get(hart).sstc.get().copied().flatten()
     }
 
-    /// Sets the current hart's supervisor deadline (`u64::MAX` cancels it).
-    pub fn set_deadline(&self, deadline: u64) -> Result<()> {
+    fn set_deadline(&self, deadline: u64) -> Result<()> {
         let current_hart = HartId::current();
         match (self.sstc(current_hart), &self.device) {
             (Some(sstc), _) => {
@@ -62,22 +61,21 @@ static TIMER: Once<Timer> = Once::new();
 
 /// Registers the platform timer and detects the boot hart's time source.
 pub fn init(device: Option<Box<dyn TimerDevice>>) -> Result<()> {
-    let mut initialized = false;
-    TIMER.call_once(|| {
-        let timer = Timer {
-            device,
-            harts: PerHart::new(|_| HartTimer::default()),
-        };
-        let irq = irq::disable_local();
-        timer
-            .harts
-            .get(HartId::current())
-            .tick
-            .call_once(|| Tick::detect(&irq));
-        initialized = true;
-        timer
-    });
-    initialized.then_some(()).ok_or(Error::AlreadyAvailable)
+    TIMER
+        .try_init_with(|| {
+            let timer = Timer {
+                device,
+                harts: PerHart::new(|_| HartTimer::default()),
+            };
+            let irq = irq::disable_local();
+            timer
+                .harts
+                .get(HartId::current())
+                .tick
+                .call_once(|| Tick::detect(&irq));
+            Ok(timer)
+        })
+        .map(|_| ())
 }
 
 /// Initializes supervisor timer support for the current hart.
@@ -98,10 +96,19 @@ pub(crate) fn init_hart(irq: &DisabledLocalIrqGuard) -> Result<()> {
     Ok(())
 }
 
-/// Returns the initialized timer available to the current hart, if present.
-pub fn get() -> Option<&'static Timer> {
-    let timer = TIMER.get()?;
-    (timer.device.is_some() || timer.sstc(HartId::current()).is_some()).then_some(timer)
+/// Reports whether a supervisor timer backend (Sstc or platform device) is available on this hart.
+pub fn is_available() -> bool {
+    TIMER
+        .get()
+        .is_some_and(|timer| timer.device.is_some() || timer.sstc(HartId::current()).is_some())
+}
+
+/// Sets the current hart's supervisor deadline (`u64::MAX` cancels it).
+pub fn set_deadline(deadline: u64) -> Result<()> {
+    TIMER
+        .get()
+        .ok_or(Error::InvalidState)?
+        .set_deadline(deadline)
 }
 
 /// Reads this hart's `time` CSR or the platform timer's counter, if available.

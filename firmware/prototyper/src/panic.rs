@@ -1,26 +1,20 @@
-//! Panic handler and fatal halt loop.
+//! Panic handler emitting fault diagnostics directly to the console before halting.
 
-use runtime::hart::HartId;
+use runtime::{hart::HartId, irq, trap::FaultSnapshot};
+
+use crate::console;
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    let hart_id = HartId::try_current()
-        .map(|hart| hart.raw())
-        .unwrap_or(usize::MAX);
-    let fault = runtime::trap::FaultSnapshot::capture();
-    error!("Hart {} {info}", hart_id);
-    error!("-----------------------------");
-    error!("mcause:  {:?}", fault.mcause);
-    error!("mepc:    {:#018x}", fault.mepc.bits());
-    error!("mtval:   {:#018x}", fault.mtval.bits());
-    error!("-----------------------------");
-    error!("Halting hart after RustSBI panic");
-    halt_forever()
-}
-
-#[cold]
-pub(crate) fn halt_forever() -> ! {
-    loop {
-        core::hint::spin_loop()
-    }
+    let _irq = irq::disable_local();
+    let hart_id = HartId::try_current().map(HartId::raw).unwrap_or(usize::MAX);
+    let fault = FaultSnapshot::capture();
+    console::try_write_line(format_args!("[RustSBI] PANIC - Hart {hart_id} {info}"));
+    console::try_write_line(format_args!("-----------------------------"));
+    console::try_write_line(format_args!("mcause:  {:?}", fault.mcause));
+    console::try_write_line(format_args!("mepc:    {:#018x}", fault.mepc.bits()));
+    console::try_write_line(format_args!("mtval:   {:#018x}", fault.mtval.bits()));
+    console::try_write_line(format_args!("-----------------------------"));
+    console::try_write_line(format_args!("Halting hart after RustSBI panic"));
+    irq::disable_local_and_halt()
 }

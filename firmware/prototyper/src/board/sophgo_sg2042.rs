@@ -1,15 +1,14 @@
 //! Sophgo SG2042 board setup: ACLINT PMP isolation, C9xx TLB erratum, and PMU overflow control.
 
-use alloc::vec::Vec;
 use runtime::{
     Error, Result,
-    boot::DeviceTreeView,
+    boot::{ColdbootHandoff, DeviceTreeView},
     memory::{PhysAddr, PhysAddrRange},
     soc::sophgo::SophgoSg2042Soc,
 };
 
-use super::Board;
-use crate::{driver::aclint, sbi::vendor::Vendor};
+use super::{Board, BootStage, VendorDevices};
+use crate::driver::core_devices;
 
 const MSWI_REGION_BASE: u64 = 0x70_9400_0000;
 const MSWI_REGION_SIZE: usize = 0x4000;
@@ -26,20 +25,21 @@ impl SophgoSg2042 {
 }
 
 impl Board for SophgoSg2042 {
+    fn early_init(&self, _stage: BootStage) -> Result<()> {
+        self.0.install_tlb_erratum()
+    }
+
     fn init(
         &self,
         fdt: &DeviceTreeView<'_>,
-        pmp_deny: &mut Vec<PhysAddrRange>,
-    ) -> Result<Option<Vendor>> {
-        self.0.install_tlb_erratum()?;
+        handoff: &mut ColdbootHandoff,
+    ) -> Result<Option<VendorDevices>> {
         self.0.install_pmu_overflow_control()?;
-        let (mswi, mtimers) = aclint::collect_ranges(fdt)?;
-        pmp_deny.extend(aclint_pmp_deny_ranges(mswi, &mtimers)?);
+        let (mswi, mtimers) = core_devices::aclint_ranges(fdt)?;
+        for range in aclint_pmp_deny_ranges(mswi, &mtimers)? {
+            handoff.deny_pmp(range);
+        }
         Ok(None)
-    }
-
-    fn warm_init(&self) -> Result<()> {
-        self.0.install_tlb_erratum()
     }
 }
 

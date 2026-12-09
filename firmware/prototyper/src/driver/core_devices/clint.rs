@@ -10,7 +10,6 @@ use core::mem::size_of;
 use runtime::{
     Error, Result,
     boot::{DeviceTreeView, FdtNode},
-    memory::RegRange,
 };
 
 use super::{
@@ -19,7 +18,7 @@ use super::{
     mtimer::{self, MmioAccess},
 };
 
-pub(crate) const COMPATIBLES: [&str; 4] = [
+pub(super) const COMPATIBLES: [&str; 4] = [
     "riscv,clint0",
     "starfive,jh7110-clint",
     "sifive,clint0",
@@ -29,14 +28,13 @@ const MTIMECMP_OFFSET: usize = 0x4000;
 const MTIME_OFFSET: usize = 0xbff8;
 
 /// Timer and software-IPI resources described by one CLINT node.
-pub(crate) struct Desc {
-    pub(crate) registers: RegRange,
-    pub(crate) ipi: mswi::Desc,
-    pub(crate) timer: mtimer::Desc,
+pub(super) struct Desc {
+    pub(super) ipi: mswi::Desc,
+    pub(super) timer: Option<mtimer::Desc>,
 }
 
 /// Parses the timer and software-IPI layout for the matched `compatible`.
-pub(crate) fn describe(
+pub(super) fn describe(
     fdt: &DeviceTreeView<'_>,
     node: FdtNode<'_, '_>,
     compatible: &str,
@@ -75,8 +73,7 @@ pub(crate) fn describe(
         access,
     };
     Ok(Desc {
-        registers,
         ipi,
-        timer,
+        timer: Some(timer),
     })
 }

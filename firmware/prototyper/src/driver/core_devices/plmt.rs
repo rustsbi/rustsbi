@@ -3,17 +3,36 @@
 use core::mem::{align_of, size_of};
 use runtime::{
     Error, Result,
+    boot::{DeviceTreeView, FdtNode},
     hart::HartId,
     memory::{MmioRegion, RegRange, io_barrier},
+    soc::{Soc, allwinner::AllwinnerV821Soc},
     timer::TimerDevice,
 };
 
 /// The PLMT compatible string.
-pub(crate) const COMPATIBLE: &str = "andestech,plmt0";
+pub(super) const COMPATIBLE: &str = "andestech,plmt0";
 
 const COMPARE_BASE: usize = 0x8;
 // Each hart's 64-bit compare value spans two 32-bit words.
 const COMPARE_STRIDE: usize = 0x8;
+const PLMT_CLOCK_ENABLE: u32 = 1 << 31;
+
+/// Parsed PLMT registers and optional SoC clock gate before MMIO acquisition.
+pub(super) struct Desc {
+    registers: RegRange,
+    clock_gate: Option<RegRange>,
+}
+
+/// Parses one PLMT node and attaches any SoC-specific clock-gate register.
+pub(super) fn describe(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Desc> {
+    let registers = fdt.reg(node)?;
+    let clock_gate = AllwinnerV821Soc::detect(fdt)?.map(AllwinnerV821Soc::plmt_clock_control);
+    Ok(Desc {
+        registers,
+        clock_gate,
+    })
+}
 
 #[repr(usize)]
 #[derive(Clone, Copy)]
@@ -29,20 +48,26 @@ impl Register {
 }
 
 /// An Andes PLMT machine timer.
-pub(crate) struct Plmt {
+pub(super) struct Plmt {
     registers: MmioRegion,
 }
 
 impl Plmt {
-    /// Acquires the counter and comparator windows for enabled harts.
-    pub(crate) fn init(registers: RegRange) -> Result<Self> {
+    /// Enables any platform clock gate, then acquires the counter and comparator windows.
+    pub(super) fn init(description: Desc) -> Result<Self> {
         let size = HartId::raw_id_limit()?
             .checked_mul(COMPARE_STRIDE)
             .and_then(|size| size.checked_add(COMPARE_BASE))
             .ok_or(Error::InvalidAddress)?;
-        let registers = registers.subrange(0, size)?;
+        let registers = description.registers.subrange(0, size)?;
         if !registers.has_aligned_bounds(align_of::<u64>()) {
             return Err(Error::InvalidParam);
+        }
+        if let Some(clock_gate) = description.clock_gate {
+            let clock = MmioRegion::acquire(clock_gate)?;
+            let value = u32::from_le(clock.read::<u32>(0)?);
+            clock.write(0, (value | PLMT_CLOCK_ENABLE).to_le())?;
+            io_barrier();
         }
         Ok(Self {
             registers: MmioRegion::acquire(registers)?,

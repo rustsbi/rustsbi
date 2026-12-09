@@ -51,14 +51,37 @@ pub struct BootConfig {
 /// Declarative coldboot handoff returned by firmware policy to finalize PMP,
 /// supervisor memory, and the next-stage FDT.
 pub struct ColdbootHandoff {
-    /// FDT-declared ISA extensions applied on the boot hart before entering the next stage.
-    pub isa_extensions: IsaExtensions,
-    /// Additional physical ranges denied to S/U-mode in PMP.
-    pub pmp_deny: Vec<PhysAddrRange>,
-    /// Optional non-cacheable physical firmware mirror offset requiring PMP denial.
-    pub firmware_alias_offset: Option<u64>,
-    /// Absolute FDT node paths omitted from the next-stage device tree.
-    pub hidden_fdt_nodes: Vec<String>,
+    pub(crate) isa_extensions: IsaExtensions,
+    pmp_deny: Vec<PhysAddrRange>,
+    hidden_fdt_nodes: Vec<String>,
+    firmware_alias_offset: Option<u64>,
+}
+
+impl ColdbootHandoff {
+    /// Creates a handoff carrying the boot hart's FDT-declared ISA extensions.
+    pub fn new(isa_extensions: IsaExtensions) -> Self {
+        Self {
+            isa_extensions,
+            pmp_deny: Vec::new(),
+            hidden_fdt_nodes: Vec::new(),
+            firmware_alias_offset: None,
+        }
+    }
+
+    /// Denies S/U-mode access to `range` in the final PMP layout.
+    pub fn deny_pmp(&mut self, range: PhysAddrRange) {
+        self.pmp_deny.push(range);
+    }
+
+    /// Omits the absolute FDT node `path` from the next-stage device tree.
+    pub fn hide_fdt_node(&mut self, path: impl Into<String>) {
+        self.hidden_fdt_nodes.push(path.into());
+    }
+
+    /// Protects an additional physical alias of the firmware image at `offset`.
+    pub fn protect_firmware_alias(&mut self, offset: u64) {
+        self.firmware_alias_offset = Some(offset);
+    }
 }
 
 /// Read-only coldboot metadata exposed by Runtime to firmware policy.

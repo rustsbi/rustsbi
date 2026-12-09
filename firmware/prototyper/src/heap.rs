@@ -90,20 +90,17 @@ impl GlobalHeapAllocator for HeapAllocator {
 }
 
 static HEAP_ALLOCATOR: Once<HeapAllocator> = Once::new();
-static HEAP_REGISTERED: Once<()> = Once::new();
 
 /// Initializes and registers the firmware heap allocator once before any allocation.
 pub(crate) fn init() {
-    HEAP_REGISTERED.call_once(|| {
-        let allocator = HEAP_ALLOCATOR.call_once(|| {
-            let memory =
-                runtime::heap::take_heap().expect("firmware heap already taken or too small");
-            HeapAllocator::new(memory)
-        });
+    if let Ok(allocator) = HEAP_ALLOCATOR.try_init_with(|| {
+        let memory = runtime::heap::take_heap().expect("firmware heap already taken or too small");
+        Ok(HeapAllocator::new(memory))
+    }) {
         runtime::heap::register_global_heap_allocator(
             allocator,
             SlotSizeMap::rounded(HeapSlotList::GRANULE),
         )
         .expect("firmware heap allocator already registered");
-    });
+    }
 }

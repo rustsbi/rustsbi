@@ -1,4 +1,4 @@
-//! Reads per-hart ISA extensions and timebase frequency from `/cpus`.
+//! Per-hart FDT-declared ISA extensions and timebase frequency.
 
 use core::ffi::CStr;
 use runtime::{
@@ -8,45 +8,49 @@ use runtime::{
     sync::Once,
 };
 
-use crate::devicetree::u32_property;
+use crate::devicetree::{for_each_cpu, u32_property};
 
-static HART_EXTENSIONS: Once<PerHart<IsaExtensions>> = Once::new();
+struct HartInfo {
+    extensions: PerHart<IsaExtensions>,
+    timebase_frequency_hz: Option<u32>,
+}
 
-/// Parses `/cpus`, publishes per-hart ISA extensions once, and returns the
-/// platform timebase frequency in Hz.
-pub(super) fn describe(fdt: &DeviceTreeView<'_>) -> Result<Option<u32>> {
+static HARTS: Once<HartInfo> = Once::new();
+
+/// Parses `/cpus` and publishes per-hart ISA extensions and timebase frequency once.
+pub(crate) fn init(fdt: &DeviceTreeView<'_>) -> Result<()> {
     let cpus = fdt.find_enabled_node("/cpus").ok_or(Error::InvalidParam)?;
     let timebase_frequency_hz =
         u32_property(cpus, "timebase-frequency").filter(|frequency| *frequency != 0);
 
     let mut extensions = PerHart::new(|_| IsaExtensions::empty());
-    for cpu in cpus
-        .children()
-        .filter(|node| node.name.split('@').next() == Some("cpu"))
-    {
+    for_each_cpu(fdt, |cpu, raw_hart_id| {
         if !DeviceTreeView::node_is_enabled(cpu) {
-            continue;
+            return Ok(());
         }
-        let raw_hart_id = DeviceTreeView::cpu_hart_id(cpu)?;
         let hart = HartId::from_raw(raw_hart_id)?;
         *extensions.get_mut(hart) = parse_cpu_extensions(cpu);
-    }
+        Ok(())
+    })?;
 
-    let mut initialized = false;
-    HART_EXTENSIONS.call_once(|| {
-        initialized = true;
-        extensions
-    });
-    initialized
-        .then_some(timebase_frequency_hz)
-        .ok_or(Error::AlreadyAvailable)
+    HARTS.init(HartInfo {
+        extensions,
+        timebase_frequency_hz,
+    })?;
+    Ok(())
+}
+
+/// Returns the platform timebase frequency in Hz, if declared in `/cpus`.
+pub(crate) fn timebase_frequency_hz() -> Option<u32> {
+    HARTS.get().and_then(|info| info.timebase_frequency_hz)
 }
 
 /// Returns the hart's FDT-declared ISA extensions after coldboot setup.
 pub(crate) fn extensions(hart: HartId) -> IsaExtensions {
-    *HART_EXTENSIONS
+    *HARTS
         .get()
         .expect("BUG: hart ISA extensions used before platform setup")
+        .extensions
         .get(hart)
 }
 

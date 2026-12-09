@@ -10,21 +10,21 @@
 //! [K1 platform implementation]: https://github.com/riscv-software-src/opensbi/blob/35511bc6ee1c9c17b6a89b44c52e2044bb51b979/platform/generic/spacemit/k1.c
 //! [Arm CoreLink CCI-550 TRM]: https://documentation-service.arm.com/static/5e7dd450cbfe76649ba52b0c
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::boxed::Box;
 use core::mem::size_of;
 use runtime::{
     Error, Result,
-    boot::DeviceTreeView,
+    boot::{ColdbootHandoff, DeviceTreeView},
     hart::{
         HartId,
         wakeup::{self, ResetWakeupDevice},
     },
-    memory::{MmioRegion, PhysAddr, PhysAddrRange, RegRange, io_barrier},
+    memory::{MmioRegion, PhysAddr, RegRange, io_barrier},
     soc::spacemit::SpacemitK1Soc,
 };
 
-use super::Board;
-use crate::{driver::cci::Cci550, sbi::vendor::Vendor};
+use super::{Board, BootStage, VendorDevices};
+use crate::driver::cci::Cci550;
 
 const CLUSTER_COUNT: usize = 2;
 const HARTS_PER_CLUSTER: usize = 4;
@@ -51,16 +51,16 @@ impl SpacemitK1 {
 }
 
 impl Board for SpacemitK1 {
-    fn early_init(&self, _uses_plmt_timer: bool) -> Result<Option<u64>> {
+    fn early_init(&self, _stage: BootStage) -> Result<()> {
         self.0.init_hart();
-        Ok(None)
+        Ok(())
     }
 
     fn init(
         &self,
         _fdt: &DeviceTreeView<'_>,
-        _pmp_deny: &mut Vec<PhysAddrRange>,
-    ) -> Result<Option<Vendor>> {
+        _handoff: &mut ColdbootHandoff,
+    ) -> Result<Option<VendorDevices>> {
         // A failed MMIO claim must leave the K1 hardware state untouched.
         let wakeup = HartWakeup::acquire(self.0.apmu())?;
         let reset_vectors = ResetVectorRegisters::acquire(self.0.ciu())?;
@@ -70,11 +70,6 @@ impl Board for SpacemitK1 {
         cci.enable_coherency()?;
         wakeup::init(Box::new(wakeup))?;
         Ok(None)
-    }
-
-    fn warm_init(&self) -> Result<()> {
-        self.0.init_hart();
-        Ok(())
     }
 }
 

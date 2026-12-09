@@ -24,7 +24,7 @@ const MTIMECMP_STRIDE: usize = size_of::<u64>();
 
 /// How a machine timer exposes its 64-bit MMIO registers.
 #[derive(Clone, Copy)]
-pub(crate) enum MmioAccess {
+pub(super) enum MmioAccess {
     /// A 64-bit MMIO access on RV64 and two 32-bit words on RV32.
     Native,
     /// Two 32-bit MMIO words on every target.
@@ -32,15 +32,15 @@ pub(crate) enum MmioAccess {
 }
 
 /// A machine timer before register-window acquisition.
-pub(crate) struct Desc {
-    pub(crate) compare: RegRange,
-    pub(crate) time: Option<RegRange>,
+pub(super) struct Desc {
+    pub(super) compare: RegRange,
+    pub(super) time: Option<RegRange>,
     pub(super) hart_slots: HartSlotMap,
     pub(super) access: MmioAccess,
 }
 
 /// A machine timer with per-hart compare registers and optional MTIME.
-pub(crate) struct Mtimer {
+pub(super) struct Mtimer {
     compare: MmioRegion,
     time: Option<MmioRegion>,
     hart_slots: HartSlotMap,
@@ -49,7 +49,7 @@ pub(crate) struct Mtimer {
 
 impl Mtimer {
     /// Initializes one or more ACLINT MTIMER nodes covering all enabled harts.
-    pub(crate) fn init_group(mut timers: Vec<Desc>) -> Result<Box<dyn TimerDevice>> {
+    pub(super) fn init_group(mut timers: Vec<Desc>) -> Result<Box<dyn TimerDevice>> {
         match timers.len() {
             0 => Err(Error::InvalidParam),
             1 => {
@@ -63,7 +63,7 @@ impl Mtimer {
         }
     }
 
-    pub(crate) fn init(description: Desc) -> Result<Self> {
+    pub(super) fn init(description: Desc) -> Result<Self> {
         let compare_size = description
             .hart_slots
             .slot_count()
