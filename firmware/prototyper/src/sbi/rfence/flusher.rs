@@ -2,9 +2,9 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use runtime::{
-    Error, Result,
+    Result,
     hart::{HartId, PerHart, fence::FenceOp},
-    ipi::{Ipi, IpiEvent},
+    ipi::{self, IpiEvent},
     sync::{Once, SpinLock},
 };
 
@@ -141,7 +141,6 @@ impl HartMailbox {
 
 /// Multi-hart remote fence coordinator backed by per-hart mailboxes and firmware IPIs.
 pub(super) struct FenceFlusher {
-    ipi: &'static Ipi,
     mailboxes: PerHart<HartMailbox>,
 }
 
@@ -149,19 +148,11 @@ static FLUSHER: Once<FenceFlusher> = Once::new();
 
 impl FenceFlusher {
     /// Allocates per-hart mailboxes, registers the RFENCE IPI handler, and returns the service.
-    pub(super) fn init(ipi: &'static Ipi) -> Result<&'static Self> {
-        let mut initialized = false;
-        let flusher = FLUSHER.call_once(|| {
-            initialized = true;
-            Self {
-                ipi,
-                mailboxes: PerHart::new(|_| HartMailbox::new()),
-            }
-        });
-        if !initialized {
-            return Err(Error::AlreadyAvailable);
-        }
-        ipi.register(IpiEvent::Rfence, handle_ipi)?;
+    pub(super) fn init() -> Result<&'static Self> {
+        let flusher = FLUSHER.init(Self {
+            mailboxes: PerHart::new(|_| HartMailbox::new()),
+        })?;
+        ipi::register(IpiEvent::Rfence, handle_ipi)?;
         Ok(flusher)
     }
 
@@ -213,7 +204,7 @@ impl FenceFlusher {
             }
             self.run_one_pending(requester);
         }
-        if self.ipi.send(IpiEvent::Rfence, [target]).is_ok() {
+        if ipi::send(IpiEvent::Rfence, [target]).is_ok() {
             return true;
         }
 

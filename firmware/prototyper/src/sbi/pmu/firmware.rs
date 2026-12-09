@@ -1,11 +1,6 @@
 //! Per-hart SBI firmware PMU event counters.
 
-use runtime::{
-    Error, Result,
-    hart::{HartId, PerHart},
-    rustsbi::SbiRet,
-    sync::{Once, SpinLock},
-};
+use runtime::{hart::PerHartCell, rustsbi::SbiRet};
 use sbi_spec::pmu::{firmware_event, flags::ConfigFlags};
 
 /// Number of firmware-managed PMU counter slots per hart.
@@ -181,44 +176,29 @@ impl FirmwareCounters {
 }
 
 pub(super) struct FirmwarePmu {
-    per_hart: PerHart<SpinLock<FirmwareCounters>>,
+    per_hart: PerHartCell<FirmwareCounters>,
 }
 
-static FIRMWARE_PMU: Once<FirmwarePmu> = Once::new();
-
 impl FirmwarePmu {
-    pub(super) fn init() -> Result<&'static Self> {
-        let mut initialized = false;
-        let pmu = FIRMWARE_PMU.call_once(|| {
-            initialized = true;
-            Self {
-                per_hart: PerHart::new(|_| SpinLock::new(FirmwareCounters::new())),
-            }
-        });
-        initialized.then_some(pmu).ok_or(Error::AlreadyAvailable)
-    }
-
-    pub(super) fn get() -> Option<&'static Self> {
-        FIRMWARE_PMU.get()
+    pub(super) fn new() -> Self {
+        Self {
+            per_hart: PerHartCell::new(|_| FirmwareCounters::new()),
+        }
     }
 
     pub(super) fn configure(
         &self,
-        hart: HartId,
         fw_base: usize,
         indices: impl Iterator<Item = usize>,
         event: FirmwareEvent,
         flags: ConfigFlags,
     ) -> Result<usize, SbiRet> {
         self.per_hart
-            .get(hart)
-            .lock()
-            .configure(fw_base, indices, event, flags)
+            .with(|state| state.configure(fw_base, indices, event, flags))
     }
 
     pub(super) fn start_range(
         &self,
-        hart: HartId,
         slots: impl Iterator<Item = usize>,
         initial_value: Option<u64>,
     ) -> Result<(), SbiRet> {
@@ -226,16 +206,16 @@ impl FirmwarePmu {
         if slots.peek().is_none() {
             return Ok(());
         }
-        let mut state = self.per_hart.get(hart).lock();
-        for slot in slots {
-            state.start(slot, initial_value)?;
-        }
-        Ok(())
+        self.per_hart.with(|state| {
+            for slot in slots {
+                state.start(slot, initial_value)?;
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn stop_range(
         &self,
-        hart: HartId,
         slots: impl Iterator<Item = usize>,
         reset: bool,
     ) -> Result<bool, SbiRet> {
@@ -243,28 +223,30 @@ impl FirmwarePmu {
         if slots.peek().is_none() {
             return Ok(false);
         }
-        let mut state = self.per_hart.get(hart).lock();
-        let mut any_already_stopped = false;
-        for slot in slots {
-            match state.stop(slot, reset) {
-                Ok(()) => {}
-                Err(error) if error == SbiRet::already_stopped() => any_already_stopped = true,
-                Err(error) => return Err(error),
+        self.per_hart.with(|state| {
+            let mut any_already_stopped = false;
+            for slot in slots {
+                match state.stop(slot, reset) {
+                    Ok(()) => {}
+                    Err(error) if error == SbiRet::already_stopped() => any_already_stopped = true,
+                    Err(error) => return Err(error),
+                }
             }
-        }
-        Ok(any_already_stopped)
-    }
-
-    pub(super) fn read(&self, hart: HartId, slot: usize) -> u64 {
-        self.per_hart.get(hart).lock().counters[slot].value
+            Ok(any_already_stopped)
+        })
     }
 
     #[inline]
-    pub(super) fn record_current(&self, event: FirmwareEvent) {
-        self.per_hart.get(HartId::current()).lock().record(event);
+    pub(super) fn read(&self, slot: usize) -> u64 {
+        self.per_hart.with(|state| state.counters[slot].value)
     }
 
-    pub(super) fn reset_hart(&self, hart: HartId) {
-        *self.per_hart.get(hart).lock() = FirmwareCounters::new();
+    #[inline]
+    pub(super) fn record(&self, event: FirmwareEvent) {
+        self.per_hart.with(|state| state.record(event));
+    }
+
+    pub(super) fn reset_current(&self) {
+        self.per_hart.with(|state| *state = FirmwareCounters::new());
     }
 }

@@ -5,20 +5,20 @@
 use alloc::boxed::Box;
 use runtime::{
     Result,
+    boot::DeviceTreeView,
     rustsbi::{self, RustSBI},
 };
 
-use crate::driver::reset::ResetDevice;
+use crate::{board::VendorDevices, console as platform_console, driver::reset::ResetDevice};
 
-pub(crate) mod console;
+mod console;
 mod cppc;
 mod dbtr;
 mod fwft;
 mod hsm;
 mod ipi;
-pub(crate) mod logger;
 mod mpxy;
-pub(crate) mod pmu;
+mod pmu;
 mod reset;
 mod rfence;
 mod shmem;
@@ -26,9 +26,9 @@ mod sse;
 mod sta;
 mod suspend;
 mod timer;
-pub(crate) mod vendor;
+mod vendor;
 
-use console::{Console, SbiConsole};
+use console::SbiConsole;
 use cppc::SbiCppc;
 use dbtr::SbiDbtr;
 use fwft::SbiFwft;
@@ -42,6 +42,7 @@ use sse::SbiSse;
 use sta::SbiSta;
 use suspend::SbiSuspend;
 use timer::SbiTimer;
+use vendor::SbiVendor;
 
 /// The SBI extensions provided by the firmware.
 #[runtime::sbi_policy]
@@ -77,25 +78,26 @@ struct SbiDispatcher {
     #[rustsbi(mpxy)]
     mpxy: SbiMpxy,
     #[rustsbi(vendor)]
-    vendor: Option<vendor::Vendor>,
+    vendor: Option<SbiVendor>,
 }
 
 /// Publishes the SBI services after their Runtime devices are initialized.
 pub(crate) fn init(
-    pmu_events: pmu::EventMap,
+    fdt: &DeviceTreeView<'_>,
     reset: Option<Box<dyn ResetDevice>>,
-    vendor: Option<vendor::Vendor>,
+    vendor_devices: Option<VendorDevices>,
 ) -> Result<()> {
-    let pmu = pmu::init(pmu_events)?;
-    let console = Console::get().map(SbiConsole::new);
+    let pmu = SbiPmu::init(fdt)?;
+    let console = platform_console::get().map(SbiConsole::new);
     let reset = reset.map(SbiReset::new);
-    let (ipi, hsm, susp, rfence, sse) = if let Some(ipi_service) = runtime::ipi::get() {
+    let vendor = vendor_devices.map(SbiVendor::new);
+    let (ipi, hsm, susp, rfence, sse) = if runtime::ipi::is_available() {
         (
-            Some(SbiIpi::init(ipi_service)?),
+            Some(SbiIpi::init()?),
             Some(SbiHsm),
             Some(SbiSuspend),
-            Some(SbiRfence::init(ipi_service)?),
-            Some(SbiSse::new(ipi_service)?),
+            Some(SbiRfence::init()?),
+            Some(SbiSse::init()?),
         )
     } else {
         (None, None, None, None, None)

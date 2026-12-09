@@ -15,16 +15,15 @@ use runtime::{
         HartId, Xlen,
         fence::{self, FenceOp, FlushRange},
     },
-    ipi::Ipi,
     rustsbi::{self, HartMask, SbiRet},
 };
 
 use self::flusher::FenceFlusher;
-use crate::config::{PAGE_SIZE, TLB_FLUSH_LIMIT};
-use crate::sbi::{
+use super::{
     ipi::ValidatedHartMask,
     pmu::{self, FirmwareEvent},
 };
+use crate::config::{PAGE_SIZE, TLB_FLUSH_LIMIT};
 
 /// SBI RFENCE extension adapter backed by [`FenceFlusher`].
 pub(super) struct SbiRfence {
@@ -32,9 +31,9 @@ pub(super) struct SbiRfence {
 }
 
 impl SbiRfence {
-    pub(super) fn init(ipi: &'static Ipi) -> Result<Self> {
+    pub(super) fn init() -> Result<Self> {
         Ok(Self {
-            flusher: FenceFlusher::init(ipi)?,
+            flusher: FenceFlusher::init()?,
         })
     }
 

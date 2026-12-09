@@ -5,14 +5,13 @@ use alloc::{
     vec::Vec,
 };
 use runtime::{
-    Error, Result,
+    Result,
     boot::FdtNode,
     hart::{
-        HartId, PerHart,
+        PerHartCell,
         pmu::{Counter, CounterId, PerformanceMonitor},
     },
     rustsbi::SbiRet,
-    sync::{Once, SpinLock},
 };
 use sbi_spec::pmu::{EventIdx, event_type, flags::ConfigFlags, hardware_event};
 
@@ -27,7 +26,7 @@ pub(super) struct HardwareEvent {
 
 /// Immutable hardware event-to-counter and selector tables parsed from `/pmu`.
 #[derive(Default)]
-pub(crate) struct EventMap {
+pub(super) struct EventMap {
     event_to_selector: BTreeMap<u32, u64>,
     event_ranges: Vec<EventRangeEntry>,
     raw_events: Vec<RawEventEntry>,
@@ -319,90 +318,68 @@ impl HardwareCounters {
 
 pub(super) struct HardwarePmu {
     event_map: EventMap,
-    per_hart: PerHart<SpinLock<HardwareCounters>>,
+    per_hart: PerHartCell<HardwareCounters>,
 }
 
-static HARDWARE_PMU: Once<HardwarePmu> = Once::new();
-
 impl HardwarePmu {
-    pub(super) fn init(event_map: EventMap) -> Result<&'static Self> {
-        let mut initialized = false;
-        let pmu = HARDWARE_PMU.call_once(|| {
-            initialized = true;
-            Self {
-                event_map,
-                per_hart: PerHart::new(|_| SpinLock::new(HardwareCounters::new())),
-            }
-        });
-        initialized.then_some(pmu).ok_or(Error::AlreadyAvailable)
-    }
-
-    pub(super) fn get() -> Option<&'static Self> {
-        HARDWARE_PMU.get()
+    pub(super) fn new(event_map: EventMap) -> Self {
+        Self {
+            event_map,
+            per_hart: PerHartCell::new(|_| HardwareCounters::new()),
+        }
     }
 
     pub(super) fn configure(
         &self,
-        hart: HartId,
         hw_pmu: &PerformanceMonitor,
         indices: impl Iterator<Item = usize> + Clone,
         event: HardwareEvent,
         flags: ConfigFlags,
     ) -> Result<usize, SbiRet> {
         self.per_hart
-            .get(hart)
-            .lock()
-            .configure(hw_pmu, &self.event_map, indices, event, flags)
+            .with(|state| state.configure(hw_pmu, &self.event_map, indices, event, flags))
     }
 
     pub(super) fn start_range(
         &self,
-        hart: HartId,
-        hw_pmu: &PerformanceMonitor,
-        indices: impl Iterator<Item = usize>,
+        counters: impl Iterator<Item = Counter>,
         initial_value: Option<u64>,
     ) -> Result<(), SbiRet> {
-        let mut indices = indices.peekable();
-        if indices.peek().is_none() {
+        let mut counters = counters.peekable();
+        if counters.peek().is_none() {
             return Ok(());
         }
-        let state = self.per_hart.get(hart).lock();
-        for index in indices {
-            let counter = CounterId::new(index as u16)
-                .and_then(|id| hw_pmu.counter(id))
-                .ok_or_else(SbiRet::invalid_param)?;
-            state.start(&counter, initial_value)?;
-        }
-        Ok(())
+        self.per_hart.with(|state| {
+            for counter in counters {
+                state.start(&counter, initial_value)?;
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn stop_range(
         &self,
-        hart: HartId,
-        hw_pmu: &PerformanceMonitor,
-        indices: impl Iterator<Item = usize>,
+        counters: impl Iterator<Item = Counter>,
         reset: bool,
     ) -> Result<bool, SbiRet> {
-        let mut indices = indices.peekable();
-        if indices.peek().is_none() {
+        let mut counters = counters.peekable();
+        if counters.peek().is_none() {
             return Ok(false);
         }
-        let mut state = self.per_hart.get(hart).lock();
-        let mut any_already_stopped = false;
-        for index in indices {
-            let counter = CounterId::new(index as u16)
-                .and_then(|id| hw_pmu.counter(id))
-                .ok_or_else(SbiRet::invalid_param)?;
-            match state.stop(&counter, reset) {
-                Ok(()) => {}
-                Err(error) if error == SbiRet::already_stopped() => any_already_stopped = true,
-                Err(error) => return Err(error),
+        self.per_hart.with(|state| {
+            let mut any_already_stopped = false;
+            for counter in counters {
+                match state.stop(&counter, reset) {
+                    Ok(()) => {}
+                    Err(error) if error == SbiRet::already_stopped() => any_already_stopped = true,
+                    Err(error) => return Err(error),
+                }
             }
-        }
-        Ok(any_already_stopped)
+            Ok(any_already_stopped)
+        })
     }
 
-    pub(super) fn reset_hart(&self, hart: HartId) {
-        *self.per_hart.get(hart).lock() = HardwareCounters::new();
+    pub(super) fn reset_current(&self) {
+        self.per_hart.with(|state| *state = HardwareCounters::new());
     }
 }

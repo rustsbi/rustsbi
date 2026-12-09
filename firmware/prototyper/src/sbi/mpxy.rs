@@ -7,10 +7,9 @@
 
 use bitflags::bitflags;
 use runtime::{
-    hart::{HartId, PerHart},
+    hart::{HartId, PerHartCell},
     memory::SupervisorRam,
     rustsbi::{Mpxy, SbiRet},
-    sync::SpinLock,
 };
 use sbi_spec::binary::SharedPtr;
 
@@ -31,18 +30,18 @@ bitflags! {
 
 /// Message Proxy extension with per-hart shared memory but no message channels.
 pub(super) struct SbiMpxy {
-    shmem: PerHart<SpinLock<Option<SupervisorRam>>>,
+    shmem: PerHartCell<Option<SupervisorRam>>,
 }
 
 impl SbiMpxy {
     pub(super) fn new() -> Self {
         Self {
-            shmem: PerHart::new(|_| SpinLock::new(None)),
+            shmem: PerHartCell::new(|_| None),
         }
     }
 
     fn unsupported_channel_operation(&self) -> SbiRet {
-        if self.shmem.get(HartId::current()).lock().is_none() {
+        if self.shmem.with(|slot| slot.is_none()) {
             return SbiRet::no_shmem();
         }
         SbiRet::not_supported()
@@ -61,7 +60,7 @@ impl Mpxy for SbiMpxy {
         };
 
         if shmem::is_disable_sentinel(shared_memory) {
-            *self.shmem.get(hart).lock() = None;
+            self.shmem.with(|slot| *slot = None);
             return SbiRet::success(0);
         }
 
@@ -71,27 +70,29 @@ impl Mpxy for SbiMpxy {
                 Err(error) => return error,
             };
 
-        let mut slot = self.shmem.get(hart).lock();
-        if flags.contains(ShmemFlags::OVERWRITE_RETURN) {
-            let Some(xlen) = hart.supervisor_xlen() else {
-                return SbiRet::failed();
-            };
-            // OVERWRITE-RETURN stores the previous address as two little-endian
-            // supervisor words, or two all-ones words for a disabled area.
-            let previous = slot.map_or(u128::MAX, |old| u128::from(old.range().start().as_u64()));
-            if ram
-                .write_bytes(0, &previous.to_le_bytes()[..2 * xlen.bytes()])
-                .is_err()
-            {
-                return SbiRet::invalid_address();
+        self.shmem.with(|slot| {
+            if flags.contains(ShmemFlags::OVERWRITE_RETURN) {
+                let Some(xlen) = hart.supervisor_xlen() else {
+                    return SbiRet::failed();
+                };
+                // OVERWRITE-RETURN stores the previous address as two little-endian
+                // supervisor words, or two all-ones words for a disabled area.
+                let previous =
+                    slot.map_or(u128::MAX, |old| u128::from(old.range().start().as_u64()));
+                if ram
+                    .write_bytes(0, &previous.to_le_bytes()[..2 * xlen.bytes()])
+                    .is_err()
+                {
+                    return SbiRet::invalid_address();
+                }
             }
-        }
-        *slot = Some(ram);
-        SbiRet::success(0)
+            *slot = Some(ram);
+            SbiRet::success(0)
+        })
     }
 
     fn get_channel_ids(&self, start_index: u32) -> SbiRet {
-        let Some(ram) = *self.shmem.get(HartId::current()).lock() else {
+        let Some(ram) = self.shmem.with(|slot| *slot) else {
             return SbiRet::no_shmem();
         };
         if start_index != 0 {
