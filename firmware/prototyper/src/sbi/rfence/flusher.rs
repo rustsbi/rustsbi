@@ -243,7 +243,7 @@ fn handle_ipi(hart: HartId) {
     while flusher.run_one_pending(hart) {}
 }
 
-fn execute_local(op: FenceOp) -> Result<()> {
+pub(super) fn execute_local(op: FenceOp) -> Result<()> {
     op.execute()?;
     pmu::record(super::received_event(op));
     Ok(())
