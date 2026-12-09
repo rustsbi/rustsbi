@@ -1,10 +1,18 @@
-//! Bouffalo Lab BL808 UART hardware device.
+//! Bouffalo Lab BL808 UART.
+//!
+//! # References
+//!
+//! - Hardware manual: [BL808 Reference Manual v1.3](https://github.com/bouffalolab/bl_docs/blob/665e7daa84b498a767e656f458f26aca3be4fd45/BL808_RM/en/BL808_RM_en_1.3.pdf),
+//!   UART chapter — register layout and FIFO count fields.
 
-use core::mem::size_of;
-use runtime::{Result, memory::MmioRegion};
+use core::mem::{align_of, size_of};
+use runtime::{
+    Error, Result,
+    boot::{DeviceTreeView, FdtNode},
+    memory::MmioRegion,
+};
 
-use super::super::ConsoleDevice;
-use super::description::Desc;
+use super::ConsoleDevice;
 
 /// BL808 UART register offsets.
 #[repr(usize)]
@@ -21,8 +29,7 @@ impl Register {
     }
 }
 
-/// Minimum BL808 UART register-window size required by this driver.
-pub(super) const SPAN: usize = Register::RxData.offset() + size_of::<u32>();
+const SPAN: usize = Register::RxData.offset() + size_of::<u32>();
 
 /// Encoded transmit and receive FIFO counts from the FIFO configuration register.
 struct FifoCounts(u32);
@@ -41,14 +48,17 @@ impl FifoCounts {
 }
 
 /// A BL808 UART bound to an acquired register window.
-pub(in crate::driver::console) struct Device {
+pub(super) struct Bl808Uart {
     registers: MmioRegion,
 }
 
-impl Device {
-    /// Acquires the BL808 UART register window.
-    pub(in crate::driver::console) fn init(description: Desc) -> Result<Self> {
-        let Desc { registers } = description;
+impl Bl808Uart {
+    /// Parses and acquires the BL808 UART register window.
+    pub(super) fn init(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Self> {
+        let registers = fdt.reg(node)?.subrange(0, SPAN)?;
+        if !registers.has_aligned_bounds(align_of::<u32>()) {
+            return Err(Error::InvalidParam);
+        }
         Ok(Self {
             registers: MmioRegion::acquire(registers)?,
         })
@@ -69,7 +79,7 @@ impl Device {
     }
 }
 
-impl ConsoleDevice for Device {
+impl ConsoleDevice for Bl808Uart {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         let available_count = self.fifo_counts()?.rx_available_count();
         if available_count == 0 {

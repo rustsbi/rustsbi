@@ -1,33 +1,36 @@
-//! Xilinx AXI UART Lite hardware device.
+//! Xilinx AXI UART Lite.
+//!
+//! # References
+//!
+//! - Hardware manual: [AMD PG142, *AXI UART Lite v2.0 Product Guide*](https://docs.amd.com/v/u/en-US/pg142-axi-uartlite) —
+//!   register layout and status/control fields.
 
 use bitflags::bitflags;
-use core::mem::size_of;
-use runtime::{Result, memory::MmioRegion};
+use core::mem::{align_of, size_of};
+use runtime::{
+    Error, Result,
+    boot::{DeviceTreeView, FdtNode},
+    memory::MmioRegion,
+};
 
-use super::super::ConsoleDevice;
-use super::description::Desc;
+use super::ConsoleDevice;
 
 /// Register offsets within the UART Lite register map.
 #[repr(usize)]
 #[derive(Clone, Copy)]
 enum Register {
-    /// Receive FIFO data.
     Rx = 0x00,
-    /// Transmit FIFO data.
     Tx = 0x04,
-    /// Status flags.
     Status = 0x08,
 }
 
 impl Register {
-    /// Byte offset of this register.
     const fn offset(self) -> usize {
         self as usize
     }
 }
 
-/// Minimum UART Lite register-window size required by this driver.
-pub(super) const SPAN: usize = Register::Status.offset() + size_of::<u32>();
+const SPAN: usize = Register::Status.offset() + size_of::<u32>();
 
 bitflags! {
     /// Status bits for the UART Lite receive and transmit FIFOs.
@@ -38,14 +41,17 @@ bitflags! {
 }
 
 /// An AXI UART Lite bound to an acquired register window.
-pub(in crate::driver::console) struct Device {
+pub(super) struct AxiLiteUart {
     registers: MmioRegion,
 }
 
-impl Device {
-    /// Acquires the UART Lite register window.
-    pub(in crate::driver::console) fn init(description: Desc) -> Result<Self> {
-        let Desc { registers } = description;
+impl AxiLiteUart {
+    /// Parses and acquires the UART Lite register window.
+    pub(super) fn init(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Self> {
+        let registers = fdt.reg(node)?.subrange(0, SPAN)?;
+        if !registers.has_aligned_bounds(align_of::<u32>()) {
+            return Err(Error::InvalidParam);
+        }
         Ok(Self {
             registers: MmioRegion::acquire(registers)?,
         })
@@ -64,7 +70,7 @@ impl Device {
     }
 }
 
-impl ConsoleDevice for Device {
+impl ConsoleDevice for AxiLiteUart {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         let mut count = 0;
         for byte in buf.iter_mut() {
