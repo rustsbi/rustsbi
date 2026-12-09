@@ -1,5 +1,6 @@
 //! Hart lifecycle state machine, parking loop, and start/stop/suspend transitions.
 
+use core::sync::atomic::{AtomicU8, Ordering};
 use csr::{
     Read,
     standard::isa::{privileged::machine::Misa, values::status::Privilege},
@@ -13,17 +14,131 @@ use crate::{
     sync::SpinLock,
 };
 
-#[derive(Clone, Copy)]
-enum SlotState {
-    Stopped,
-    StartPending(StageEntry),
-    Started { machine_payload: bool },
-    Suspended,
-    ResumePending,
+#[repr(u8)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Lifecycle {
+    Stopped = 0,
+    StartPending = 1,
+    StartedSupervisor = 2,
+    StartedMachine = 3,
+    Suspended = 4,
+    ResumePending = 5,
+}
+
+impl Lifecycle {
+    #[inline]
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Stopped,
+            1 => Self::StartPending,
+            2 => Self::StartedSupervisor,
+            3 => Self::StartedMachine,
+            4 => Self::Suspended,
+            5 => Self::ResumePending,
+            _ => unreachable!("BUG: invalid hart lifecycle encoding"),
+        }
+    }
+
+    #[inline]
+    const fn as_hart_state(self) -> HartState {
+        match self {
+            Self::Stopped => HartState::Stopped,
+            Self::StartPending => HartState::StartPending,
+            Self::StartedSupervisor | Self::StartedMachine => HartState::Started,
+            Self::Suspended => HartState::Suspended,
+            Self::ResumePending => HartState::ResumePending,
+        }
+    }
+
+    #[inline]
+    const fn is_started(self) -> bool {
+        matches!(self, Self::StartedSupervisor | Self::StartedMachine)
+    }
+
+    #[inline]
+    const fn can_receive_ipi(self) -> bool {
+        matches!(self, Self::StartedSupervisor | Self::Suspended)
+    }
+}
+
+struct HartSlot {
+    lifecycle: AtomicU8,
+    pending_start: SpinLock<Option<StageEntry>>,
+}
+
+impl HartSlot {
+    const fn new() -> Self {
+        Self {
+            lifecycle: AtomicU8::new(Lifecycle::Stopped as u8),
+            pending_start: SpinLock::new(None),
+        }
+    }
+
+    #[inline]
+    fn lifecycle(&self) -> Lifecycle {
+        Lifecycle::from_u8(self.lifecycle.load(Ordering::Acquire))
+    }
+
+    fn set_lifecycle(&self, next: Lifecycle) {
+        let _guard = self.pending_start.lock();
+        self.lifecycle.store(next as u8, Ordering::Release);
+    }
+
+    fn stage_start(&self, entry: StageEntry) -> Result<()> {
+        let mut pending = self.pending_start.lock();
+        match self.lifecycle() {
+            Lifecycle::Stopped => {
+                *pending = Some(entry);
+                self.lifecycle
+                    .store(Lifecycle::StartPending as u8, Ordering::Release);
+                Ok(())
+            }
+            state if state.is_started() => Err(Error::AlreadyAvailable),
+            _ => Err(Error::InvalidState),
+        }
+    }
+
+    fn cancel_start(&self) -> bool {
+        let mut pending = self.pending_start.lock();
+        if self.lifecycle() == Lifecycle::StartPending {
+            *pending = None;
+            self.lifecycle
+                .store(Lifecycle::Stopped as u8, Ordering::Release);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn take_start(&self) -> Option<StageEntry> {
+        let mut pending = self.pending_start.lock();
+        if self.lifecycle() != Lifecycle::StartPending {
+            return None;
+        }
+        let stage = pending.take()?;
+        let next = if stage.mode == Privilege::Machine {
+            Lifecycle::StartedMachine
+        } else {
+            Lifecycle::StartedSupervisor
+        };
+        self.lifecycle.store(next as u8, Ordering::Release);
+        Some(stage)
+    }
+
+    fn enter_suspend(&self) -> Result<Lifecycle> {
+        let _guard = self.pending_start.lock();
+        let previous = self.lifecycle();
+        if !previous.is_started() {
+            return Err(Error::InvalidState);
+        }
+        self.lifecycle
+            .store(Lifecycle::Suspended as u8, Ordering::Release);
+        Ok(previous)
+    }
 }
 
 hart_local! {
-    static HART_STATE: SpinLock<SlotState> = SpinLock::new(SlotState::Stopped);
+    static HART_STATE: HartSlot = HartSlot::new();
 }
 
 /// Protocol-independent hart lifecycle state.
@@ -45,24 +160,13 @@ impl HartId {
     /// Reads this hart's protocol-independent lifecycle state.
     #[inline]
     pub fn state(self) -> HartState {
-        match *HART_STATE.get(self).lock() {
-            SlotState::Started { .. } => HartState::Started,
-            SlotState::Stopped => HartState::Stopped,
-            SlotState::StartPending(_) => HartState::StartPending,
-            SlotState::Suspended => HartState::Suspended,
-            SlotState::ResumePending => HartState::ResumePending,
-        }
+        HART_STATE.get(self).lifecycle().as_hart_state()
     }
 
     /// Returns whether this hart can receive ordinary firmware IPIs.
     #[inline]
     pub fn can_receive_ipi(self) -> bool {
-        matches!(
-            *HART_STATE.get(self).lock(),
-            SlotState::Started {
-                machine_payload: false
-            } | SlotState::Suspended
-        )
+        HART_STATE.get(self).lifecycle().can_receive_ipi()
     }
 
     /// Requests that a stopped hart enter S-mode with its hart ID and `opaque` in `a0`/`a1`.
@@ -70,20 +174,12 @@ impl HartId {
         let pmp = PmpLayout::get().ok_or(Error::InvalidState)?;
         SupervisorMap::get()?.validate_entry(start_addr, pmp)?;
         let entry = StageEntry::supervisor(start_addr, opaque);
+        let slot = HART_STATE.get(self);
+        slot.stage_start(entry)?;
+        if let Err(error) = wakeup::wake_target(self)
+            && slot.cancel_start()
         {
-            let mut slot = HART_STATE.get(self).lock();
-            match *slot {
-                SlotState::Stopped => *slot = SlotState::StartPending(entry),
-                SlotState::Started { .. } => return Err(Error::AlreadyAvailable),
-                _ => return Err(Error::InvalidState),
-            }
-        }
-        if let Err(error) = wakeup::wake_target(self) {
-            let mut slot = HART_STATE.get(self).lock();
-            if matches!(*slot, SlotState::StartPending(_)) {
-                *slot = SlotState::Stopped;
-                return Err(error);
-            }
+            return Err(error);
         }
         Ok(())
     }
@@ -103,12 +199,10 @@ pub(crate) unsafe fn stage_boot_entry(
     if mode == Privilege::User && !Misa::read().has_extension('U') {
         return Err(Error::NotSupported);
     }
-    let mut slot = HART_STATE.current().lock();
-    if !matches!(*slot, SlotState::Stopped) {
-        return Err(Error::InvalidState);
-    }
-    *slot = SlotState::StartPending(StageEntry::new(mode, entry, opaque));
-    Ok(())
+    HART_STATE
+        .current()
+        .stage_start(StageEntry::new(mode, entry, opaque))
+        .map_err(|_| Error::InvalidState)
 }
 
 /// Parks the current hart until a start handoff arrives, then enters it via `mret`.
@@ -132,11 +226,12 @@ pub fn stop() -> Result<!> {
     ipi.acknowledge(&irq)?;
     ipi.enable_interrupt(&irq);
 
-    if !matches!(*HART_STATE.current().lock(), SlotState::Started { .. }) {
+    let slot = HART_STATE.current();
+    if !slot.lifecycle().is_started() {
         return Err(Error::InvalidState);
     }
     crate::sse::hart_stopping(HartId::current(), &irq);
-    *HART_STATE.current().lock() = SlotState::Stopped;
+    slot.set_lifecycle(Lifecycle::Stopped);
 
     // SAFETY: Local interrupts are masked and `Stopped` is published.
     unsafe {
@@ -149,17 +244,10 @@ pub fn stop() -> Result<!> {
 pub fn suspend_retentive() -> Result<()> {
     let irq = irq::disable_local();
     prepare_suspend(&irq)?;
-    let previous = {
-        let mut slot = HART_STATE.current().lock();
-        let previous = *slot;
-        if !matches!(previous, SlotState::Started { .. }) {
-            return Err(Error::InvalidState);
-        }
-        *slot = SlotState::Suspended;
-        previous
-    };
+    let slot = HART_STATE.current();
+    let previous = slot.enter_suspend()?;
     instruction::wait_for_interrupt();
-    *HART_STATE.current().lock() = previous;
+    slot.set_lifecycle(previous);
     Ok(())
 }
 
@@ -167,30 +255,24 @@ pub fn suspend_retentive() -> Result<()> {
 /// and enters S-mode directly via `mret`.
 pub fn suspend_non_retentive(resume_addr: PhysAddr, opaque: usize, on_resume: fn()) -> Result<!> {
     let irq = irq::disable_local();
-    if !matches!(
-        *HART_STATE.current().lock(),
-        SlotState::Started {
-            machine_payload: false
-        }
-    ) {
+    let slot = HART_STATE.current();
+    if slot.lifecycle() != Lifecycle::StartedSupervisor {
         return Err(Error::InvalidState);
     }
     let pmp = PmpLayout::get().ok_or(Error::InvalidState)?;
     SupervisorMap::get()?.validate_entry(resume_addr, pmp)?;
     prepare_suspend(&irq)?;
 
-    *HART_STATE.current().lock() = SlotState::Suspended;
+    slot.set_lifecycle(Lifecycle::Suspended);
     instruction::wait_for_interrupt();
-    *HART_STATE.current().lock() = SlotState::ResumePending;
+    slot.set_lifecycle(Lifecycle::ResumePending);
 
     on_resume();
 
     let stage = StageEntry::supervisor(resume_addr, opaque);
     // SAFETY: `resume_addr` was validated, `MIE` is masked, and `on_resume` completed.
     unsafe { stage.prepare_return(&irq) };
-    *HART_STATE.current().lock() = SlotState::Started {
-        machine_payload: false,
-    };
+    slot.set_lifecycle(Lifecycle::StartedSupervisor);
 
     let raw_id = HartId::current().raw();
     // SAFETY: Return CSRs are staged and local interrupts remain masked until `mret`.
@@ -209,14 +291,7 @@ fn prepare_suspend(irq: &irq::DisabledLocalIrqGuard) -> Result<()> {
 }
 
 fn take_pending_start() -> Option<StageEntry> {
-    let mut slot = HART_STATE.current().lock();
-    let SlotState::StartPending(stage) = *slot else {
-        return None;
-    };
-    *slot = SlotState::Started {
-        machine_payload: stage.mode == Privilege::Machine,
-    };
-    Some(stage)
+    HART_STATE.current().take_start()
 }
 
 extern "C" fn park_loop() -> ! {

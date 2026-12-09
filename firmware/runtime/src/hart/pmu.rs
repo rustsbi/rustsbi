@@ -40,14 +40,7 @@ static OVERFLOW_CONTROL: Once<&'static dyn OverflowControl> = Once::new();
 ///
 /// `control` must match the platform's confirmed hardware CSRs on every hart.
 pub(crate) unsafe fn install_overflow_control(control: &'static dyn OverflowControl) -> Result<()> {
-    let mut installed = false;
-    OVERFLOW_CONTROL.call_once(|| {
-        installed = true;
-        control
-    });
-    if !installed {
-        return Err(Error::AlreadyAvailable);
-    }
+    OVERFLOW_CONTROL.init(control)?;
     let irq = irq::disable_local();
     // SAFETY: Caller confirmed the platform's overflow CSRs with IRQs disabled.
     unsafe { control.reset_all(&irq) };
@@ -70,6 +63,7 @@ pub enum OverflowRoute {
 
 struct HartPmuState {
     widths: [u8; 32],
+    counter_index_limit: u8,
     has_sscofpmf: bool,
     can_route_machine_overflow: bool,
 }
@@ -84,11 +78,16 @@ hart_local! {
 /// current hart, then stops all programmable counters.
 pub(crate) fn init_current(irq: &DisabledLocalIrqGuard) -> Result<()> {
     let widths = detect_widths(irq)?;
+    let counter_index_limit = widths
+        .iter()
+        .rposition(|&width| width != 0)
+        .map_or(0, |index| (index + 1) as u8);
     // SAFETY: `.ex_table` handles optional CSR probes with local IRQs disabled.
     let has_sscofpmf = unsafe { Scountovf::try_read() }.is_ok();
     let can_route_machine_overflow = has_sscofpmf && probe_machine_overflow_routing(irq);
     PMU_STATE.current().call_once(|| HartPmuState {
         widths,
+        counter_index_limit,
         has_sscofpmf,
         can_route_machine_overflow,
     });
@@ -131,6 +130,12 @@ impl PerformanceMonitor {
             width,
             has_sscofpmf: self.0.has_sscofpmf,
         })
+    }
+
+    /// Returns the exclusive upper bound (`max_index + 1`) of controllable hardware counter indices.
+    #[inline]
+    pub const fn counter_index_limit(&self) -> usize {
+        self.0.counter_index_limit as usize
     }
 
     /// Iterates over all controllable hardware counters detected on this hart.

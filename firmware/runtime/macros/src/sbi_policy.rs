@@ -32,24 +32,15 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
         #item
 
         const _: () = {
-            static POLICY: ::runtime::__private::Once<#policy_name> =
-                ::runtime::__private::Once::new();
+            static POLICY: ::runtime::sync::Once<#policy_name> =
+                ::runtime::sync::Once::new();
 
             impl #policy_name {
                 /// Publishes this policy once for SBI calls on every hart.
                 pub(crate) fn publish(self) -> ::runtime::Result<()> {
                     fn assert_sync<T: Sync + 'static>() {}
                     assert_sync::<#policy_name>();
-                    let mut published = false;
-                    POLICY.call_once(|| {
-                        published = true;
-                        self
-                    });
-                    if published {
-                        Ok(())
-                    } else {
-                        Err(::runtime::Error::AlreadyAvailable)
-                    }
+                    POLICY.init(self).map(|_| ())
                 }
             }
 
@@ -58,17 +49,14 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
                 #extension: usize,
                 #function: usize,
                 #args: [usize; 6],
-            ) -> ::runtime::rustsbi::SbiRet {
-                let Some(policy) = POLICY.get() else {
-                    #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
-                    // SAFETY: `halt_hart` stops this hart without accessing memory or returning.
-                    unsafe {
-                        ::runtime::__private::halt_hart()
-                    }
-                    #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64")))]
-                    panic!("SBI policy not published");
-                };
-                ::runtime::rustsbi::RustSBI::handle_ecall(policy, #extension, #function, #args)
+            ) -> ::core::option::Option<::runtime::rustsbi::SbiRet> {
+                let policy = POLICY.get()?;
+                ::core::option::Option::Some(::runtime::rustsbi::RustSBI::handle_ecall(
+                    policy,
+                    #extension,
+                    #function,
+                    #args,
+                ))
             }
         };
     }

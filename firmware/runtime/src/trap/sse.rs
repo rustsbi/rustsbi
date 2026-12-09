@@ -45,16 +45,17 @@ fn return_pc(pc: usize, xlen: Xlen) -> usize {
 }
 
 /// Delivers the highest-priority pending event before returning below M-mode.
-pub(super) fn deliver(frame: &mut TrapFrame, info: &TrapInfo, irq: &DisabledLocalIrqGuard) -> bool {
+pub(super) fn deliver(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> bool {
     let privilege = match frame.status.get(Mstatus::MPP) {
         Ok(Privilege::Supervisor) => SupervisorPrivilege::Supervisor,
         Ok(Privilege::User) => SupervisorPrivilege::User,
         _ => return false,
     };
-    let Some(xlen) = info.xlen(Privilege::Supervisor) else {
+    let Some(xlen) = frame.xlen(Privilege::Supervisor) else {
         return false;
     };
     let Some((hart, pc, arg)) = sse::take_pending(irq, || {
+        let has_hypervisor = HartId::current().has_hypervisor();
         let mut flags = 0;
         if frame.status.get(Mstatus::SPP) == SupervisorPrivilege::Supervisor {
             flags |= SPP;
@@ -62,7 +63,7 @@ pub(super) fn deliver(frame: &mut TrapFrame, info: &TrapInfo, irq: &DisabledLoca
         if frame.status.get(Mstatus::SPIE) {
             flags |= SPIE;
         }
-        if info.has_hypervisor {
+        if has_hypervisor {
             let status = Hstatus::read();
             if status.get(Hstatus::SPV) {
                 flags |= SPV;
@@ -90,7 +91,7 @@ pub(super) fn deliver(frame: &mut TrapFrame, info: &TrapInfo, irq: &DisabledLoca
     let landing_pad = hart.supports_supervisor_feature(SupervisorFeature::LandingPad);
     let double_trap = hart.supports_supervisor_feature(SupervisorFeature::DoubleTrap)
         && supervisor_feature::double_trap_enabled();
-    if info.has_hypervisor {
+    if hart.has_hypervisor() {
         let virtualized = frame.virtualized();
         let mut status = Hstatus::read().into_write();
         status.set(Hstatus::SPV, virtualized);
@@ -123,11 +124,11 @@ pub(super) fn double_trap(
         && info.previous_privilege() == Some(Privilege::Supervisor)
         && info.xlen(Privilege::Supervisor).is_some()
         && sse::queue_double_trap(irq)
-        && deliver(frame, info, irq)
+        && deliver(frame, irq)
 }
 
 /// Restores the interrupted context without writing SBI result registers.
-pub(super) fn complete(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen, saved: Interrupted) {
+pub(super) fn complete(frame: &mut TrapFrame, xlen: Xlen, saved: Interrupted) {
     let hart = HartId::current();
     let landing_pad = hart.supports_supervisor_feature(SupervisorFeature::LandingPad);
     let double_trap = hart.supports_supervisor_feature(SupervisorFeature::DoubleTrap)
@@ -138,7 +139,7 @@ pub(super) fn complete(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen, saved
         SupervisorPrivilege::User => Privilege::User,
     };
     frame.status.set(Mstatus::MPP, privilege);
-    if info.has_hypervisor {
+    if hart.has_hypervisor() {
         let mut status = Hstatus::read().into_write();
         frame.set_virtualized(status.get(Hstatus::SPV));
         status.set(Hstatus::SPV, saved.flags & SPV != 0);

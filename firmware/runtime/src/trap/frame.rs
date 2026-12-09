@@ -3,7 +3,7 @@
 use csr::{
     Read,
     standard::isa::{
-        privileged::machine::{Mcause, Mstatus, Mtinst, Mtval, Mtval2},
+        privileged::machine::{Mstatus, Mtinst, Mtval, Mtval2},
         values::{
             status::{Endianness, Privilege, SupervisorPrivilege},
             trap::{CauseValue, Exception, TrapCause},
@@ -38,8 +38,16 @@ cfg_select! {
         }
 
         impl TrapFrame {
+            fn upper_status(&self) -> UpperStatus<WriteMode> {
+                self.status_high
+            }
+
             fn upper_status_mut(&mut self) -> &mut UpperStatus<WriteMode> {
                 &mut self.status_high
+            }
+
+            pub(super) fn xlen(&self, privilege: Privilege) -> Option<Xlen> {
+                matches!(privilege, Privilege::User | Privilege::Supervisor).then_some(Xlen::X32)
             }
         }
     }
@@ -67,8 +75,20 @@ cfg_select! {
         }
 
         impl TrapFrame {
+            fn upper_status(&self) -> UpperStatus<WriteMode> {
+                self.status
+            }
+
             fn upper_status_mut(&mut self) -> &mut UpperStatus<WriteMode> {
                 &mut self.status
+            }
+
+            pub(super) fn xlen(&self, privilege: Privilege) -> Option<Xlen> {
+                match privilege {
+                    Privilege::User => self.status.get(Mstatus::UXL).ok(),
+                    Privilege::Supervisor => self.status.get(Mstatus::SXL).ok(),
+                    Privilege::Machine => None,
+                }
             }
         }
     }
@@ -81,6 +101,10 @@ impl TrapFrame {
 
     pub(super) fn set_virtualized(&mut self, virtualized: bool) {
         self.upper_status_mut().set(UpperStatus::MPV, virtualized);
+    }
+
+    pub(super) fn is_virtualized(&self) -> bool {
+        self.upper_status().get(UpperStatus::MPV)
     }
 
     pub(super) fn virtualized(&mut self) -> bool {
@@ -209,7 +233,7 @@ pub(super) struct TrapFrame {
 
 impl TrapInfo {
     /// Captures the original machine-trap CSRs and return status at dispatch entry.
-    pub(super) fn capture(frame: &TrapFrame) -> Self {
+    pub(super) fn capture(frame: &TrapFrame, cause: usize) -> Self {
         let has_hypervisor = HartId::current().has_hypervisor();
         let (tval2, instruction) = if has_hypervisor {
             (Mtval2::read().bits(), Mtinst::read().bits())
@@ -222,7 +246,7 @@ impl TrapInfo {
             #[cfg(target_pointer_width = "32")]
             status_high: frame.status_high.into_read(),
             has_hypervisor,
-            cause: Mcause::read().bits(),
+            cause,
             tval: Mtval::read().bits(),
             tval2,
             instruction,

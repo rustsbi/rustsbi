@@ -1,11 +1,14 @@
 //! Hardware hart table, stack/tp location assembly, and dynamic per-hart storage.
 
 use alloc::boxed::Box;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use core::{
+    cell::RefCell,
+    sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
+};
 use csr::{Read, standard::isa::privileged::machine::Mhartid};
 
 use super::{HartId, hart_local, local};
-use crate::{Error, Result};
+use crate::{Error, Result, irq};
 
 /// Reserved header bytes at the top of each hart's stack storing its `.hart_local` base.
 ///
@@ -235,5 +238,36 @@ impl<T> PerHart<T> {
     #[inline]
     pub fn get_mut(&mut self, hart: HartId) -> &mut T {
         &mut self.slots[hart.index()]
+    }
+}
+
+/// Per-hart storage with lock-free interior mutability accessible only on the owning hart.
+pub struct PerHartCell<T> {
+    slots: Box<[RefCell<T>]>,
+}
+
+// SAFETY: Every access borrows only the slot belonging to `HartId::current()` while local
+// machine interrupts are disabled, so no two harts or nested handlers can alias a slot.
+unsafe impl<T: Send> Sync for PerHartCell<T> {}
+
+impl<T> PerHartCell<T> {
+    /// Builds one hart-local cell per enabled hart in [`HartId::all`] order.
+    ///
+    /// Panics if called before Runtime publishes the boot topology.
+    pub fn new(mut init: impl FnMut(HartId) -> T) -> Self {
+        assert!(
+            is_published(),
+            "PerHartCell::new called before topology publication"
+        );
+        let slots: Box<[RefCell<T>]> = HartId::all().map(|hart| RefCell::new(init(hart))).collect();
+        Self { slots }
+    }
+
+    /// Disables local interrupts and mutably borrows the current hart's value.
+    #[inline]
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let _irq = irq::disable_local();
+        let mut guard = self.slots[HartId::current().index()].borrow_mut();
+        f(&mut guard)
     }
 }

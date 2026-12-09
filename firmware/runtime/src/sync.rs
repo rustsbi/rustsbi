@@ -7,9 +7,65 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-pub use spin::Once;
+use crate::{
+    Error, Result,
+    irq::{self, DisabledLocalIrqGuard},
+};
 
-use crate::irq::{self, DisabledLocalIrqGuard};
+/// A thread-safe cell that can be written at most once.
+pub struct Once<T>(spin::Once<T>);
+
+impl<T> Once<T> {
+    /// Creates an uninitialized cell.
+    pub const fn new() -> Self {
+        Self(spin::Once::new())
+    }
+
+    /// Initializes the cell once with `value`, returning [`Error::AlreadyAvailable`]
+    /// if it has already been initialized.
+    pub fn init(&self, value: T) -> Result<&T> {
+        let mut initialized = false;
+        let stored = self.0.call_once(|| {
+            initialized = true;
+            value
+        });
+        initialized.then_some(stored).ok_or(Error::AlreadyAvailable)
+    }
+
+    /// Initializes the cell once by evaluating `f`, returning [`Error::AlreadyAvailable`]
+    /// if it has already been initialized.
+    pub fn try_init_with(&self, f: impl FnOnce() -> Result<T>) -> Result<&T> {
+        let mut initialized = false;
+        let stored = self.0.try_call_once(|| {
+            let value = f()?;
+            initialized = true;
+            Ok(value)
+        })?;
+        initialized.then_some(stored).ok_or(Error::AlreadyAvailable)
+    }
+
+    /// Initializes the cell if empty using `f`, then returns a shared reference.
+    pub fn call_once(&self, f: impl FnOnce() -> T) -> &T {
+        self.0.call_once(f)
+    }
+
+    /// Initializes the cell if empty using a fallible `f`, then returns a shared reference.
+    pub fn try_call_once<E>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<&T, E> {
+        self.0.try_call_once(f)
+    }
+
+    /// Returns a shared reference to the stored value if initialized.
+    #[inline]
+    pub fn get(&self) -> Option<&T> {
+        self.0.get()
+    }
+}
+
+impl<T> Default for Once<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// An IRQ-safe spinlock that disables local machine interrupts while held.
 ///

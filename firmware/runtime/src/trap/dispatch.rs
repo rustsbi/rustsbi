@@ -31,18 +31,20 @@ use crate::{ipi, irq::DisabledLocalIrqGuard, timer};
 pub(super) unsafe extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
     // SAFETY: Hardware trap entry clears MIE and Runtime keeps it clear throughout dispatch.
     let irq = unsafe { DisabledLocalIrqGuard::assume_disabled() };
-    let info = TrapInfo::capture(frame);
+    let cause = Mcause::read().bits();
 
-    // Fast path for S-mode / HS-mode SBI ecalls.
-    if info.cause == Exception::SupervisorEcall.code()
-        && !info.is_virtualized()
-        && let Some(xlen) = info.xlen(Privilege::Supervisor)
+    // Fast path for S-mode / HS-mode SBI ecalls: skip reading `mtval`/`mtval2`/`mtinst`.
+    if cause == Exception::SupervisorEcall.code()
+        && !frame.is_virtualized()
+        && let Some(xlen) = frame.xlen(Privilege::Supervisor)
     {
         observe_exception(Exception::SupervisorEcall);
-        ecall::handle(frame, &info, xlen, &irq);
-        sse::deliver(frame, &info, &irq);
+        ecall::handle(frame, xlen, &irq);
+        sse::deliver(frame, &irq);
         return;
     }
+
+    let info = TrapInfo::capture(frame, cause);
 
     match info.cause() {
         TrapCause::Interrupt(interrupt) => {
@@ -92,7 +94,7 @@ pub(super) unsafe extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
             unsafe { handle_lower_exception(frame, &info, exception, &irq) };
         }
     }
-    sse::deliver(frame, &info, &irq);
+    sse::deliver(frame, &irq);
 }
 
 unsafe fn handle_lower_exception(

@@ -18,12 +18,7 @@ static WAKEUP: Once<Box<dyn ResetWakeupDevice>> = Once::new();
 
 /// Registers the platform hardware-reset wakeup controller once during coldboot.
 pub fn init(device: Box<dyn ResetWakeupDevice>) -> Result<()> {
-    let mut initialized = false;
-    WAKEUP.call_once(|| {
-        initialized = true;
-        device
-    });
-    initialized.then_some(()).ok_or(Error::AlreadyAvailable)
+    WAKEUP.init(device).map(|_| ())
 }
 
 pub(super) fn wake_target(hart: HartId) -> Result<()> {

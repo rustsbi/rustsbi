@@ -46,6 +46,5 @@ pub mod __private {
         },
         hart::topology::locate_stack,
         instruction::halt_hart,
-        sync::Once,
     };
 }
