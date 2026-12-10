@@ -142,6 +142,37 @@ impl BootDeviceTree {
         Ok((ram, reserved))
     }
 
+    /// Reports whether the next-stage DTB needs a `no-map` reservation for `firmware`.
+    ///
+    /// Returns [`Error::InvalidParam`] if an existing `/reserved-memory` node overlaps
+    /// `firmware` without `no-map`, which would leave firmware mapped or create an overlap.
+    fn needs_firmware_reservation(&self, firmware: PhysAddrRange) -> Result<bool> {
+        let view = self.view();
+        let Some(node) = view.find_enabled_node("/reserved-memory") else {
+            return Ok(true);
+        };
+        let mut ranges = Vec::new();
+        let mut covered = false;
+        for child in node
+            .children()
+            .filter(|child| DeviceTreeView::node_is_enabled(*child))
+        {
+            if child.property("reg").is_none() {
+                continue;
+            }
+            ranges.clear();
+            record_memory_node(&mut ranges, child)?;
+            let has_no_map = child.property("no-map").is_some();
+            for range in ranges.iter().copied() {
+                if !has_no_map && range.overlaps(firmware) {
+                    return Err(Error::InvalidParam);
+                }
+                covered |= has_no_map && range.contains(firmware);
+            }
+        }
+        Ok(!covered)
+    }
+
     /// Discovers memory-mapped ROM/flash regions reachable at CPU physical addresses.
     pub(crate) fn mapped_rom(&self) -> Result<Vec<PhysAddrRange>> {
         let view = self.view();
@@ -177,17 +208,21 @@ impl BootDeviceTree {
     /// Writes the patched device tree into the handoff destination.
     pub(crate) fn write_next_stage_fdt(
         self,
-        firmware_reservation: Option<PhysAddrRange>,
+        firmware: PhysAddrRange,
         hidden_node_paths: &[&str],
     ) -> Result<PhysAddr> {
+        let reservation = self
+            .needs_firmware_reservation(firmware)?
+            .then_some(Reservation::new(
+                firmware.start().as_u64(),
+                firmware.size() as u64,
+            ));
         let Self {
             source_range: _,
             source,
             destination,
         } = self;
         let capacity = destination.size();
-        let reservation = firmware_reservation
-            .map(|range| Reservation::new(range.start().as_u64(), range.size() as u64));
         let mut rewritten = fdt_patch::prepare_next_stage(source, reservation, hidden_node_paths)
             .map_err(map_fdt_error)?;
         if rewritten.len() > capacity {

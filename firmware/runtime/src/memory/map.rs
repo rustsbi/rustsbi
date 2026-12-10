@@ -46,13 +46,6 @@ impl PhysicalMemoryMap {
         self.firmware_range
     }
 
-    /// Whether an existing platform reservation covers the entire firmware.
-    pub(crate) fn firmware_is_reserved(&self) -> bool {
-        self.reserved_ranges
-            .iter()
-            .any(|range| range.contains(self.firmware_range))
-    }
-
     pub(crate) fn ram_ranges(&self) -> &[PhysAddrRange] {
         &self.ram_ranges
     }
