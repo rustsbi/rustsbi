@@ -1,83 +1,194 @@
 //! Multi-hart remote fence coordinator and completion tracking over firmware IPIs.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use alloc::boxed::Box;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use runtime::{
     Result,
-    hart::{HartId, PerHart, fence::FenceOp},
+    hart::{
+        HartId,
+        fence::{FenceOp, FlushRange},
+    },
     ipi::{self, IpiEvent},
-    sync::{Once, SpinLock},
+    sync::Once,
 };
 
 use crate::sbi::pmu;
 
-/// Capacity of each hart's inline incoming fence queue.
-const QUEUE_CAPACITY: usize = 16;
+const BITS_PER_WORD: usize = usize::BITS as usize;
 
-#[derive(Clone, Copy)]
-struct FenceRequest {
-    op: FenceOp,
-    requester: HartId,
-}
+/// Inline bitmap words per inbox (256 harts on RV64, 128 on RV32).
+const INLINE_WORDS: usize = 4;
+
+const BLOCK_WORDS: usize = 16;
+
+const VARIANT_INSTRUCTION: u8 = 0;
+const VARIANT_SUPERVISOR: u8 = 1;
+const VARIANT_GUEST_PHYSICAL: u8 = 2;
+const VARIANT_GUEST_VIRTUAL: u8 = 3;
+const VARIANT_MASK: u8 = 0b11;
+
+const FLAG_PAGES: u8 = 1 << 2;
+const FLAG_HAS_ASID: u8 = 1 << 3;
+const FLAG_HAS_VMID: u8 = 1 << 4;
 
 #[repr(align(128))]
-struct CacheAligned<T>(T);
+struct WordBlock([AtomicUsize; BLOCK_WORDS]);
 
-/// Fixed-capacity ring buffer storing pending remote fences for one hart.
-struct FenceQueue {
-    slots: [Option<FenceRequest>; QUEUE_CAPACITY],
-    head: usize,
-    len: usize,
+impl WordBlock {
+    fn new() -> Self {
+        Self([const { AtomicUsize::new(0) }; BLOCK_WORDS])
+    }
 }
 
-impl FenceQueue {
+/// Per-target pending bitmap (one bit per source hart; each source has at most
+/// one synchronous RFENCE in flight while local interrupts are disabled).
+#[repr(align(128))]
+struct RequestInbox {
+    inline: [AtomicUsize; INLINE_WORDS],
+    extra: Box<[WordBlock]>,
+    word_count: usize,
+}
+
+impl RequestInbox {
+    fn new(hart_count: usize) -> Self {
+        let word_count = hart_count.div_ceil(BITS_PER_WORD);
+        let extra_words = word_count.saturating_sub(INLINE_WORDS);
+        let extra_blocks = extra_words.div_ceil(BLOCK_WORDS);
+        let extra = if extra_blocks == 0 {
+            Box::default()
+        } else {
+            (0..extra_blocks).map(|_| WordBlock::new()).collect()
+        };
+        Self {
+            inline: [const { AtomicUsize::new(0) }; INLINE_WORDS],
+            extra,
+            word_count,
+        }
+    }
+
+    #[inline]
+    fn word(&self, word_idx: usize) -> &AtomicUsize {
+        debug_assert!(word_idx < self.word_count);
+        if word_idx < INLINE_WORDS {
+            &self.inline[word_idx]
+        } else {
+            let offset = word_idx - INLINE_WORDS;
+            &self.extra[offset / BLOCK_WORDS].0[offset % BLOCK_WORDS]
+        }
+    }
+
+    #[inline]
+    fn word_count(&self) -> usize {
+        self.word_count
+    }
+
+    #[inline]
+    fn post(&self, source_idx: usize) {
+        let word_idx = source_idx / BITS_PER_WORD;
+        let mask = 1usize << (source_idx % BITS_PER_WORD);
+        self.word(word_idx).fetch_or(mask, Ordering::Release);
+    }
+
+    fn cancel(&self, source_idx: usize) -> bool {
+        let word_idx = source_idx / BITS_PER_WORD;
+        let mask = 1usize << (source_idx % BITS_PER_WORD);
+        let prev = self.word(word_idx).fetch_and(!mask, Ordering::AcqRel);
+        prev & mask != 0
+    }
+
+    #[inline]
+    fn take_word(&self, word_idx: usize) -> usize {
+        let word = self.word(word_idx);
+        if word.load(Ordering::Relaxed) == 0 {
+            return 0;
+        }
+        word.swap(0, Ordering::Acquire)
+    }
+}
+
+/// Active fence parameters published before `RequestInbox::post` (Release)
+/// and read by targets after `RequestInbox::take_word` (Acquire).
+#[repr(align(128))]
+struct PublishedRequest {
+    meta: AtomicU8,
+    start: AtomicUsize,
+    size: AtomicUsize,
+    asid: AtomicUsize,
+    vmid: AtomicUsize,
+}
+
+impl PublishedRequest {
     const fn new() -> Self {
         Self {
-            slots: [None; QUEUE_CAPACITY],
-            head: 0,
-            len: 0,
+            meta: AtomicU8::new(VARIANT_INSTRUCTION),
+            start: AtomicUsize::new(0),
+            size: AtomicUsize::new(0),
+            asid: AtomicUsize::new(0),
+            vmid: AtomicUsize::new(0),
         }
     }
 
-    fn push(&mut self, request: FenceRequest) -> bool {
-        if self.len >= QUEUE_CAPACITY {
-            return false;
-        }
-        let tail = (self.head + self.len) % QUEUE_CAPACITY;
-        self.slots[tail] = Some(request);
-        self.len += 1;
-        true
-    }
+    #[inline]
+    fn publish(&self, op: FenceOp) {
+        let (variant, range, asid, vmid) = match op {
+            FenceOp::Instruction => (VARIANT_INSTRUCTION, FlushRange::All, None, None),
+            FenceOp::Supervisor { range, asid } => (VARIANT_SUPERVISOR, range, asid, None),
+            FenceOp::GuestPhysical { range, vmid } => (VARIANT_GUEST_PHYSICAL, range, None, vmid),
+            FenceOp::GuestVirtual { range, asid, vmid } => {
+                (VARIANT_GUEST_VIRTUAL, range, asid, Some(vmid))
+            }
+        };
 
-    fn pop(&mut self) -> Option<FenceRequest> {
-        if self.len == 0 {
-            return None;
-        }
-        let request = self.slots[self.head].take();
-        self.head = (self.head + 1) % QUEUE_CAPACITY;
-        self.len -= 1;
-        request
-    }
-
-    /// Removes the oldest pending request originating from `requester`, if still queued.
-    fn cancel_from(&mut self, requester: HartId) -> bool {
-        for offset in 0..self.len {
-            let index = (self.head + offset) % QUEUE_CAPACITY;
-            if self.slots[index].is_some_and(|req| req.requester == requester) {
-                for shift in offset..self.len - 1 {
-                    let dst = (self.head + shift) % QUEUE_CAPACITY;
-                    let src = (self.head + shift + 1) % QUEUE_CAPACITY;
-                    self.slots[dst] = self.slots[src].take();
-                }
-                self.slots[(self.head + self.len - 1) % QUEUE_CAPACITY] = None;
-                self.len -= 1;
-                return true;
+        let mut meta = variant;
+        match range {
+            FlushRange::All => {}
+            FlushRange::Pages { start, size } => {
+                meta |= FLAG_PAGES;
+                self.start.store(start, Ordering::Relaxed);
+                self.size.store(size, Ordering::Relaxed);
             }
         }
-        false
+        if let Some(asid) = asid {
+            meta |= FLAG_HAS_ASID;
+            self.asid.store(asid, Ordering::Relaxed);
+        }
+        if let Some(vmid) = vmid {
+            meta |= FLAG_HAS_VMID;
+            self.vmid.store(vmid, Ordering::Relaxed);
+        }
+        self.meta.store(meta, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn load(&self) -> FenceOp {
+        let meta = self.meta.load(Ordering::Relaxed);
+        let range = if meta & FLAG_PAGES != 0 {
+            FlushRange::Pages {
+                start: self.start.load(Ordering::Relaxed),
+                size: self.size.load(Ordering::Relaxed),
+            }
+        } else {
+            FlushRange::All
+        };
+        let asid = (meta & FLAG_HAS_ASID != 0).then(|| self.asid.load(Ordering::Relaxed));
+        let vmid = (meta & FLAG_HAS_VMID != 0).then(|| self.vmid.load(Ordering::Relaxed));
+
+        match meta & VARIANT_MASK {
+            VARIANT_INSTRUCTION => FenceOp::Instruction,
+            VARIANT_SUPERVISOR => FenceOp::Supervisor { range, asid },
+            VARIANT_GUEST_PHYSICAL => FenceOp::GuestPhysical { range, vmid },
+            VARIANT_GUEST_VIRTUAL => FenceOp::GuestVirtual {
+                range,
+                asid,
+                vmid: vmid.expect("BUG: GuestVirtual RFENCE missing VMID"),
+            },
+            _ => unreachable!("BUG: invalid RFENCE variant tag"),
+        }
     }
 }
 
-/// Outgoing remote completion counter for one hart, isolated from incoming queue traffic.
+/// Outgoing remote completion counter for one hart, isolated from incoming inbox traffic.
+#[repr(align(128))]
 struct PendingBatch {
     remaining: AtomicU32,
     failed: AtomicBool,
@@ -126,22 +237,24 @@ impl PendingBatch {
 }
 
 struct HartMailbox {
-    incoming: CacheAligned<SpinLock<FenceQueue>>,
-    outgoing: CacheAligned<PendingBatch>,
+    inbox: RequestInbox,
+    published: PublishedRequest,
+    outgoing: PendingBatch,
 }
 
 impl HartMailbox {
-    const fn new() -> Self {
+    fn new(hart_count: usize) -> Self {
         Self {
-            incoming: CacheAligned(SpinLock::new(FenceQueue::new())),
-            outgoing: CacheAligned(PendingBatch::new()),
+            inbox: RequestInbox::new(hart_count),
+            published: PublishedRequest::new(),
+            outgoing: PendingBatch::new(),
         }
     }
 }
 
-/// Multi-hart remote fence coordinator backed by per-hart mailboxes and firmware IPIs.
+/// Multi-hart remote fence coordinator backed by lock-free per-hart inboxes and firmware IPIs.
 pub(super) struct FenceFlusher {
-    mailboxes: PerHart<HartMailbox>,
+    mailboxes: Box<[HartMailbox]>,
 }
 
 static FLUSHER: Once<FenceFlusher> = Once::new();
@@ -149,90 +262,121 @@ static FLUSHER: Once<FenceFlusher> = Once::new();
 impl FenceFlusher {
     /// Allocates per-hart mailboxes, registers the RFENCE IPI handler, and returns the service.
     pub(super) fn init() -> Result<&'static Self> {
-        let flusher = FLUSHER.init(Self {
-            mailboxes: PerHart::new(|_| HartMailbox::new()),
-        })?;
+        let hart_count = HartId::count();
+        let mailboxes = HartId::all()
+            .map(|_| HartMailbox::new(hart_count))
+            .collect();
+        let flusher = FLUSHER.init(Self { mailboxes })?;
         ipi::register(IpiEvent::Rfence, handle_ipi)?;
         Ok(flusher)
     }
 
-    /// Executes `op` across `targets` and waits until every target has completed it.
+    /// Executes `op` across `targets` and waits until every target completes.
+    ///
+    /// Callers must yield each target hart at most once.
     pub(super) fn flush(
         &self,
         requester: HartId,
         op: FenceOp,
         targets: impl Iterator<Item = HartId>,
     ) -> bool {
-        let outgoing = &self.mailboxes.get(requester).outgoing.0;
+        let requester_idx = requester.index();
+        let mailbox = &self.mailboxes[requester_idx];
+        let outgoing = &mailbox.outgoing;
         if !outgoing.begin() {
             return false;
         }
+        mailbox.published.publish(op);
+
+        // Dispatch remote IPIs before running the local fence.
+        let mut run_local = false;
         let mut dispatch_failed = false;
 
         for target in targets {
             if target == requester {
-                if execute_local(op).is_err() {
-                    dispatch_failed = true;
-                }
+                run_local = true;
                 continue;
             }
-            if !self.dispatch_remote(requester, target, op) {
+            if !self.dispatch_remote(requester_idx, target) {
                 dispatch_failed = true;
                 break;
             }
         }
 
+        if run_local && execute_local(op).is_err() {
+            dispatch_failed = true;
+        }
+
         // Always wait for targets already dispatched before reporting any error.
         while !outgoing.is_done() {
-            self.run_one_pending(requester);
+            if !self.drain_pending(requester_idx) {
+                core::hint::spin_loop();
+            }
         }
         !dispatch_failed && !outgoing.has_failed()
     }
 
-    fn dispatch_remote(&self, requester: HartId, target: HartId, op: FenceOp) -> bool {
-        let outgoing = &self.mailboxes.get(requester).outgoing.0;
-        let incoming = &self.mailboxes.get(target).incoming.0;
+    fn dispatch_remote(&self, requester_idx: usize, target: HartId) -> bool {
+        let outgoing = &self.mailboxes[requester_idx].outgoing;
+        let target_inbox = &self.mailboxes[target.index()].inbox;
         outgoing.add_target();
-        let request = FenceRequest { op, requester };
-        loop {
-            // Non-blocking lock lets the caller service its own incoming queue and
-            // avoids circular deadlock when two harts flush each other concurrently.
-            if let Some(mut queue) = incoming.try_lock()
-                && queue.push(request)
-            {
-                break;
-            }
-            self.run_one_pending(requester);
-        }
+        target_inbox.post(requester_idx);
+
         if ipi::send(IpiEvent::Rfence, [target]).is_ok() {
             return true;
         }
 
-        // If the target has not popped our request yet, retract it and account
-        // for the failure here; otherwise the target will still acknowledge it.
-        let cancelled = loop {
-            if let Some(mut queue) = incoming.try_lock() {
-                break queue.cancel_from(requester);
-            }
-            self.run_one_pending(requester);
-        };
-        if cancelled {
+        // If the target has not taken our bit yet, retract it and account for
+        // the failure here; otherwise the target will still acknowledge it.
+        if target_inbox.cancel(requester_idx) {
             outgoing.complete_target(false);
         }
         false
     }
 
-    fn run_one_pending(&self, hart: HartId) -> bool {
-        let Some(request) = self.mailboxes.get(hart).incoming.0.lock().pop() else {
-            return false;
-        };
-        let success = execute_local(request.op).is_ok();
-        self.mailboxes
-            .get(request.requester)
-            .outgoing
-            .0
-            .complete_target(success);
-        true
+    fn drain_pending(&self, hart_idx: usize) -> bool {
+        let inbox = &self.mailboxes[hart_idx].inbox;
+        let mut drained = false;
+
+        for word_idx in 0..inbox.word_count() {
+            let mut bits = inbox.take_word(word_idx);
+            if bits == 0 {
+                continue;
+            }
+            drained = true;
+
+            let base = word_idx * BITS_PER_WORD;
+            let mut instruction_bits = 0usize;
+
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let source_idx = base + bit;
+                let op = self.mailboxes[source_idx].published.load();
+                if matches!(op, FenceOp::Instruction) {
+                    instruction_bits |= 1usize << bit;
+                } else {
+                    let success = execute_local(op).is_ok();
+                    self.mailboxes[source_idx].outgoing.complete_target(success);
+                }
+            }
+
+            if instruction_bits != 0 {
+                // One `fence.i` covers all sources from this Acquire swap; count PMU per source.
+                let success = FenceOp::Instruction.execute().is_ok();
+                while instruction_bits != 0 {
+                    let bit = instruction_bits.trailing_zeros() as usize;
+                    instruction_bits &= instruction_bits - 1;
+                    if success {
+                        pmu::record(super::received_event(FenceOp::Instruction));
+                    }
+                    let source_idx = base + bit;
+                    self.mailboxes[source_idx].outgoing.complete_target(success);
+                }
+            }
+        }
+
+        drained
     }
 }
 
@@ -240,7 +384,8 @@ fn handle_ipi(hart: HartId) {
     let Some(flusher) = FLUSHER.get() else {
         return;
     };
-    while flusher.run_one_pending(hart) {}
+    let hart_idx = hart.index();
+    while flusher.drain_pending(hart_idx) {}
 }
 
 fn execute_local(op: FenceOp) -> Result<()> {

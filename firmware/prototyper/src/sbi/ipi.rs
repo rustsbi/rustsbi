@@ -29,8 +29,22 @@ impl ValidatedHartMask {
     /// Iterates over enabled, IPI-capable target harts matching this mask.
     pub(super) fn active_targets(self) -> impl Iterator<Item = HartId> {
         let hart_mask = self.0;
-        HartId::all().filter(move |hart| hart_mask.has_bit(hart.raw()) && hart.can_receive_ipi())
+        HartId::all().filter(move |&hart| is_active_target(hart_mask, hart))
     }
+
+    /// Iterates over enabled, IPI-capable target harts starting after `after` and wrapping around.
+    pub(super) fn active_targets_after(self, after: HartId) -> impl Iterator<Item = HartId> {
+        let hart_mask = self.0;
+        let pivot = after.index() + 1;
+        HartId::all()
+            .skip(pivot)
+            .chain(HartId::all().take(pivot))
+            .filter(move |&hart| is_active_target(hart_mask, hart))
+    }
+}
+
+fn is_active_target(mask: HartMask, hart: HartId) -> bool {
+    mask.has_bit(hart.raw()) && hart.can_receive_ipi()
 }
 
 /// SBI IPI extension backed by Runtime's initialized IPI service.
