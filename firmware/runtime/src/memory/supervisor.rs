@@ -68,7 +68,7 @@ static SUPERVISOR_MAP: Once<SupervisorMap> = Once::new();
 ///
 /// `address` must refer to readable physical RAM outside live Rust allocations.
 #[inline(always)]
-unsafe fn read_external_byte(address: usize) -> u8 {
+pub(crate) unsafe fn read_external_byte(address: usize) -> u8 {
     let byte: u8;
     // SAFETY: Inline `lbu` bypasses Rust's non-atomic memory-model assumptions
     // for external RAM shared with S-mode or concurrent harts.

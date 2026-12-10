@@ -20,4 +20,4 @@ pub(crate) use mmio::MmioAllocator;
 pub use mmio::{MmioRegion, MmioValue};
 pub use range::{PhysAddrRange, RegRange};
 pub use supervisor::SupervisorRam;
-pub(crate) use supervisor::{SupervisorMap, write_external_byte};
+pub(crate) use supervisor::{SupervisorMap, read_external_byte, write_external_byte};
