@@ -20,6 +20,7 @@ use runtime::{
 };
 
 use crate::devicetree::{CpuIntcMap, is_compatible};
+pub(crate) use imsic::AddressLayout as ImsicLayout;
 use imsic::ImsicIpi;
 use mswi::Mswi;
 use mtimer::Mtimer;
@@ -49,7 +50,8 @@ pub(crate) struct AiaTopology {
     pub(crate) machine_aplic: Option<RegRange>,
     pub(crate) clint: Option<PhysAddrRange>,
     pub(crate) imsic_files: Option<PhysAddrRange>,
-    pub(crate) hart_index_bits: u32,
+    pub(crate) machine_imsic: ImsicLayout,
+    pub(crate) supervisor_imsic: Option<ImsicLayout>,
 }
 
 /// Scans `fdt` once for machine APLIC, CLINT, and IMSIC windows.
@@ -58,16 +60,19 @@ pub(crate) fn aia_topology(fdt: &DeviceTreeView<'_>) -> Result<AiaTopology> {
     let mut machine_aplic = None;
     let mut clint = None;
     let mut imsic_desc = None;
+    let mut supervisor_imsic = None;
 
     fdt.try_for_each_enabled_node(|node, _, _| {
         if is_compatible(node, &["riscv,aplic"]) && node.property("riscv,children").is_some() {
             set_unique(&mut machine_aplic, fdt.reg(node)?)?;
         } else if is_compatible(node, &clint::COMPATIBLES) {
             set_unique(&mut clint, fdt.reg(node)?.as_range())?;
-        } else if is_compatible(node, &[imsic::COMPATIBLE])
-            && let Some(desc) = imsic::describe(fdt, node, &intc_map)?
-        {
-            set_unique(&mut imsic_desc, desc)?;
+        } else if is_compatible(node, &[imsic::COMPATIBLE]) {
+            if let Some(desc) = imsic::describe(fdt, node, &intc_map)? {
+                set_unique(&mut imsic_desc, desc)?;
+            } else if let Some(layout) = imsic::supervisor_layout(fdt, node, &intc_map)? {
+                set_unique(&mut supervisor_imsic, layout)?;
+            }
         }
         Ok(())
     })?;
@@ -77,7 +82,8 @@ pub(crate) fn aia_topology(fdt: &DeviceTreeView<'_>) -> Result<AiaTopology> {
         machine_aplic,
         clint,
         imsic_files: imsic_desc.machine_files_range(),
-        hart_index_bits: imsic_desc.hart_index_bits,
+        machine_imsic: imsic_desc.layout,
+        supervisor_imsic,
     })
 }
 
