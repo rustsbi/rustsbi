@@ -20,7 +20,7 @@ use runtime::{
 };
 
 use super::{Board, VendorDevices};
-use crate::driver::core_devices::{self, AiaTopology};
+use crate::driver::core_devices::{self, AiaTopology, ImsicLayout};
 
 const MODEL: &str = "riscv-virtio,qemu";
 
@@ -31,10 +31,12 @@ const INTERRUPT_SOURCE_COUNT: usize = 96;
 
 const PAGE_SHIFT: u32 = 12;
 const PAGE_SIZE: usize = 1usize << PAGE_SHIFT;
-const HIGH_PPN_WIDTH: u32 = 12;
-const HART_INDEX_WIDTH_SHIFT: u32 = 12;
-const HART_INDEX_WIDTH_FIELD_WIDTH: u32 = 4;
-const MAX_HART_INDEX_BITS: u32 = (1 << HART_INDEX_WIDTH_FIELD_WIDTH) - 1;
+const PPN_BITS: u32 = 44;
+const LHXW_SHIFT: u32 = 12;
+const HHXW_SHIFT: u32 = 16;
+const LHXS_SHIFT: u32 = 20;
+const HHXS_SHIFT: u32 = 24;
+const GROUP_SHIFT_BIAS: u32 = 24;
 
 /// Reports whether `fdt` describes a QEMU `virt` machine.
 pub(super) fn detect(fdt: &DeviceTreeView<'_>) -> bool {
@@ -73,9 +75,13 @@ fn configure_aia(topology: AiaTopology) -> Result<[PhysAddrRange; 3]> {
         Some(range) => range,
         None => PhysAddrRange::from_start_len(CLINT_BASE, CLINT_SIZE)?,
     };
-    let machine_msi = EncodedMsiAddress::machine(imsic.start(), topology.hart_index_bits)?;
-    let supervisor_msi =
-        EncodedMsiAddress::supervisor(SUPERVISOR_IMSIC_BASE, topology.hart_index_bits)?;
+    let supervisor_layout = topology.supervisor_imsic.unwrap_or(ImsicLayout {
+        base: SUPERVISOR_IMSIC_BASE,
+        guest_index_bits: 0,
+        ..topology.machine_imsic
+    });
+    let machine_msi = EncodedMsiAddress::machine(topology.machine_imsic)?;
+    let supervisor_msi = EncodedMsiAddress::supervisor(supervisor_layout, topology.machine_imsic)?;
 
     let registers = AplicRegisters::acquire(aplic)?;
     if registers.configure_and_delegate_sources(machine_msi, supervisor_msi)? {
@@ -91,30 +97,39 @@ struct EncodedMsiAddress {
 }
 
 impl EncodedMsiAddress {
-    fn machine(base: PhysAddr, hart_index_bits: u32) -> Result<Self> {
-        Self::encode(base, hart_index_bits)
+    fn machine(layout: ImsicLayout) -> Result<Self> {
+        let base_ppn = validated_base_ppn(layout)?;
+        let hhxs = if layout.group_index_bits == 0 {
+            0
+        } else {
+            layout.group_index_shift - GROUP_SHIFT_BIAS
+        };
+        let high = ((base_ppn >> u32::BITS) as u32)
+            | (layout.hart_index_bits << LHXW_SHIFT)
+            | (layout.group_index_bits << HHXW_SHIFT)
+            | (layout.guest_index_bits << LHXS_SHIFT)
+            | (hhxs << HHXS_SHIFT);
+        Ok(Self {
+            low: base_ppn as u32,
+            high,
+        })
     }
 
-    fn supervisor(base: PhysAddr, hart_index_bits: u32) -> Result<Self> {
-        // AIA defines LHXW in `mmsiaddrcfgh`.
-        // QEMU 10.1 instead takes it from `smsiaddrcfgh` for an S-level domain,
-        // so repeat it for that emulator.
-        Self::encode(base, hart_index_bits)
-    }
-
-    fn encode(base: PhysAddr, hart_index_bits: u32) -> Result<Self> {
-        if hart_index_bits > MAX_HART_INDEX_BITS || !base.is_aligned_to(PAGE_SIZE) {
-            return Err(Error::InvalidParam);
-        }
-
-        let base_ppn = base.as_u64() >> PAGE_SHIFT;
-        if base_ppn & low_bits_mask(hart_index_bits) != 0
-            || base_ppn >> u32::BITS > low_bits_mask(HIGH_PPN_WIDTH)
+    fn supervisor(layout: ImsicLayout, machine: ImsicLayout) -> Result<Self> {
+        let base_ppn = validated_base_ppn(layout)?;
+        // AIA 1.0 §4.5.4 shares LHXW/HHXW/HHXS from `mmsiaddrcfgh` across M and S domains.
+        if layout.hart_index_bits != machine.hart_index_bits
+            || layout.group_index_bits != machine.group_index_bits
+            || (layout.group_index_bits != 0
+                && layout.group_index_shift != machine.group_index_shift)
         {
             return Err(Error::InvalidParam);
         }
-
-        let high = ((base_ppn >> u32::BITS) as u32) | (hart_index_bits << HART_INDEX_WIDTH_SHIFT);
+        // AIA 1.0 §4.5.4 defines LHXS in `smsiaddrcfgh` and reserves HHXW/HHXS as zero.
+        // QEMU 10.1+ also reads LHXW from `smsiaddrcfgh` when routing S-level MSIs.
+        let high = ((base_ppn >> u32::BITS) as u32)
+            | (layout.hart_index_bits << LHXW_SHIFT)
+            | (layout.guest_index_bits << LHXS_SHIFT);
         Ok(Self {
             low: base_ppn as u32,
             high,
@@ -122,8 +137,28 @@ impl EncodedMsiAddress {
     }
 }
 
+fn validated_base_ppn(layout: ImsicLayout) -> Result<u64> {
+    if !layout.base.is_aligned_to(PAGE_SIZE) {
+        return Err(Error::InvalidParam);
+    }
+    let base_ppn = layout.base.as_u64() >> PAGE_SHIFT;
+    let low_bits = layout.guest_index_bits + layout.hart_index_bits;
+    if base_ppn >> PPN_BITS != 0 || base_ppn & low_bits_mask(low_bits) != 0 {
+        return Err(Error::InvalidParam);
+    }
+    if layout.group_index_bits != 0 {
+        let group_shift = layout.group_index_shift - PAGE_SHIFT;
+        if group_shift + layout.group_index_bits > PPN_BITS
+            || base_ppn & (low_bits_mask(layout.group_index_bits) << group_shift) != 0
+        {
+            return Err(Error::InvalidParam);
+        }
+    }
+    Ok(base_ppn)
+}
+
 const fn low_bits_mask(width: u32) -> u64 {
-    (1u64 << width) - 1
+    if width == 0 { 0 } else { (1u64 << width) - 1 }
 }
 
 #[repr(usize)]

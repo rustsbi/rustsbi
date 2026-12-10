@@ -35,6 +35,7 @@ const IMSIC_FILE_SPAN: usize = 1usize << 12;
 /// MMIO offset of `seteipnum_le` in every interrupt file, as specified by AIA 1.0.
 const SET_EIPNUM_LE: usize = 0x0;
 
+const SUPERVISOR_EXTERNAL_INTERRUPT_ID: u32 = 9;
 const MACHINE_EXTERNAL_INTERRUPT_ID: u32 = 11;
 const MAX_GUEST_INDEX_BITS: u32 = 7;
 const MAX_HART_INDEX_BITS: u32 = 15;
@@ -44,8 +45,7 @@ const DEFAULT_GROUP_INDEX_SHIFT: u32 = 24;
 
 /// Parsed machine IMSIC resources before acquisition.
 pub(super) struct Desc {
-    machine_base: PhysAddr,
-    pub(super) hart_index_bits: u32,
+    pub(super) layout: AddressLayout,
     num_iids: u16,
     hart_files: Box<[RegRange]>,
 }
@@ -54,7 +54,7 @@ impl Desc {
     /// Returns the enclosing physical window covering all machine interrupt files.
     pub(super) fn machine_files_range(&self) -> Option<PhysAddrRange> {
         let end = self.hart_files.iter().copied().map(RegRange::end).max()?;
-        PhysAddrRange::new(self.machine_base, end).ok()
+        PhysAddrRange::new(self.layout.base, end).ok()
     }
 }
 
@@ -95,18 +95,19 @@ impl IpiDevice<External> for ImsicIpi {
     }
 }
 
-/// Validated address layout of the machine-level IMSIC interrupt files.
-struct AddressLayout {
-    machine_base: PhysAddr,
-    hart_index_bits: u32,
-    group_index_bits: u32,
-    group_index_shift: u32,
-    hart_index_shift: u32,
+/// Validated address layout of an IMSIC's interrupt files.
+#[derive(Clone, Copy)]
+pub(crate) struct AddressLayout {
+    pub(crate) base: PhysAddr,
+    pub(crate) guest_index_bits: u32,
+    pub(crate) hart_index_bits: u32,
+    pub(crate) group_index_bits: u32,
+    pub(crate) group_index_shift: u32,
 }
 
 impl AddressLayout {
     fn new(
-        machine_base: PhysAddr,
+        base: PhysAddr,
         guest_index_bits: u32,
         hart_index_bits: u32,
         group_index_bits: u32,
@@ -132,21 +133,24 @@ impl AddressLayout {
             .ok_or(Error::InvalidAddress)?;
         if hart_index_end > usize::BITS
             || (group_index_bits != 0
-                && (group_index_shift < hart_index_end || group_index_end > usize::BITS))
+                && (group_index_shift < DEFAULT_GROUP_INDEX_SHIFT
+                    || group_index_shift < hart_index_end
+                    || group_index_end > usize::BITS))
         {
             return Err(Error::InvalidParam);
         }
 
         Ok(Self {
-            machine_base,
+            base,
+            guest_index_bits,
             hart_index_bits,
             group_index_bits,
             group_index_shift,
-            hart_index_shift,
         })
     }
 
     fn machine_file_address(&self, hart_index: u32, group_index: u32) -> Option<PhysAddr> {
+        let hart_index_shift = IMSIC_FILE_SPAN.trailing_zeros() + self.guest_index_bits;
         let group_offset = if group_index == 0 {
             0
         } else {
@@ -156,8 +160,8 @@ impl AddressLayout {
         };
         let hart_offset = usize::try_from(hart_index)
             .ok()?
-            .checked_shl(self.hart_index_shift)?;
-        self.machine_base
+            .checked_shl(hart_index_shift)?;
+        self.base
             .checked_add(group_offset)?
             .checked_add(hart_offset)
     }
@@ -216,25 +220,59 @@ pub(super) fn describe(
     node: FdtNode<'_, '_>,
     intc_map: &CpuIntcMap,
 ) -> Result<Option<Desc>> {
-    let register_ranges = fdt.regs(node)?;
-    let first_register_range = register_ranges.first().ok_or(Error::InvalidParam)?;
-    if register_ranges
-        .iter()
-        .any(|range| !range.has_aligned_bounds(IMSIC_FILE_SPAN))
-    {
-        return Err(Error::InvalidParam);
-    }
-
-    let machine_base = first_register_range.start();
-    let num_iids = u32_property(node, "riscv,num-ids")
-        .and_then(|num_iids| u16::try_from(num_iids).ok())
-        .ok_or(Error::InvalidParam)?;
+    let register_ranges = aligned_regs(fdt, node)?;
     let sources = intc_map.resolve_interrupts_extended(node)?;
     let machine_files = machine_interrupt_files(&sources)?;
     if machine_files.is_empty() {
         return Ok(None);
     }
 
+    let num_iids = u32_property(node, "riscv,num-ids")
+        .and_then(|num_iids| u16::try_from(num_iids).ok())
+        .ok_or(Error::InvalidParam)?;
+    let layout = parse_layout(node, register_ranges[0].start(), &sources)?;
+    let hart_files = layout.map_hart_files(&register_ranges, &machine_files)?;
+    Ok(Some(Desc {
+        layout,
+        num_iids,
+        hart_files,
+    }))
+}
+
+/// Parses one supervisor IMSIC node's layout, if the node targets S-mode.
+pub(super) fn supervisor_layout(
+    fdt: &DeviceTreeView<'_>,
+    node: FdtNode<'_, '_>,
+    intc_map: &CpuIntcMap,
+) -> Result<Option<AddressLayout>> {
+    let register_ranges = aligned_regs(fdt, node)?;
+    let sources = intc_map.resolve_interrupts_extended(node)?;
+    if !sources
+        .iter()
+        .any(|source| source.interrupt_id == SUPERVISOR_EXTERNAL_INTERRUPT_ID)
+    {
+        return Ok(None);
+    }
+    parse_layout(node, register_ranges[0].start(), &sources).map(Some)
+}
+
+fn aligned_regs(fdt: &DeviceTreeView<'_>, node: FdtNode<'_, '_>) -> Result<Vec<RegRange>> {
+    let register_ranges = fdt.regs(node)?;
+    if register_ranges.is_empty()
+        || register_ranges
+            .iter()
+            .any(|range| !range.has_aligned_bounds(IMSIC_FILE_SPAN))
+    {
+        return Err(Error::InvalidParam);
+    }
+    Ok(register_ranges)
+}
+
+fn parse_layout(
+    node: FdtNode<'_, '_>,
+    base: PhysAddr,
+    sources: &[CpuInterruptSource],
+) -> Result<AddressLayout> {
     // Derive the default hart-index width from every `interrupts-extended`
     // entry: disabled CPUs may still own physical interrupt-file slots.
     let file_count = u32::try_from(sources.len()).map_err(|_| Error::InvalidParam)?;
@@ -247,22 +285,13 @@ pub(super) fn describe(
     let group_index_shift =
         u32_property(node, "riscv,group-index-shift").unwrap_or(DEFAULT_GROUP_INDEX_SHIFT);
     let guest_index_bits = u32_property(node, "riscv,guest-index-bits").unwrap_or(0);
-
-    let layout = AddressLayout::new(
-        machine_base,
+    AddressLayout::new(
+        base,
         guest_index_bits,
         hart_index_bits,
         group_index_bits,
         group_index_shift,
-    )?;
-    let hart_files = layout.map_hart_files(&register_ranges, &machine_files)?;
-
-    Ok(Some(Desc {
-        machine_base,
-        hart_index_bits,
-        num_iids,
-        hart_files,
-    }))
+    )
 }
 
 /// Collects `interrupts-extended` entries that route Machine External interrupts.
