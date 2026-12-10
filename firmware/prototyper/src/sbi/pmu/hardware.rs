@@ -207,7 +207,12 @@ impl HardwareCounters {
         }
 
         let (index, counter) = self.match_free_counter(hw_pmu, event_map, indices, event)?;
-        self.apply_config_flags(&counter, flags)?;
+        if let Err(error) = self.apply_config_flags(&counter, flags) {
+            if matches!(counter.id(), CounterId::Hpm(_)) {
+                let _ = self.program_selector(&counter, 0);
+            }
+            return Err(error);
+        }
         if let CounterId::Hpm(hpm) = counter.id() {
             self.configured_mask |= 1u32 << hpm.index();
         }
@@ -234,8 +239,8 @@ impl HardwareCounters {
             counter.stop().map_err(SbiRet::from)?;
         }
         if reset && let CounterId::Hpm(hpm) = counter.id() {
-            self.configured_mask &= !(1u32 << hpm.index());
             self.program_selector(counter, 0).map_err(SbiRet::from)?;
+            self.configured_mask &= !(1u32 << hpm.index());
         }
         if already_stopped {
             Err(SbiRet::already_stopped())

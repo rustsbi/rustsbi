@@ -236,10 +236,16 @@ impl Counter {
         };
         let irq = irq::disable_local();
         #[cfg(target_pointer_width = "32")]
-        write_event_high(counter, event)?;
+        let previous_high = write_event_high(counter, event)?;
         // SAFETY: `.ex_table` handles optional event CSRs and RV32 high bits are handled above.
-        unsafe { machine::try_write_mhpmevent(counter, event as usize) }
-            .map_err(|_| Error::NotSupported)?;
+        if unsafe { machine::try_write_mhpmevent(counter, event as usize) }.is_err() {
+            #[cfg(target_pointer_width = "32")]
+            if let Some(previous) = previous_high {
+                // SAFETY: Local IRQs are disabled and `mhpmeventh` was written above.
+                let _ = unsafe { machine::try_write_mhpmeventh(counter, previous) };
+            }
+            return Err(Error::NotSupported);
+        }
         if let Some(&control) = OVERFLOW_CONTROL.get() {
             // SAFETY: Installed overflow control matches confirmed platform hardware.
             unsafe { control.disable_interrupt(self.id, &irq) };
@@ -313,19 +319,21 @@ impl Counter {
 }
 
 #[cfg(target_pointer_width = "32")]
-fn write_event_high(counter: HpmCounter, event: u64) -> Result<()> {
+fn write_event_high(counter: HpmCounter, event: u64) -> Result<Option<u32>> {
     // SAFETY: Local IRQs are disabled and `.ex_table` handles optional `mhpmeventh`.
-    if unsafe { machine::try_read_mhpmeventh(counter) }.is_ok() {
+    if let Ok(previous) = unsafe { machine::try_read_mhpmeventh(counter) } {
         let inhibited = unsafe { Mcountinhibit::try_read() }.map_err(|_| Error::NotSupported)?;
         if !inhibited.contains(CounterId::Hpm(counter)) {
             return Err(Error::NotSupported);
         }
         unsafe { machine::try_write_mhpmeventh(counter, (event >> 32) as u32) }
             .map_err(|_| Error::NotSupported)?;
+        Ok(Some(previous))
     } else if event >> 32 != 0 {
-        return Err(Error::NotSupported);
+        Err(Error::NotSupported)
+    } else {
+        Ok(None)
     }
-    Ok(())
 }
 
 fn clear_of_bit(counter: HpmCounter) -> Result<()> {
