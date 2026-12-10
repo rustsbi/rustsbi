@@ -133,12 +133,16 @@ impl A27L2Cache {
             return self.flush_all();
         }
 
+        // Check the highest cache-line start before modifying L1 cache state.
+        u32::try_from(last.as_u64() - CACHE_LINE_SIZE as u64).map_err(|_| Error::InvalidParam)?;
+
         let total_bytes = ram.range().size();
         let mut offset = 0;
         while offset < total_bytes {
             let line = ram.slice(offset, CACHE_LINE_SIZE)?;
             let line_start = line.range().start();
             let line_end = line.range().end();
+            let line_address = line_start.as_u64() as u32;
             let partial = line_start < start || line_end > end;
             let (l1_operation, l2_command) = match (operation, partial) {
                 (RangeOperation::WriteBack, _) => {
@@ -153,8 +157,6 @@ impl A27L2Cache {
                 }
             };
             self.cctl.maintain_line(line, l1_operation)?;
-            let line_address =
-                u32::try_from(line_start.as_u64()).map_err(|_| Error::InvalidParam)?;
             self.registers
                 .write(CacheRegister::LineAddress, line_address)?;
             self.l2_command(l2_command)?;
