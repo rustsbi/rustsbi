@@ -38,6 +38,27 @@ impl<T: SbiRegister> HartMask<T> {
         }
     }
 
+    /// Returns `true` if the mask is zero and the base is not [`Self::IGNORE_MASK`].
+    ///
+    /// RustSBI defines this check to skip unnecessary hart scans.
+    ///
+    /// The SBI specification defines [`Self::IGNORE_MASK`] as a base that
+    /// selects all available harts, even when the mask is zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sbi_spec::binary::HartMask;
+    ///
+    /// assert!(HartMask::from_mask_base(0usize, 4).is_empty());
+    /// assert!(!HartMask::from_mask_base(1usize, 4).is_empty());
+    /// assert!(!HartMask::<usize>::all().is_empty());
+    /// ```
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.hart_mask == T::ZERO && self.hart_mask_base != Self::IGNORE_MASK
+    }
+
     /// Gets the special value for ignoring the `mask` parameter.
     #[inline]
     pub const fn ignore_mask(&self) -> T {
