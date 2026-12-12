@@ -18,8 +18,10 @@ impl Ipi {
             return Err(Error::InvalidState);
         }
         for hart in targets {
-            self.post(hart, event);
-            self.send_hardware_ipi(hart)?;
+            // The receiver acknowledges the interrupt before draining the bitmap.
+            if self.post(hart, event) {
+                self.send_hardware_ipi(hart)?;
+            }
         }
         Ok(())
     }
