@@ -123,6 +123,9 @@ pub trait Acknowledge<M: InterruptMode> {
 /// A platform controller that sends firmware IPIs through interrupt mode `M`.
 pub trait IpiDevice<M: InterruptMode>: Acknowledge<M> + Send + Sync {
     /// Sends a hardware IPI to `hart`.
+    ///
+    /// After initialization, the device must reliably notify every enabled hart
+    /// because multiple events may share a single interrupt.
     fn send_ipi(&self, hart: HartId) -> Result<()>;
 }
 

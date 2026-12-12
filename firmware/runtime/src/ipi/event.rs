@@ -52,8 +52,12 @@ impl Ipi {
         self.handlers[event as usize].get().copied()
     }
 
-    pub(super) fn post(&self, hart: HartId, event: IpiEvent) {
-        self.pending.get(hart).fetch_or(event.mask(), Release);
+    /// Marks `event` as pending on `hart`.
+    ///
+    /// Returns `true` if no events were pending, or `false` if any event was already pending.
+    /// The caller sends a hardware IPI to `hart` only if this method returns `true`.
+    pub(super) fn post(&self, hart: HartId, event: IpiEvent) -> bool {
+        self.pending.get(hart).fetch_or(event.mask(), Release) == 0
     }
 
     pub(crate) fn process_pending(&self, _irq: &DisabledLocalIrqGuard) {
