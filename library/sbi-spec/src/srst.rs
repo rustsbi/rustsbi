@@ -15,6 +15,11 @@ pub const RESET_TYPE_COLD_REBOOT: u32 = 1;
 #[doc(alias = "SBI_SRST_RESET_TYPE_WARM_REBOOT")]
 pub const RESET_TYPE_WARM_REBOOT: u32 = 2;
 
+/// First reset type reserved for vendor- or platform-specific use.
+pub const RESET_TYPE_VENDOR_SPECIFIC_START: u32 = 0xf000_0000;
+/// Last reset type reserved for vendor- or platform-specific use.
+pub const RESET_TYPE_VENDOR_SPECIFIC_END: u32 = 0xffff_ffff;
+
 /// No Reason as reset reason.
 #[doc(alias = "SBI_SRST_RESET_REASON_NONE")]
 pub const RESET_REASON_NO_REASON: u32 = 0;

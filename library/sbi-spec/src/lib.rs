@@ -192,6 +192,8 @@ mod tests {
         const_assert_eq!(0, RESET_TYPE_SHUTDOWN);
         const_assert_eq!(1, RESET_TYPE_COLD_REBOOT);
         const_assert_eq!(2, RESET_TYPE_WARM_REBOOT);
+        const_assert_eq!(0xf000_0000, RESET_TYPE_VENDOR_SPECIFIC_START);
+        const_assert_eq!(0xffff_ffff, RESET_TYPE_VENDOR_SPECIFIC_END);
         const_assert_eq!(0, RESET_REASON_NO_REASON);
         const_assert_eq!(1, RESET_REASON_SYSTEM_FAILURE);
         const_assert_eq!(0, SYSTEM_RESET);
