@@ -168,6 +168,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Replace `FenceFlusher`'s fixed 16-entry spin-lock queue with a lock-free per-hart atomic bitmap inbox, rotated target dispatch, and batched `fence.i` coalescing to avoid waiting for queue locks or free slots during concurrent RFENCE calls.
 - Report DBTR availability per hart and count slots that accept the requested control word.
 - Clear Sscofpmf overflow flags when starting hardware performance counters.
 - Clear pending, masked machine timer interrupts during hart initialization when a platform comparator is available.

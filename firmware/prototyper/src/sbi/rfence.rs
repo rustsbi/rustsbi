@@ -83,7 +83,10 @@ impl SbiRfence {
         if bits == 0 && base != HartMask::IGNORE_MASK {
             return SbiRet::success(0);
         }
-        if self.flusher.flush(requester, op, mask.active_targets()) {
+        if self
+            .flusher
+            .flush(requester, op, mask.active_targets_after(requester))
+        {
             SbiRet::success(0)
         } else {
             SbiRet::failed()
