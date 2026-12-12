@@ -57,8 +57,7 @@ impl Ipi for SbiIpi {
             Err(error) => return error,
         };
         pmu::record(FirmwareEvent::IpiSent);
-        let (mask, base) = hart_mask.into_inner();
-        if mask == 0 && base != HartMask::IGNORE_MASK {
+        if hart_mask.is_empty() {
             return SbiRet::success(0);
         }
         ipi::send(IpiEvent::Supervisor, targets.active_targets())

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- binary: add `HartMask::is_empty` to distinguish empty masks from all-hart broadcasts.
 - binary: implement `core::fmt::Display` for `Error<T>`.
 - base: add `Version::V3_0`; RISC-V SBI v3.0 is ratified in Jul 17, 2025.
 - sse: add standard event and event attribute identifiers from RISC-V SBI v3.0.
