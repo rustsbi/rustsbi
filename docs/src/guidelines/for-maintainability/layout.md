@@ -44,10 +44,13 @@ let prober_generics = {
     ans
 };
 
-// Bad — temporary variables leak into outer scope
-let bytes = read_bytes_from_user(addr, len as usize)?;
-let socket_addr = parse_socket_addr(&bytes)?;
-connect(socket_addr)?;
+// Bad — the final alias adds no meaning to the value
+let mut encoded_bits = 0usize;
+for bit in source_bits {
+    encoded_bits |= 1 << bit;
+}
+let register_value = encoded_bits;
+write_register(register_value)?;
 ```
 
 ### Minimize nesting (`minimize-nesting`) {#minimize-nesting}
@@ -88,32 +91,21 @@ An explaining variable turns an opaque expression
 into self-documenting code:
 
 ```rust
-// Good — each step of the bit manipulation has a name
+// Good — each step names the state it computes
 pub fn alloc(&mut self) -> Result<u32, PmpError> {
-    loop {
-        let cur_slots = self.pmp_slots.load(Ordering::Acquire);
-        // check avaliable slot
-        let aval_slots = !cur_slots & self.alloc_mask;
-        if aval_slots == 0 {
-            return Err(PmpError::NoFreeSlot);
-        }
-
-        // alloc bit
-        let pmp_idx = aval_slots.trailing_zeros();
-        let new_bitmap = cur_slots | (1u64 << pmp_idx);
-        // set new alloc bit
-        match self.pmp_slots.compare_exchange(
-            cur_slots,
-            new_bitmap,
-            Ordering::Release,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => return Ok(pmp_idx),
-            Err(_) => continue,
-        }
+    let available = self.alloc_mask & !self.pmp_slots;
+    if available == 0 {
+        return Err(PmpError::NoFreeSlot);
     }
+    let index = available.trailing_zeros();
+    self.pmp_slots |= 1u64 << index;
+    Ok(index)
 }
 
-// Bad — reader must parse the whole expression
+// Bad — reader must parse both conditions inside the assertion
 debug_assert!(addr % PAGE_SIZE == 0 && addr < max_addr);
 ```
+
+The allocation example follows the single-threaded `PMPSlotAllocator` in
+`library/pmpm`. Its bitmap is an ordinary `u64` updated through `&mut self`;
+atomic operations would describe a different implementation.

@@ -2,7 +2,8 @@
 
 ### Create crates with kebab-case names (`kebab-case-crate-names`) {#kebab-case-crate-names}
 
-Asterinas prefers kebab-case for crate names, which is unspecified in official Rust API Guidelines.
+RustSBI workspace package names use lowercase kebab-case. Follow that convention
+when adding a crate so package names remain consistent across the workspace.
 
 ```toml
 # Good
@@ -13,7 +14,7 @@ version = "0.0.0"
 ```
 
 ```toml
-# Bad
+# Inconsistent with the workspace package-name convention
 [package]
 name = "short_vis_path"
 ```
@@ -29,31 +30,30 @@ SbiRet
 IpiRequest
 PmpConfig
 HartId
+Uart16550
 
-// Bad
+// Less idiomatic acronym capitalization
 SBIRet
 IPIRequest
 MMIORegion
 UART16550
 ```
 
-### End closure variables with `_fn` (`closure-fn-suffix`) {#closure-fn-suffix}
+### Name callable values clearly (`callable-names`) {#callable-names}
 
-Variables holding closures or function pointers
-must signal they are callable by ending with `_fn`.
-Treating a closure variable
-as if it were a data object misleads readers.
+Choose a closure or function-pointer name that makes its role clear in context.
+The `_fn` suffix can help when a callable is stored alongside values with similar
+names. RustSBI also uses callable names without the suffix when their use is clear.
 
-```rust
-// Good — clearly a callable
-let read_time_fn = || {
-    timer
-        .read_time_low()
-        .map(|value| value as u32)
-        .ok_or(Error::NotEnoughResources)
-};
-let start = read_time_fn()?;
+```rust,no_run
+use crate::{error::Error, timer};
+
+let read_time = || timer::now()?.map(|value| value as u32).ok_or(Error::Failed);
+let start = read_time()?;
 ```
+
+This pattern appears in
+[`a27l2.rs`](https://github.com/rustsbi/rustsbi/blob/main/firmware/prototyper/src/board/allwinner_v821/a27l2.rs#L172-L177).
 
 ### Use `#[expect(dead_code)]` with restraint (`expect-dead-code`) {#expect-dead-code}
 
@@ -77,38 +77,26 @@ For example, it is fine to add ABI constants
 that are unused because the corresponding feature
 is partially implemented.
 
-### Sort attributes and derive traits alphabetically (`alphabetical-attrs`) {#alphabetical-attrs}
+### Preserve attribute-macro order (`preserve-attr-order`) {#preserve-attr-order}
 
-When an item carries multiple outer attributes,
-list non-derive attributes in **alphabetical order** by name
-and place `#[derive(...)]` **last**.
-Within `#[derive(...)]`,
-list the traits **alphabetically** as well.
+Procedural attribute macros can transform an item,
+and derive macros can consume helper attributes.
+Keep attributes in the order required by their documented contracts
+and by the surrounding RustSBI code.
+Do not alphabetize attributes when reordering could change macro behavior.
+The order of traits inside `#[derive(...)]` is a formatting choice
+unless a macro documents an order requirement.
 
 ```rust
-// Good — non-derive attributes sorted; derive is last with sorted traits
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct PhysAddr(usize);
-
-// Bad — arbitrary ordering
-#[derive(Debug, Default, Clone, Copy, Pod)]
-#[cfg(feature = "alloc")]
-#[repr(C)]
-pub struct Foo { ... }
+// Keep the order used by this RustSBI attribute and derive pipeline.
+#[runtime::sbi_policy]
+#[derive(RustSBI)]
+#[rustsbi(dynamic, crate = rustsbi)]
+struct SbiDispatcher {}
 ```
 
-Placing `#[derive(...)]` last ensures
-that derive macros always see the item
-after all attribute macros
-(e.g., `#[padding_struct]`, `#[pod_union]`)
-have transformed it.
-Derive helper attributes
-(e.g., `#[serde(...)]`, `#[clap(...)]`)
-stay immediately after `#[derive(...)]`.
-Sorting the remaining attributes alphabetically
-eliminates hesitation over placement
-and reduces noise in diffs.
+This order follows the RustSBI policy and derive setup in
+[`firmware/prototyper/src/sbi/mod.rs`](https://github.com/rustsbi/rustsbi/blob/main/firmware/prototyper/src/sbi/mod.rs#L47-L50).
 
 ### Suppress lints at the narrowest scope (`narrow-lint-suppression`) {#narrow-lint-suppression}
 
@@ -119,7 +107,7 @@ of the exact places where the lint is generated
 and makes it easier for subsequent committers
 to maintain the suppression.
 
-```rust
+```rust,ignore
 // Good — only the single function that triggers the lint is marked, with a reason
 #[expect(
     clippy::result_large_err,
@@ -139,7 +127,7 @@ if it is clear enough
 that every member will trigger the lint,
 it is reasonable to expect the lint at the type level.
 
-```rust
+```rust,ignore
 #[expect(non_camel_case_types)]
 enum SomeEnum {
     FOO_ABC,
@@ -159,36 +147,41 @@ Its grammatical form depends on what the item is:
   This matches the Rust standard library convention
   (e.g., `Vec` is "A contiguous growable array type").
 
-```rust
+```rust,ignore
 /// Returns the underlying interrupt identity number as `u16`.
 #[inline]
 pub const fn number(self) -> u16 {
     self.number.get()
 }
 
-/// Iterator structure for `HartMask`.
+/// Iterator over the hart IDs selected by a [`HartMask`].
 ///
-/// It will iterate hart id from low to high.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+/// Iterates from the lowest selected ID to the highest.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct HartIds {
     inner: UnvisitedMask,
 }
 ```
 
-### Do not disclose implementation details in doc comments (`no-impl-in-docs`) {#no-impl-in-docs}
+This excerpt follows
+[`HartIds`](https://github.com/rustsbi/rustsbi/blob/main/library/sbi-spec/src/binary/hart_mask.rs#L165-L172).
 
-Doc comments should describe _what_ the API does
-and _how to use it_,
-not _how it is implemented internally_.
+### Document behavior and contract conditions (`document-contracts`) {#document-contracts}
+
+Doc comments should describe observable behavior,
+usage conditions, errors, and any hardware or synchronization effects
+that callers must account for.
+Omit internal choices that can change without affecting that contract.
 
 ```rust
-// Good — behavior-oriented
-/// RISC-V AIA Interrupt Identity (IID).
+// Good — documents behavior the caller relies on
+/// Claims the top pending interrupt from this IMSIC interrupt file.
 ///
-/// An IID is the encoded identity used by AIA/IMSIC to refer to an interrupt.
-/// Value `0` is reserved/invalid. Valid identities are in the range `1..=N`.
+/// Returns the claimed interrupt identity. The caller must own claims for this
+/// interrupt file. The claim and returned identity come from a single CSR
+/// instruction.
 
-// Bad — leaks implementation details
+// Bad — exposes a private representation with no contract value
 /// Returns the length of the internal `HashMap`
 /// that tracks connections by socket address.
 ```

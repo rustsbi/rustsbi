@@ -8,11 +8,25 @@ to make illegal states _unrepresentable_.
 Define newtypes to encode domain constraints.
 
 ```rust
-// Good — an `Iid` value is guaranteed to be valid
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// Good — construction preserves the architectural range 1..=2047
+use core::num::NonZeroU16;
+
 #[repr(transparent)]
-pub struct Iid {
-    number: NonZeroU16,
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct Iid(NonZeroU16);
+
+impl Iid {
+    const MAX_NUMBER: u16 = 0x7ff;
+
+    pub const fn new(number: u16) -> Option<Self> {
+        if number > Self::MAX_NUMBER {
+            return None;
+        }
+        match NonZeroU16::new(number) {
+            Some(number) => Some(Self(number)),
+            None => None,
+        }
+    }
 }
 
 // Bad — `u16` admits invalid values for interrupt identities
@@ -21,33 +35,23 @@ pub type Iid = u16;
 
 Prefer enums over bare integers and boolean flags.
 
-```rust
-// Good — a TVM's state is constrained by the enum
-/// Possible state of a TEE Virtual Machine (TVM).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u32)]
-pub enum TvmState {
-    /// TVM has been created, but isn’t yet ready to run.
-    Initializing = 0,
-    /// TVM is in a runnable state, and can be executed.
-    Runnable = 1,
-}
-
-// Bad — `u32` admits invalid values
-pub type TvmState = u32;
+```rust,ignore
+// Integer input can admit unsupported or ambiguous reset kinds.
+fn system_reset(reset_type: u32) { /* ... */ }
 ```
 
-Encode invariants in generic parameters where needed.
+Use generic parameters to carry type-level intent where that is useful.
 
-```rust
-/// Generic parameter `P` represents a hint of how this physical slice would be used.
-/// For example, `Physical<&[u8]>` represents an immutable reference to physical byte slice,
-/// while `Physical<&mut [u8]>` represents a mutable one.
-///
-/// An SBI implementation should load or store memory using both `phys_addr_lo` and
-/// `phys_addr_hi` combined as base address. A supervisor program (kernels etc.)
-/// should provide continuous physical memory, wrapping its reference using this structure
-/// before passing into SBI runtime.
+The `Physical<P>` type in
+[`library/sbi-spec/src/binary/physical_slice.rs`](https://github.com/rustsbi/rustsbi/blob/main/library/sbi-spec/src/binary/physical_slice.rs)
+uses `P` as a type-level hint for intended access. Its constructor accepts an
+address and length without validating the physical range, mapping, permissions,
+or exclusivity of access.
+
+```rust,ignore
+// Excerpt of the type's representation. `P` records intent, not a proof.
+use core::marker::PhantomData;
+
 #[derive(Clone, Copy)]
 pub struct Physical<P> {
     num_bytes: usize,
@@ -57,56 +61,43 @@ pub struct Physical<P> {
 }
 ```
 
-Asterinas uses this pattern widely,
-for example with newtypes such as `CpuId`
-and `AlignedUsize<const N: u16>`.
+Use this pattern to preserve intent across an API boundary.
+Describe and validate the actual address, length, mapping, and access guarantees
+separately when the operation depends on them.
 
 ### Prefer enum over trait objects for closed sets (`enum-over-dyn`) {#enum-over-dyn}
 
 When the set of variants is known and closed,
 an enum is often preferable to `Box<dyn Trait>`
-for both performance and pattern-matching expressiveness.
+for both performance and pattern-matching expressiveness. Named variants let
+the type expose exactly the reset kinds this implementation supports, while
+pattern matching makes each supported case explicit.
 
-```rust
-// Good — closed set modeled as an enum
-#[derive(Clone, Debug)]
-pub enum Case<'a> {
-    /// Can't proceed test for Hart state monitor extension does not exist.
-    NotExist,
-    /// Test begin.
-    Begin,
-    /// Test failed for hart started before test begin.
-    ///
-    /// The returned value includes which hart led to this test failure.
-    HartStartedBeforeTest(usize),
-    /// Test failed for no other harts are available to be tested.
-    NoStoppedHart,
-    /// Test process for begin test hart state monitor on one batch.
-    BatchBegin(&'a [usize]),
-    /// Test process for target hart to be tested has started.
-    HartStarted(usize),
-    // ...
-    /// Test failed for can't start target hart with [`SbiRet`] error.
-    HartStartFailed {
-        /// The target hart ID that has failed to start.
-        hartid: usize,
-        /// The `SbiRet` value for the failed hart start SBI call.
-        ret: SbiRet,
-    },
+```rust,ignore
+// Good — RustSBI reset requests use a closed set of named variants
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResetType {
+    Shutdown,
+    ColdReboot,
+    WarmReboot,
+    VendorSpecific(u32),
 }
 ```
+
+This excerpt follows
+[`firmware/prototyper/src/driver/reset/mod.rs`](https://github.com/rustsbi/rustsbi/blob/main/firmware/prototyper/src/driver/reset/mod.rs#L118-L127).
 
 ### Add module-level documentation for major components (`module-docs`) {#module-docs}
 
 A module file that serves as
-an important kernel component
-(e.g., subsystem entry point, major data structure, driver)
+an important library, Runtime, Prototyper, or driver component
+(e.g., subsystem entry point or major data structure)
 should begin with a `//!` comment explaining:
 1. What the module does
 2. The key types it exposes
 3. How it relates to neighboring modules
 
-```rust
+```rust,ignore
 //! Definitions shared by all RPMI messages.
 //!
 //! [`MessageHeader`](crate::message::MessageHeader) and
@@ -120,9 +111,10 @@ should begin with a `//!` comment explaining:
 
 Start private,
 then widen to `pub(super)`, `pub(crate)`, or `pub`
-only when an actual external consumer requires it.
+when a consumer outside the current scope needs access.
+Use `pub` for a crate API consumed by other crates.
 
-```rust
+```rust,ignore
 // Good — restricted to the parent module
 pub(super) struct RegionAllocator<const MAX_LIVE_ALLOCATIONS: usize> {
     region: Range<usize>,
@@ -148,11 +140,14 @@ impl<const MAX_LIVE_ALLOCATIONS: usize> RegionAllocator<MAX_LIVE_ALLOCATIONS> {
     }
 }
 
-// Bad — unnecessarily wide
-pub static I8042_CONTROLLER: ...
+// Bad — exported from the crate without an external API requirement
+pub static HART_TABLE: HartTable = /* ... */;
 ```
 
-The `asterinas` assembler crate does not expose any `pub` Rust items.
+Runtime uses `pub(crate)` for its hart table because Runtime modules share it
+and the entry assembly refers to its symbol. See
+[`firmware/runtime/src/hart/topology.rs`](https://github.com/rustsbi/rustsbi/blob/main/firmware/runtime/src/hart/topology.rs#L31-L52).
+
 
 ### Visibility modifiers encode intent, not just effect (`encode-intent-in-vis`) {#encode-intent-in-vis}
 
@@ -161,17 +156,13 @@ along its defining module path,
 the item's _effective_ visibility is capped
 by every enclosing module up to the crate root
 (and a `pub use` elsewhere can re-export it around that cap entirely).
-In a large project like Asterinas,
+In a large workspace,
 a `pub` item may sit deep in the module hierarchy,
-making its effective visibility hard to see locally
-and fragile against visibility changes in its ancestors.
+so its effective visibility can be difficult to infer from the declaration alone.
+Choose the narrowest visibility that matches the item's intended consumers:
 
-Therefore, a visibility modifier in Asterinas declares
-the maximum _intended_ exposure of an item,
-regardless of what its ancestors happen to allow:
-
-* `pub` means "exported from this crate".
-  Reserve it for items with an actual consumer in another crate.
+* `pub` exposes an item through its public module path.
+  Use it for a public crate API with an external consumer.
 * `pub(crate)`, `pub(super)`, `pub(in super::super)`, and `pub(in crate::a)`
   mean "this item must never escape the named scope",
   even when an enclosing private module already restricts it further.
@@ -187,16 +178,11 @@ which flags any `pub` item not actually reachable from outside its crate.
 
 ### Qualify function calls with the parent module (`qualified-fn-imports`) {#qualified-fn-imports}
 
-When importing a free function or a static/constant
-from another module,
-import the **parent module** and access the item
-through it (`module::function()`, `module::CONSTANT`).
-Do not import free functions or statics directly by name.
+Qualify a free function or static through its parent module
+when the module path adds useful context at the call site.
+Direct imports are also clear when the name and local context identify the item.
 
-This convention is recommended by
-[*The Rust Programming Language*](https://doc.rust-lang.org/book/ch07-04-bringing-paths-into-scope-with-the-use-keyword.html)
-and followed by the Rust compiler codebase.
-It serves two purposes:
+Module qualification can serve two purposes:
 
 1. The call site makes it clear
    that an imported item is being used,
@@ -204,36 +190,34 @@ It serves two purposes:
 2. The module name provides context
    that complements the item name.
 
-```rust
-// Good — module-qualified function call
-use crate::sbi::reset;
+```rust,no_run
+use crate::timer;
 
-reset::fail();
+// Module-qualified function call keeps the subsystem visible
+let time = timer::now();
 
-// Good — module-qualified static access
-use ostd::mm::kspace;
+// Module-qualified constant access keeps the configuration source visible
+use crate::config;
 
-let base = kspace::LINEAR_MAPPING_BASE_VADDR;
+let page_size = config::PAGE_SIZE;
 
-// Bad — bare function name; unclear origin at call site
-use ostd::irq::disable_local;
+// A direct import can make the call site harder to identify in a large module
+use crate::timer::now;
 
-let guard = disable_local();
+let time = now();
 
-// Bad — bare static name; could be mistaken for a local constant
-use ostd::mm::kspace::LINEAR_MAPPING_BASE_VADDR;
+// A direct constant import can hide which configuration owns the value
+use crate::config::PAGE_SIZE;
 
-let base = LINEAR_MAPPING_BASE_VADDR;
+let page_size = PAGE_SIZE;
 ```
 
-This guideline applies to **free functions and statics/constants**.
-Types, traits, and enum variants
-should still be imported directly by name,
-following the standard Rust convention.
+Types, traits, and enum variants can be imported directly by name.
+Apply the same call-site clarity test to free functions and constants.
 
 ### Use workspace dependencies (`workspace-deps`) {#workspace-deps}
 
-Always declare shared dependencies
+For dependencies shared across workspace members, declare them
 in the workspace `[workspace.dependencies]` table
 and reference them with `.workspace = true`
 in member crates.
@@ -252,10 +236,9 @@ riscv = { workspace = true }
 
 ### Avoid boolean arguments (`no-bool-args`) {#no-bool-args}
 
-A boolean parameter that selects between
-two behaviors signals the function does two things.
-Split it into two functions
-or use a typed enum.
+When a boolean parameter selects between distinct operation modes,
+consider separate methods or an enum whose variants name those modes.
+Keep the boolean when it represents a simple option and the call site remains clear.
 
 ```rust
 // Good — two separate functions

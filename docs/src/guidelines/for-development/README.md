@@ -2,14 +2,18 @@
 
 *Is it correct and efficient?*
 
-This is the index of coding guidelines from the **kernel developer**'s perspective.
+This is the index of coding guidelines for firmware development and review.
 Each guideline is anchored by a stable `short-name`
 and listed with a one-line summary,
 so a reader (or a review tool) can grasp the gist before opening the full text.
 
-This persona owns everything that makes the firmware correct against its contracts:
-memory safety (the discipline around `unsafe` code)
-and consistency with the hardware contract (assembly conventions, CSR and SBI specifics).
+Runtime and Prototyper both run in M-mode and form a software authority boundary.
+Runtime maintains machine-level safety invariants and owns the mechanisms and checks
+required to maintain them. Prototyper implements SBI semantics and platform policy
+through Runtime's restricted, typed interfaces. The code's responsibility follows
+the guarantee it must uphold, including safe code that Runtime must trust to preserve
+an invariant. These guidelines cover memory safety, hardware behavior, SBI semantics,
+and startup handoff across that boundary.
 
 ## Index
 
@@ -46,6 +50,7 @@ and consistency with the hardware contract (assembly conventions, CSR and SBI sp
 - [`no-dead-hardware-setters`](csr-access.md#no-dead-hardware-setters): Do not generate setters hardware ignores
 - [`expose-effects-as-operations`](csr-access.md#expose-effects-as-operations): Expose side effects as operations
 - [`single-instruction-handshake`](csr-access.md#single-instruction-handshake): Complete device handshakes in a single instruction
+- [`csr-access-contracts`](csr-access.md#csr-access-contracts): Separate hardware access requirements from Rust safety
 
 **[Startup and Handoff](startup-handoff.md)**
 

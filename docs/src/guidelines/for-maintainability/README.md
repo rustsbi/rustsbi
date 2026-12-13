@@ -52,12 +52,12 @@ so a reader (or a review tool) can grasp the gist before opening the full text.
 
 - [`kebab-case-crate-names`](rust-conventions.md#kebab-case-crate-names): Create crates with kebab-case names
 - [`camel-case-acronyms`](rust-conventions.md#camel-case-acronyms): Follow Rust CamelCase and acronym capitalization
-- [`closure-fn-suffix`](rust-conventions.md#closure-fn-suffix): End closure variables with `_fn`
+- [`callable-names`](rust-conventions.md#callable-names): Name callable values clearly
 - [`expect-dead-code`](rust-conventions.md#expect-dead-code): Use `#[expect(dead_code)]` with restraint
-- [`alphabetical-attrs`](rust-conventions.md#alphabetical-attrs): Sort attributes and derive traits alphabetically
+- [`preserve-attr-order`](rust-conventions.md#preserve-attr-order): Preserve attribute-macro order
 - [`narrow-lint-suppression`](rust-conventions.md#narrow-lint-suppression): Suppress lints at the narrowest scope
 - [`rfc1574-summary`](rust-conventions.md#rfc1574-summary): Follow RFC 1574 summary line conventions
-- [`no-impl-in-docs`](rust-conventions.md#no-impl-in-docs): Do not disclose implementation details in doc comments
+- [`document-contracts`](rust-conventions.md#document-contracts): Document behavior and contract conditions
 
 **[Commits](commits.md)**
 
