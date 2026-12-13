@@ -2,88 +2,31 @@
 
 ### Give each unit a single responsibility (`single-responsibility`) {#single-responsibility}
 
-Each module, type, or function
-should have one, and only one, reason to change.
-If you cannot describe what a unit does
-without the words "and," "or," or "but,"
-it has too many responsibilities.
+Give each module, type, and function a cohesive responsibility.
+Judge that responsibility by the invariants, policy, or behavior the unit owns
+and by the reasons it is likely to change.
+Words such as "and" or "or" in a description can help identify a question
+for review, but they do not establish a design problem by themselves.
 
 This applies at every scale:
 
-- **Functions** should do one thing, do it well, and do it only.
-  If you can extract another function from it
-  with a name that is not merely a restatement of its implementation,
-  the original function is doing more than one thing.
-  Do not mix levels of abstraction:
-  a syscall handler should read like a specification,
-  while byte-level manipulation belongs in a helper.
-- **Files** should hold one concept.
-  When a file grows long or contains multiple distinct concepts,
-  split it — each major data structure, subsystem entry point,
-  or significant abstraction deserves its own file.
+- **Functions** should make one operation easy to follow.
+  A Prototyper SBI handler may validate an SBI request, map errors, and call a
+  Runtime service when those steps together implement that SBI operation.
+  Extract a helper when it owns a separate invariant, has a useful independent
+  contract, or is reused.
+- **Modules and files** should group code by ownership and responsibility.
+  Runtime owns the minimum mechanisms and checks required for machine-level
+  invariants. Prototyper owns SBI semantics and platform policy. A platform
+  driver owns device-specific operations behind the interfaces used by the
+  surrounding layer. Split code when these ownership boundaries or change
+ reasons diverge.
 
-```rust
-// Good — the handler reads like a specification;
-// every step is one call at the syscall level of abstraction
-// (from Asterinas kernel/core/src/syscall/connect.rs)
-pub(super) fn sys_connect(
-    sockfd: RawFileDesc,
-    sockaddr_ptr: Vaddr,
-    addr_len: u32,
-    ctx: &Context,
-) -> Result<SyscallReturn> {
-    let socket_addr = read_socket_addr_from_user(sockaddr_ptr, addr_len as _)?;
-
-    let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
-    let socket = file.as_socket_or_err()?;
-
-    socket.connect(socket_addr)?;
-    Ok(SyscallReturn::Return(0))
-}
-
-// Bad — the same handler inlines byte-level address parsing,
-// so the syscall flow and the C-layout decoding must be reviewed together
-pub(super) fn sys_connect(
-    sockfd: RawFileDesc,
-    sockaddr_ptr: Vaddr,
-    addr_len: u32,
-    ctx: &Context,
-) -> Result<SyscallReturn> {
-    let mut storage = Storage::new_zeroed();
-    current_userspace!().read_bytes(
-        sockaddr_ptr,
-        &mut storage.as_mut_bytes()[..addr_len],
-    )?;
-    let socket_addr = match CSocketAddrFamily::try_from(storage.sa_family as i32) {
-        Ok(CSocketAddrFamily::AF_INET) => {
-            let (addr, port) = CSocketAddrInet::from_first_bytes(storage.as_bytes()).into();
-            SocketAddr::IPv4(addr, port)
-        }
-        Ok(CSocketAddrFamily::AF_INET6) => {
-            let (addr, port) = CSocketAddrInet6::from_first_bytes(storage.as_bytes()).into();
-            SocketAddr::IPv6(addr, port)
-        }
-        // ... plus AF_UNIX, AF_NETLINK, AF_VSOCK, and the error paths
-        _ => return_errno_with_message!(Errno::EINVAL, "unsupported address family"),
-    };
-
-    let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
-    let socket = file.as_socket_or_err()?;
-
-    socket.connect(socket_addr)?;
-    Ok(SyscallReturn::Return(0))
-}
-```
-
-The good version is
-[Asterinas's `sys_connect`](https://github.com/asterinas/asterinas/blob/main/kernel/core/src/syscall/connect.rs);
-the byte-level parsing inlined in the bad version
-is exactly what Asterinas keeps in the helper
-`read_socket_addr_from_user`,
-which every socket syscall reuses,
-so each handler stays at one level of abstraction.
+The Runtime/Prototyper boundary is a useful responsibility check.
+For example, a platform policy decision belongs in Prototyper when it is not
+needed to preserve a Runtime invariant. A check belongs in Runtime when its
+omission could violate a machine-level safety invariant, even if the check uses
+safe Rust.
 
 ### Hide details behind interfaces (`information-hiding`) {#information-hiding}
 
@@ -92,8 +35,10 @@ A module's public surface should contain
 only what its consumers need.
 Internal data structures, helper types,
 and bookkeeping fields should remain private,
-and implementation details should not leak
-through public APIs (including their documentation).
+and representation choices should remain private unless consumers rely on them.
+Public documentation should describe observable behavior and stable contracts,
+including relevant SBI, hardware, safety, and synchronization conditions.
+Document an implementation choice when it is part of such a contract.
 
 ### Be open for extension, closed for modification (`open-closed`) {#open-closed}
 

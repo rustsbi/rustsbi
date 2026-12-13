@@ -22,11 +22,10 @@ and any alternatives considered.
 Design-decision comments ("director's commentary")
 are the most valuable kind of comment.
 
-```rust
-// Compressed accesses are forwarded until XLEN-dependent encodings are supported.
-// Floating-point accesses are forwarded because entry does not save those registers.
-// Encoding reference: https://github.com/riscv-software-src/opensbi/blob/master/lib/sbi/sbi_trap_ldst.c
-```
+The Runtime instruction decoder keeps its supported cases explicit and forwards
+other encodings to the supervisor. Its source comment states that floating-point
+and compressed instructions are forwarded. See
+[`firmware/runtime/src/trap/decode.rs`](https://github.com/rustsbi/rustsbi/blob/main/firmware/runtime/src/trap/decode.rs#L94-L97).
 
 ### End sentence comments with punctuation (`comment-punctuation`) {#comment-punctuation}
 

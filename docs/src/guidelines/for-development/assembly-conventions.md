@@ -11,7 +11,7 @@ Prefer `.global` over `.globl` for clarity.
 .balign 4
 .global foo
 foo:
-    mov rax, 1
+    li a0, 1
     ret
 ```
 
@@ -81,65 +81,56 @@ before any code that assumes the CSR's steady-state value can run.
 Pair the restore with the set in the same function,
 so the window is visible in one place.
 
-[`access_byte!` in Runtime's memory-access implementation](https://github.com/rustsbi/rustsbi/blob/f75080fc5c859904299945cc5588e07419106aaa/firmware/runtime/src/trap/memory.rs#L17-L68)
+Runtime's recoverable byte-access implementation in
+[`firmware/runtime/src/trap/memory.rs`](https://github.com/rustsbi/rustsbi/blob/main/firmware/runtime/src/trap/memory.rs)
 saves `mstatus` before enabling `MPRV` for one load or store.
-The following excerpt uses the macro's `$instruction` argument for that access:
+The implementation uses dedicated assembly entry points and an `.ex_table`
+record for each access window. The load entry receives `address` in `a0` and
+`requested_status` in `a1`. The store entry receives `address`, `byte`, and
+`requested_status` in `a0`, `a1`, and `a2`. Both return a status in `a0`.
+Register `t0` holds the original `mstatus`, while `t1` is temporary scratch.
 
-```rust
-let mut data: usize = $data;
-let cause: usize;
-let tval: usize;
-// SAFETY:
-// 1. access_status restricts effective privilege to the original S/U context.
-// 2. A nested trap sets MPP=Machine, so entry can use its stack under MPRV.
-// 3. Entry clears MPRV before Rust and preserves the saved mstatus operand.
-// 4. Success and recovery both restore mstatus before returning to Rust.
-unsafe {
-    core::arch::asm!(
-        "csrrci {saved_status}, {status_csr}, 8", // Clear mstatus.MIE.
-        "not {access_status}, {access_mask}",
-        "and {access_status}, {saved_status}, {access_status}",
-        "or {access_status}, {access_status}, {requested_status}",
-        "li t2, 0",
-        "li t3, 0",
-        ".option push",
-        ".option norvc",
-        "csrw {status_csr}, {access_status}",
-        "2:",
-        $instruction,
-        "3:",
-        "csrw {status_csr}, {saved_status}",
-        ".option pop",
-        csr::recovery_record!(),
-        status_csr = const Mstatus::NUMBER,
-        causes = const $causes,
-        data = inout(reg) data,
-        address = in(reg) $address,
-        requested_status = in(reg) $status,
-        // Replace MIE, MPP, MPRV, SUM, and MXR; preserve other fields.
-        access_mask = in(reg) (1usize << 3) | (3 << 11) | (7 << 17),
-        saved_status = out(reg) _,
-        access_status = out(reg) _,
-        out("t2") cause,
-        out("t3") tval,
-    );
-}
-if cause == 0 {
-    Ok(data)
-} else {
-    Err(Error::Fault(Fault {
-        cause: Exception::from_code(cause),
-        address: Address::from_bits(tval),
-    }))
+```rust,ignore
+// Runtime's assembly entry points have this shape:
+unsafe extern "C" {
+    fn __rustsbi_mprv_load_u8(address: usize, requested_status: usize) -> isize;
+    fn __rustsbi_mprv_store_u8(address: usize, byte: usize, requested_status: usize) -> isize;
 }
 ```
 
-The [`recovery_record!` macro](https://github.com/rustsbi/rustsbi/blob/f75080fc5c859904299945cc5588e07419106aaa/firmware/runtime/lib/csr/src/recovery.rs)
-maps the access at label `2` to the continuation at label `3`.
-On an accepted memory fault,
-[trap dispatch](https://github.com/rustsbi/rustsbi/blob/f75080fc5c859904299945cc5588e07419106aaa/firmware/runtime/src/trap/dispatch.rs)
-sets the saved `t2` and `t3` to the exception cause and fault address,
-then resumes at label `3`.
-Both successful access and fault recovery therefore execute the same
-`csrw` that restores `mstatus`
-before Rust returns `Ok(data)` or `Err(Error::Fault(...))`.
+The `csrrci t0, mstatus, 8` instruction atomically reads the original `mstatus`
+into `t0` and clears `MIE`. The following instructions derive an access status
+in `t1` from that saved value and the requested status. The load or store then
+restores the saved `mstatus` on both paths. This excerpt is schematic and omits
+the status-mask calculation and assembler options:
+
+```asm
+   csrrci t0, mstatus, 8    # save mstatus in t0 and clear MIE
+   csrw mstatus, t1
+1:
+   lbu a0, 0(a0)
+   csrw mstatus, t0
+   ret
+2:
+   csrw mstatus, t0
+   li a0, -1
+   ret
+   .pushsection .ex_table, "a", @progbits
+   .long 1b - .
+   .long 2b - .
+   .popsection
+```
+
+The store entry uses the corresponding `sb` instruction and returns zero in
+`a0` on success. Both entries return `-1` in `a0` after recovery. See the complete
+[load and store definitions](https://github.com/rustsbi/rustsbi/blob/main/firmware/runtime/src/trap/memory.rs#L21-L65).
+
+The Rust wrapper converts a negative return into the captured trap cause using
+the private `capture_fault()` helper. The wrapper establishes the lower
+privilege, MPRV, and interrupt invariants required by the assembly entry point.
+
+The `.ex_table` entry maps the faulting load or store to a continuation that
+restores the saved `mstatus` and returns a negative status. Runtime trap dispatch
+looks up the faulting `mepc` in that table and resumes at the registered recovery
+PC. Both successful access and fault recovery therefore restore `mstatus` before
+the Rust wrapper resumes and returns a value or an `Error::Fault`.

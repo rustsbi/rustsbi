@@ -17,7 +17,7 @@ If a name can be misread
 to imply the wrong meaning, behavior, or side effects,
 it must be corrected immediately.
 
-```rust
+```rust,ignore
 // Good — clearly a count (`num_ids`) next to the collection it counts (`hart_files`)
 /// Machine-level IMSIC resources selected from the Platform Description.
 pub(crate) struct ImsicInfo {
@@ -37,21 +37,12 @@ pub(crate) struct ImsicInfo {
 
 Choose verbs that reflect the actual work being done.
 
-```rust
-// Good — implies an indirect CSR read is involved
-#[inline]
-pub(super) unsafe fn read_ind(reg_id: usize) -> usize {
-    // ...
-}
+The name `read_ind` states that the function performs an indirect CSR read.
+The shorter name `ind` leaves the operation unclear. When documenting an unsafe
+API, include its `# Safety` conditions as described in
+  [`document-safety-conds`](../for-development/memory-safety.md#document-safety-conds).
 
-// Bad — omits the read operation from the name
-#[inline]
-pub(super) unsafe fn ind(reg_id: usize) -> usize {
-    // ...
-}
-```
-
-```rust
+```rust,ignore
 // Good — implies an O(n) collection pass over the device tree
 /// Reads hart topology and features, retaining CPU interrupt wiring for IMSIC discovery.
 pub(super) fn discover(
@@ -84,14 +75,19 @@ A bare name like `found`, `done`, or `ready`
 is acceptable when the context is unambiguous.
 
 ```rust
-// Good — reads as an assertion
+// Good — reads as an assertion and checks both range ends
 #[inline]
 pub fn is_mem_overlap(&self, addr: usize, len: usize) -> bool {
-    let self_end = self.addr + self.len;
-    if let Some(target_end) = addr.checked_add(len) {
-        return addr < self_end && self.addr < target_end;
+    if self.len == 0 || len == 0 {
+        return false;
     }
-    true
+    let Some(self_end) = self.addr.checked_add(self.len) else {
+        return true;
+    };
+    let Some(target_end) = addr.checked_add(len) else {
+        return true;
+    };
+    addr < self_end && self.addr < target_end
 }
 
 // Bad — verb suggests an action, not a query

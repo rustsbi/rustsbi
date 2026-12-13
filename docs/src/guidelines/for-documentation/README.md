@@ -12,6 +12,9 @@ so a reader (or a review tool) can grasp the gist before opening the full text.
 **[General Style](general-style.md)**
 
 - [`semantic-line-breaks`](general-style.md#semantic-line-breaks): Prefer semantic line breaks
+- [`spec-version-and-status`](general-style.md#spec-version-and-status): State specification versions and implementation status
+- [`verify-code-examples`](general-style.md#verify-code-examples): Keep examples executable or label them as sketches
+- [`maintain-doc-links`](general-style.md#maintain-doc-links): Keep links and generated documentation in sync
 
 **[Crate Documentation](crate-docs.md)**
 
