@@ -330,9 +330,6 @@ impl BuildSpec {
             "-C".to_string(),
             "link-arg=-pie".to_string(),
         ];
-        if self.features.iter().any(|feature| feature == "hypervisor") {
-            flags.extend(["-C".to_string(), "target-feature=+h".to_string()]);
-        }
         flags.extend([
             "-C".to_string(),
             format!("link-arg=-T{}", linker_script.display()),
