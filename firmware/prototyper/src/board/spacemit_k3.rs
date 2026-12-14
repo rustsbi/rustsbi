@@ -49,7 +49,7 @@ impl Board for SpacemitK3 {
         let wake = HartWakeup(MmioRegion::acquire(self.0.apmu()?)?);
         let ciu = MmioRegion::acquire(self.0.ciu()?)?;
         let cci = Cci550::init(self.0.cci()?, [0, 1, 2, 3, 4, 5, 6])?;
-        let entry = self.0.prepare_reset_entry()?.as_u64();
+        let entry = self.0.reset_entry().as_u64();
         for offset in RESET_VECTOR {
             ciu.write(offset, entry as u32)?;
             ciu.write(offset + 4, (entry >> 32) as u32)?;
