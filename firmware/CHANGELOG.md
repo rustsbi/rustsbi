@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Start SpacemiT K3 X100 and A100 harts through the cluster reset vectors and target-hart power controls.
+  Clean the firmware text before secondary harts fetch it with snooping disabled.
 - Implement SBI DBTR trigger installation, updates, removal, enable and disable in Prototyper, with hardware access in Runtime.
 - Support SBI SSE software-injected events, S/HS double traps, and Sscofpmf PMU overflow events.
 - Add Milk-V Pioneer (Sophgo SG2042) board configuration (`milkv-pioneer.toml`) with xtask layout and linker-script tests.

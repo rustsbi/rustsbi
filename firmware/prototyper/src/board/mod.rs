@@ -5,6 +5,7 @@ mod allwinner_v861;
 mod qemu_virt;
 mod sophgo_sg2042;
 mod spacemit_k1;
+mod spacemit_k3;
 
 use alloc::boxed::Box;
 use runtime::{
@@ -78,6 +79,9 @@ fn select(fdt: &DeviceTreeView<'_>) -> Result<Box<dyn Board>> {
     }
     if let Some(soc) = SpacemitK1Soc::detect(fdt)? {
         return Ok(Box::new(spacemit_k1::SpacemitK1::new(soc)));
+    }
+    if let Some(soc) = runtime::soc::spacemit::SpacemitK3Soc::detect(fdt)? {
+        return Ok(Box::new(spacemit_k3::SpacemitK3(soc)));
     }
     if let Some(soc) = SophgoSg2042Soc::detect(fdt)? {
         return Ok(Box::new(sophgo_sg2042::SophgoSg2042::new(soc)));
