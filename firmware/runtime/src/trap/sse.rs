@@ -46,6 +46,14 @@ fn return_pc(pc: usize, xlen: Xlen) -> usize {
 
 /// Delivers the highest-priority pending event before returning below M-mode.
 pub(super) fn deliver(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> bool {
+    if !sse::ready() {
+        return false;
+    }
+    deliver_pending(frame, irq)
+}
+
+#[inline(never)]
+fn deliver_pending(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> bool {
     let privilege = match frame.status.get(Mstatus::MPP) {
         Ok(Privilege::Supervisor) => SupervisorPrivilege::Supervisor,
         Ok(Privilege::User) => SupervisorPrivilege::User,
@@ -128,6 +136,7 @@ pub(super) fn double_trap(
 }
 
 /// Restores the interrupted context without writing SBI result registers.
+#[inline(never)]
 pub(super) fn complete(frame: &mut TrapFrame, xlen: Xlen, saved: Interrupted) {
     let hart = HartId::current();
     let landing_pad = hart.supports_supervisor_feature(SupervisorFeature::LandingPad);
