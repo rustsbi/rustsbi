@@ -37,8 +37,7 @@ fn attribute_buffer(
         .checked_add(count)
         .filter(|&end| end as usize <= ATTR_COUNT)
         .ok_or_else(SbiRet::bad_range)? as usize;
-    let width = HartId::current()
-        .supervisor_xlen()
+    let width = HartId::current_supervisor_xlen()
         .ok_or_else(SbiRet::failed)?
         .bytes();
     if !PhysAddr::new(ptr.phys_addr_lo()).is_aligned_to(width) {

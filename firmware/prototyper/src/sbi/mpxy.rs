@@ -54,7 +54,6 @@ impl Mpxy for SbiMpxy {
     }
 
     fn set_shmem(&self, shared_memory: SharedPtr<u8>, flags: usize) -> SbiRet {
-        let hart = HartId::current();
         let Some(flags) = ShmemFlags::from_bits(flags) else {
             return SbiRet::invalid_param();
         };
@@ -72,7 +71,7 @@ impl Mpxy for SbiMpxy {
 
         self.shmem.with(|slot| {
             if flags.contains(ShmemFlags::OVERWRITE_RETURN) {
-                let Some(xlen) = hart.supervisor_xlen() else {
+                let Some(xlen) = HartId::current_supervisor_xlen() else {
                     return SbiRet::failed();
                 };
                 // OVERWRITE-RETURN stores the previous address as two little-endian

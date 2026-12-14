@@ -101,6 +101,7 @@ impl HartIsa {
         bits
     }
 
+    #[inline]
     fn decode(bits: u8) -> Option<Self> {
         if bits & INITIALIZED == 0 {
             return None;
@@ -127,8 +128,9 @@ impl IsaState {
         self.0.store(isa.encode(), Ordering::Release);
     }
 
-    fn load(&self) -> Option<HartIsa> {
-        HartIsa::decode(self.0.load(Ordering::Acquire))
+    #[inline]
+    fn load(&self, ordering: Ordering) -> Option<HartIsa> {
+        HartIsa::decode(self.0.load(ordering))
     }
 }
 
@@ -136,7 +138,25 @@ impl HartId {
     /// Returns this hart's observed ISA snapshot once it has entered Runtime.
     #[inline]
     pub fn isa(self) -> Option<HartIsa> {
-        ISA.get(self).load()
+        ISA.get(self).load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn current_isa() -> Option<HartIsa> {
+        // Only this hart writes its own snapshot. Remote readers still acquire it.
+        ISA.current().load(Ordering::Relaxed)
+    }
+
+    /// Returns the current hart's cached supervisor XLEN after Runtime bootstrap.
+    #[inline]
+    pub fn current_supervisor_xlen() -> Option<Xlen> {
+        Self::current_isa().and_then(HartIsa::supervisor_xlen)
+    }
+
+    /// Reports whether the current hart has the H extension.
+    #[inline]
+    pub(crate) fn current_has_hypervisor() -> bool {
+        Self::current_isa().is_some_and(HartIsa::has_hypervisor)
     }
 
     /// Reports whether this hart has completed Runtime hardware initialization.
