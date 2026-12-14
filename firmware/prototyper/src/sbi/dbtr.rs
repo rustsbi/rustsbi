@@ -48,12 +48,11 @@ impl SbiDbtr {
     }
 
     fn with_shmem(&self, f: impl FnOnce(&mut [Trigger], Shmem) -> Result<(), SbiRet>) -> SbiRet {
-        let hart = HartId::current();
         self.harts.with(|state| {
             let Some(ram) = state.shmem else {
                 return SbiRet::no_shmem();
             };
-            let Some(xlen) = hart.supervisor_xlen() else {
+            let Some(xlen) = HartId::current_supervisor_xlen() else {
                 return SbiRet::failed();
             };
             let shmem = Shmem { ram, xlen };
@@ -110,7 +109,7 @@ impl Dbtr for SbiDbtr {
                 .get(hart)
                 .call_once(|| self.harts.with(|state| state.triggers().len()));
         }
-        let Some(xlen) = hart.supervisor_xlen() else {
+        let Some(xlen) = HartId::current_supervisor_xlen() else {
             return 0;
         };
         let Ok(control) = TriggerControl::from_word(tdata1, xlen) else {
@@ -129,13 +128,12 @@ impl Dbtr for SbiDbtr {
         if flags != 0 {
             return SbiRet::invalid_param();
         }
-        let hart = HartId::current();
         self.harts.with(|state| {
             if shmem::is_disable_sentinel(shared_memory) {
                 state.shmem = None;
                 return SbiRet::success(0);
             }
-            let Some(xlen) = hart.supervisor_xlen() else {
+            let Some(xlen) = HartId::current_supervisor_xlen() else {
                 return SbiRet::failed();
             };
             let words = (state.triggers().len() * ENTRY_WORDS).max(1);

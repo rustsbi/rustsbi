@@ -63,7 +63,7 @@ fn deliver_pending(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> bool {
         return false;
     };
     let Some((hart, pc, arg)) = sse::take_pending(irq, || {
-        let has_hypervisor = HartId::current().has_hypervisor();
+        let has_hypervisor = HartId::current_has_hypervisor();
         let mut flags = 0;
         if frame.status.get(Mstatus::SPP) == SupervisorPrivilege::Supervisor {
             flags |= SPP;
@@ -99,7 +99,7 @@ fn deliver_pending(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> bool {
     let landing_pad = hart.supports_supervisor_feature(SupervisorFeature::LandingPad);
     let double_trap = hart.supports_supervisor_feature(SupervisorFeature::DoubleTrap)
         && supervisor_feature::double_trap_enabled();
-    if hart.has_hypervisor() {
+    if HartId::current_has_hypervisor() {
         let virtualized = frame.virtualized();
         let mut status = Hstatus::read().into_write();
         status.set(Hstatus::SPV, virtualized);
@@ -148,7 +148,7 @@ pub(super) fn complete(frame: &mut TrapFrame, xlen: Xlen, saved: Interrupted) {
         SupervisorPrivilege::User => Privilege::User,
     };
     frame.status.set(Mstatus::MPP, privilege);
-    if hart.has_hypervisor() {
+    if HartId::current_has_hypervisor() {
         let mut status = Hstatus::read().into_write();
         frame.set_virtualized(status.get(Hstatus::SPV));
         status.set(Hstatus::SPV, saved.flags & SPV != 0);
