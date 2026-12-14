@@ -364,19 +364,23 @@ impl Shmem {
     }
 
     fn read(&self, index: usize) -> Result<[usize; ENTRY_WORDS], SbiRet> {
-        let width = self.xlen.bytes();
-        let mut raw = [0; ENTRY_WORDS * size_of::<usize>()];
-        let bytes = &mut raw[..ENTRY_WORDS * width];
-        self.ram
-            .read_bytes(self.offset(index)?, bytes)
-            .map_err(|_| SbiRet::invalid_address())?;
-        let mut words = [0; ENTRY_WORDS];
-        for (word, bytes) in words.iter_mut().zip(bytes.chunks_exact(width)) {
-            let mut native = [0; size_of::<usize>()];
-            native[..width].copy_from_slice(bytes);
-            *word = usize::from_le_bytes(native);
+        let offset = self.offset(index)?;
+        match self.xlen {
+            Xlen::X32 => {
+                let mut raw = [[0; 4]; ENTRY_WORDS];
+                self.ram
+                    .read_bytes(offset, raw.as_flattened_mut())
+                    .map_err(|_| SbiRet::invalid_address())?;
+                Ok(raw.map(|bytes| u32::from_le_bytes(bytes) as usize))
+            }
+            Xlen::X64 => {
+                let mut raw = [[0; 8]; ENTRY_WORDS];
+                self.ram
+                    .read_bytes(offset, raw.as_flattened_mut())
+                    .map_err(|_| SbiRet::invalid_address())?;
+                Ok(raw.map(|bytes| u64::from_le_bytes(bytes) as usize))
+            }
         }
-        Ok(words)
     }
 
     fn write<const N: usize>(&self, index: usize, words: &[usize; N]) -> Result<(), SbiRet> {
