@@ -178,11 +178,7 @@ impl Dbtr for SbiDbtr {
             if count >= triggers.len() {
                 return Err(SbiRet::bad_range());
             }
-            let mut entries = Vec::new();
-            entries
-                .try_reserve_exact(count)
-                .map_err(|_| SbiRet::failed())?;
-            for i in 0..count {
+            let read_entry = |i| {
                 let words = shmem.read(i).map_err(|err| at(err, i))?;
                 let entry =
                     Entry::decode(words, shmem.xlen).map_err(|err| at(config_error(err), i))?;
@@ -195,8 +191,24 @@ impl Dbtr for SbiDbtr {
                 {
                     return Err(at(SbiRet::not_supported(), i));
                 }
-                entries.push(entry);
-            }
+                Ok(entry)
+            };
+
+            // Snapshot single-trigger requests without allocating a vector.
+            let mut single;
+            let mut batch = Vec::new();
+            let entries = if count == 1 {
+                single = read_entry(0)?;
+                core::slice::from_mut(&mut single)
+            } else {
+                batch
+                    .try_reserve_exact(count)
+                    .map_err(|_| SbiRet::failed())?;
+                for i in 0..count {
+                    batch.push(read_entry(i)?);
+                }
+                batch.as_mut_slice()
+            };
 
             let mut installed = 0;
             let result = (|| {
@@ -367,15 +379,18 @@ impl Shmem {
         Ok(words)
     }
 
-    fn write(&self, index: usize, words: &[usize]) -> Result<(), SbiRet> {
-        let width = self.xlen.bytes();
-        let mut raw = [0; ENTRY_WORDS * size_of::<usize>()];
-        let bytes = &mut raw[..words.len() * width];
-        for (word, bytes) in words.iter().zip(bytes.chunks_exact_mut(width)) {
-            bytes.copy_from_slice(&word.to_le_bytes()[..width]);
+    fn write<const N: usize>(&self, index: usize, words: &[usize; N]) -> Result<(), SbiRet> {
+        let offset = self.offset(index)?;
+        match self.xlen {
+            Xlen::X32 => self.ram.write_bytes(
+                offset,
+                words.map(|word| (word as u32).to_le_bytes()).as_flattened(),
+            ),
+            Xlen::X64 => self.ram.write_bytes(
+                offset,
+                words.map(|word| (word as u64).to_le_bytes()).as_flattened(),
+            ),
         }
-        self.ram
-            .write_bytes(self.offset(index)?, bytes)
-            .map_err(|_| SbiRet::invalid_address())
+        .map_err(|_| SbiRet::invalid_address())
     }
 }

@@ -73,6 +73,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Avoid heap allocation for single DBTR installs and specialize shared-memory writes by supervisor word width.
 - Write `stimecmp` without a local IRQ guard on RV64 and reject unrelated illegal CSR instructions before TIME decoding.
 - Map the contiguous hart ID prefix directly to per-hart storage indices.
 - Optimize self-only RFENCE and defer supervisor XLEN reads.
