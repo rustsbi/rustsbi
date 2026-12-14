@@ -45,6 +45,13 @@ pub(super) unsafe extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
         return;
     }
 
+    // SAFETY: The saved frame and interrupt guard are still live.
+    unsafe { dispatch_other(frame, cause, irq) }
+}
+
+// Keep the register spills and stack space for emulation out of SBI calls.
+#[inline(never)]
+unsafe fn dispatch_other(frame: &mut TrapFrame, cause: usize, irq: DisabledLocalIrqGuard) {
     let info = TrapInfo::capture(frame, cause);
 
     match info.cause() {
