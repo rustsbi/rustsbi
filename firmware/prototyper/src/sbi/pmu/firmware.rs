@@ -1,6 +1,10 @@
 //! Per-hart SBI firmware PMU event counters.
 
-use runtime::{hart::PerHartCell, rustsbi::SbiRet};
+use core::sync::atomic::{AtomicBool, Ordering};
+use runtime::{
+    hart::{HartId, PerHart, PerHartCell},
+    rustsbi::SbiRet,
+};
 use sbi_spec::pmu::{firmware_event, flags::ConfigFlags};
 
 /// Number of firmware-managed PMU counter slots per hart.
@@ -177,13 +181,27 @@ impl FirmwareCounters {
 
 pub(super) struct FirmwarePmu {
     per_hart: PerHartCell<FirmwareCounters>,
+    active: PerHart<AtomicBool>,
 }
 
 impl FirmwarePmu {
     pub(super) fn new() -> Self {
         Self {
             per_hart: PerHartCell::new(|_| FirmwareCounters::new()),
+            active: PerHart::new(|_| AtomicBool::new(false)),
         }
+    }
+
+    fn update<R>(&self, f: impl FnOnce(&mut FirmwareCounters) -> R) -> R {
+        self.per_hart.with(|state| {
+            let result = f(state);
+            // Only the owning hart observes this flag. Update it under the
+            // same IRQ guard, including after a partially successful range.
+            self.active
+                .get(HartId::current())
+                .store(state.active_mask != 0, Ordering::Relaxed);
+            result
+        })
     }
 
     pub(super) fn configure(
@@ -193,8 +211,7 @@ impl FirmwarePmu {
         event: FirmwareEvent,
         flags: ConfigFlags,
     ) -> Result<usize, SbiRet> {
-        self.per_hart
-            .with(|state| state.configure(fw_base, indices, event, flags))
+        self.update(|state| state.configure(fw_base, indices, event, flags))
     }
 
     pub(super) fn start_range(
@@ -206,7 +223,7 @@ impl FirmwarePmu {
         if slots.peek().is_none() {
             return Ok(());
         }
-        self.per_hart.with(|state| {
+        self.update(|state| {
             for slot in slots {
                 state.start(slot, initial_value)?;
             }
@@ -223,7 +240,7 @@ impl FirmwarePmu {
         if slots.peek().is_none() {
             return Ok(false);
         }
-        self.per_hart.with(|state| {
+        self.update(|state| {
             let mut any_already_stopped = false;
             for slot in slots {
                 match state.stop(slot, reset) {
@@ -241,12 +258,19 @@ impl FirmwarePmu {
         self.per_hart.with(|state| state.counters[slot].value)
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn record(&self, event: FirmwareEvent) {
+        if self.active.get(HartId::current()).load(Ordering::Relaxed) {
+            self.record_active(event);
+        }
+    }
+
+    #[inline(never)]
+    fn record_active(&self, event: FirmwareEvent) {
         self.per_hart.with(|state| state.record(event));
     }
 
     pub(super) fn reset_current(&self) {
-        self.per_hart.with(|state| *state = FirmwareCounters::new());
+        self.update(|state| *state = FirmwareCounters::new());
     }
 }
