@@ -7,7 +7,7 @@ use crate::{
     Result,
     boot::DeviceTreeView,
     irq,
-    memory::{LinkedImage, PhysAddr, RegRange, io_barrier},
+    memory::{PhysAddr, RegRange},
 };
 use csr::{
     Read,
@@ -51,32 +51,10 @@ impl SpacemitK3Soc {
         RegRange::from_start_len(PhysAddr::new(0xd850_0000), 0x8000)
     }
 
-    /// Publish firmware instructions before a secondary fetches its reset vector.
-    ///
-    /// The loader may leave code dirty in the boot hart's cache. A reset hart
-    /// fetches instructions before it can enable snooping in `prepare_memory`.
-    /// The [K3 CPU nodes](https://github.com/spacemit-com/linux-6.18/blob/0bef28bfeb51b20a62d82232de44556df942f4dc/arch/riscv/boot/dts/spacemit/k3-cpus.dtsi)
-    /// specify 64-byte Zicbom blocks.
-    pub fn prepare_reset_entry(self) -> Result<PhysAddr> {
-        let image = LinkedImage::current()?;
-        let text = image.range().start().as_usize()..image.rodata_start().as_usize();
-        io_barrier();
-        for addr in text.step_by(64) {
-            // SAFETY: The K3 AP supports Zicbom and the block belongs to
-            // the page-aligned, linked firmware text in RAM.
-            unsafe {
-                core::arch::asm!(
-                    ".option push",
-                    ".option arch, +zicbom",
-                    "cbo.clean 0({addr})",
-                    ".option pop",
-                    addr = in(reg) addr,
-                    options(nostack),
-                );
-            }
-        }
-        io_barrier();
-        Ok(PhysAddr::new(reset_entry as *const () as usize))
+    /// Secondary harts fetch this entry before enabling snooping, so the
+    /// loader must make the firmware visible to them before handoff.
+    pub fn reset_entry(self) -> PhysAddr {
+        PhysAddr::new(reset_entry_asm as *const () as usize)
     }
 
     /// Set up the boot hart before publishing the secondary reset vectors.
@@ -119,7 +97,7 @@ unsafe extern "C" fn prepare_memory() {
 }
 
 #[unsafe(naked)]
-unsafe extern "C" fn reset_entry() -> ! {
+unsafe extern "C" fn reset_entry_asm() -> ! {
     core::arch::naked_asm!(
         ".balign 4",
         ".option push",
