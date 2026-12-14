@@ -151,6 +151,7 @@ impl SupervisorRam {
     }
 
     /// Copies `output.len()` bytes starting at `offset` into `output`.
+    #[inline]
     pub fn read_bytes(self, offset: usize, output: &mut [u8]) -> Result<()> {
         let Some(start) = self.checked_start(offset, output.len())? else {
             return Ok(());
@@ -165,6 +166,7 @@ impl SupervisorRam {
     }
 
     /// Copies `input` into this region starting at `offset`.
+    #[inline]
     pub fn write_bytes(self, offset: usize, input: &[u8]) -> Result<()> {
         let Some(start) = self.checked_start(offset, input.len())? else {
             return Ok(());
