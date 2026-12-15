@@ -57,7 +57,11 @@ impl Lifecycle {
 
     #[inline]
     const fn can_receive_ipi(self) -> bool {
-        matches!(self, Self::StartedSupervisor | Self::Suspended)
+        // A waking hart can take a pending IPI once it returns to supervisor mode.
+        matches!(
+            self,
+            Self::StartedSupervisor | Self::Suspended | Self::ResumePending
+        )
     }
 }
 
