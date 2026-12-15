@@ -70,6 +70,30 @@ fn handle_supervisor_ipi(_hart: HartId) {
     ipi::set_supervisor_pending();
 }
 
+#[inline]
+fn send_supervisor_ipis(targets: impl IntoIterator<Item = HartId>) -> SbiRet {
+    let current = HartId::current();
+    let mut sent = 0;
+    let remote = targets.into_iter().filter(|&target| {
+        if target == current {
+            // A self-IPI raises SSIP without generating either cross-hart PMU event.
+            ipi::set_supervisor_pending();
+            false
+        } else {
+            sent += 1;
+            true
+        }
+    });
+    if ipi::send(IpiEvent::Supervisor, remote).is_err() {
+        return SbiRet::failed();
+    }
+    // Count logical remote sends even when a hardware notification is shared.
+    if sent != 0 {
+        pmu::record_many(FirmwareEvent::IpiSent, sent);
+    }
+    SbiRet::success(0)
+}
+
 impl Ipi for SbiIpi {
     #[inline]
     fn send_ipi(&self, hart_mask: HartMask) -> SbiRet {
@@ -82,22 +106,18 @@ impl Ipi for SbiIpi {
             else {
                 return SbiRet::invalid_param();
             };
-            pmu::record(FirmwareEvent::IpiSent);
             if !target.can_receive_ipi() {
                 return SbiRet::success(0);
             }
-            return ipi::send(IpiEvent::Supervisor, [target])
-                .map_or(SbiRet::failed(), |_| SbiRet::success(0));
+            return send_supervisor_ipis([target]);
         }
         let targets = match ValidatedHartMask::parse(hart_mask) {
             Ok(mask) => mask,
             Err(error) => return error,
         };
-        pmu::record(FirmwareEvent::IpiSent);
         if hart_mask.is_empty() {
             return SbiRet::success(0);
         }
-        ipi::send(IpiEvent::Supervisor, targets.active_targets())
-            .map_or(SbiRet::failed(), |_| SbiRet::success(0))
+        send_supervisor_ipis(targets.active_targets())
     }
 }
