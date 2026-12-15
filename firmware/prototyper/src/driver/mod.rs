@@ -4,3 +4,4 @@ pub(crate) mod cci;
 pub(crate) mod console;
 pub(crate) mod core_devices;
 pub(crate) mod reset;
+pub(crate) mod rpmi;
