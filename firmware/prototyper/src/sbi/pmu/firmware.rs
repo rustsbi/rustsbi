@@ -166,14 +166,14 @@ impl FirmwareCounters {
         Ok(())
     }
 
-    fn record(&mut self, event: FirmwareEvent) {
+    fn record(&mut self, event: FirmwareEvent, count: u64) {
         let mut active = self.active_mask;
         while active != 0 {
             let slot = active.trailing_zeros() as usize;
             active &= active - 1;
             let counter = &mut self.counters[slot];
             if counter.event == Some(event) {
-                counter.value = counter.value.wrapping_add(1);
+                counter.value = counter.value.wrapping_add(count);
             }
         }
     }
@@ -259,15 +259,15 @@ impl FirmwarePmu {
     }
 
     #[inline(always)]
-    pub(super) fn record(&self, event: FirmwareEvent) {
+    pub(super) fn record(&self, event: FirmwareEvent, count: u64) {
         if self.active.get(HartId::current()).load(Ordering::Relaxed) {
-            self.record_active(event);
+            self.record_active(event, count);
         }
     }
 
     #[inline(never)]
-    fn record_active(&self, event: FirmwareEvent) {
-        self.per_hart.with(|state| state.record(event));
+    fn record_active(&self, event: FirmwareEvent, count: u64) {
+        self.per_hart.with(|state| state.record(event, count));
     }
 
     pub(super) fn reset_current(&self) {

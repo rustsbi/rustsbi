@@ -34,8 +34,14 @@ static PMU: Once<PmuService> = Once::new();
 /// Records one occurrence of a standard SBI firmware event on the current hart.
 #[inline]
 pub(super) fn record(event: FirmwareEvent) {
+    record_many(event, 1);
+}
+
+/// Records multiple occurrences with a single access to the hart's counters.
+#[inline]
+pub(super) fn record_many(event: FirmwareEvent, count: u64) {
     if let Some(pmu) = PMU.get() {
-        pmu.firmware.record(event);
+        pmu.firmware.record(event, count);
     }
 }
 
