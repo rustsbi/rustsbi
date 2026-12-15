@@ -73,6 +73,22 @@ fn handle_supervisor_ipi(_hart: HartId) {
 impl Ipi for SbiIpi {
     #[inline]
     fn send_ipi(&self, hart_mask: HartMask) -> SbiRet {
+        // A concrete single-bit mask identifies one target without a topology scan.
+        let (bits, base) = hart_mask.into_inner();
+        if base != HartMask::IGNORE_MASK && bits.is_power_of_two() {
+            let Some(target) = base
+                .checked_add(bits.trailing_zeros() as usize)
+                .and_then(|raw| HartId::from_raw(raw).ok())
+            else {
+                return SbiRet::invalid_param();
+            };
+            pmu::record(FirmwareEvent::IpiSent);
+            if !target.can_receive_ipi() {
+                return SbiRet::success(0);
+            }
+            return ipi::send(IpiEvent::Supervisor, [target])
+                .map_or(SbiRet::failed(), |_| SbiRet::success(0));
+        }
         let targets = match ValidatedHartMask::parse(hart_mask) {
             Ok(mask) => mask,
             Err(error) => return error,

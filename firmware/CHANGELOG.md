@@ -83,6 +83,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Skip redundant hardware IPIs and avoid scanning harts for empty IPI masks.
 - Share Runtime warmboot for hart starts and non-retentive resumes, removing the resume check from ordinary SBI ecalls.
 - Reduce SBI call overhead for trap dispatch, timer programming, inactive firmware counters, SSE delivery and DBTR access.
+- Batch supervisor IPI notifications and send single-target IPIs without scanning the hart topology.
 - Refine SBI error reporting for hart start and suspend.
 - Use the never type for successful firmware resets.
 - Dispatch non-virtualized supervisor ecalls directly and reuse the saved supervisor XLEN.
