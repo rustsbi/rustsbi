@@ -236,7 +236,7 @@ fn build_firmware_reservation(
         parent.property(ranges_name, &[])?;
         parent.append_subtree(&child);
         parent.end_node();
-        (edits.root_end, parent.into_bytes())
+        (edits.root_child_offset, parent.into_bytes())
     };
 
     Ok((insertion_offset, insertion, extra_strings.into_bytes()))

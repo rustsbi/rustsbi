@@ -63,7 +63,7 @@ impl ValidationNode {
 
 /// Offsets and format facts needed by the two supported next-stage edits.
 pub(crate) struct EditPlan {
-    pub(crate) root_end: usize,
+    pub(crate) root_child_offset: usize,
     pub(crate) root_cells: CellCounts,
     pub(crate) reserved_memory: Option<ReservedMemory>,
     pub(crate) reservation_exists: bool,
@@ -92,7 +92,7 @@ struct OpenNode {
 struct EditPlanner {
     stack: Vec<OpenNode>,
     path: String,
-    root_end: Option<usize>,
+    root_child_offset: Option<usize>,
     root_cells: Option<CellCounts>,
     reserved_memory: Option<ReservedMemory>,
     reservation_exists: bool,
@@ -126,7 +126,7 @@ impl EditPlanner {
         Self {
             stack: Vec::new(),
             path: String::new(),
-            root_end: None,
+            root_child_offset: None,
             root_cells: None,
             reserved_memory: None,
             reservation_exists: false,
@@ -141,7 +141,7 @@ impl EditPlanner {
         hidden_node_paths: &[&str],
         reservation_name: Option<&str>,
     ) -> Result<()> {
-        if self.root_end.is_some() {
+        if self.root_cells.is_some() {
             return Err(Error::InvalidFdt);
         }
         let is_root = self.stack.is_empty();
@@ -158,8 +158,12 @@ impl EditPlanner {
             }
             self.path.push_str(name);
         }
-        let is_reserved_memory =
-            self.stack.len() == 1 && name.split('@').next() == Some("reserved-memory");
+        let is_root_child = self.stack.len() == 1;
+        if is_root_child {
+            // Let early /reserved-memory lookups skip the other subtrees.
+            self.root_child_offset.get_or_insert(start);
+        }
+        let is_reserved_memory = is_root_child && name.split('@').next() == Some("reserved-memory");
         let is_reservation = self
             .stack
             .last()
@@ -215,7 +219,7 @@ impl EditPlanner {
             if !self.stack.is_empty() {
                 return Err(Error::InvalidFdt);
             }
-            self.root_end = Some(token_offset);
+            self.root_child_offset.get_or_insert(token_offset);
             self.root_cells = Some(cells);
         }
         Ok(())
@@ -226,7 +230,7 @@ impl EditPlanner {
             return Err(Error::InvalidFdt);
         }
         Ok(EditPlan {
-            root_end: self.root_end.ok_or(Error::InvalidFdt)?,
+            root_child_offset: self.root_child_offset.ok_or(Error::InvalidFdt)?,
             root_cells: self.root_cells.ok_or(Error::InvalidFdt)?,
             reserved_memory: self.reserved_memory,
             reservation_exists: self.reservation_exists,
