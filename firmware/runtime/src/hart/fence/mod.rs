@@ -12,7 +12,7 @@ use riscv_csr_spec::standard::isa::{
 
 use crate::{Error, Result, instruction};
 
-pub use flusher::{flush_remote, set_observer};
+pub use flusher::{flush_remote, set_observer, set_remote_observer};
 pub(crate) use flusher::{handle_ipi, init_remote};
 pub use hw::current_guest_vmid;
 pub(crate) use hw::init_current_hypervisor;
