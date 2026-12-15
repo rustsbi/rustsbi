@@ -168,10 +168,11 @@ impl FenceFlusher {
             return false;
         }
         let mut dispatch_failed = false;
+        let mut sent = 0;
 
         for target in targets {
             if target == requester {
-                if execute_local(op).is_err() {
+                if op.execute().is_err() {
                     dispatch_failed = true;
                 }
                 continue;
@@ -180,6 +181,10 @@ impl FenceFlusher {
                 dispatch_failed = true;
                 break;
             }
+            sent += 1;
+        }
+        if sent != 0 {
+            pmu::record_many(super::sent_event(op), sent);
         }
 
         // Always wait for targets already dispatched before reporting any error.
@@ -218,6 +223,9 @@ impl FenceFlusher {
         };
         if cancelled {
             outgoing.complete_target(false);
+        } else {
+            // The remote hart already consumed the request despite the IPI error.
+            pmu::record(super::sent_event(op));
         }
         false
     }
@@ -226,7 +234,8 @@ impl FenceFlusher {
         let Some(request) = self.mailboxes.get(hart).incoming.0.lock().pop() else {
             return false;
         };
-        let success = execute_local(request.op).is_ok();
+        pmu::record(super::received_event(request.op));
+        let success = request.op.execute().is_ok();
         self.mailboxes
             .get(request.requester)
             .outgoing
@@ -241,10 +250,4 @@ fn handle_ipi(hart: HartId) {
         return;
     };
     while flusher.run_one_pending(hart) {}
-}
-
-pub(super) fn execute_local(op: FenceOp) -> Result<()> {
-    op.execute()?;
-    pmu::record(super::received_event(op));
-    Ok(())
 }
