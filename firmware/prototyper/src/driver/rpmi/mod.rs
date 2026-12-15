@@ -68,7 +68,6 @@ pub(crate) fn init(
 
 impl RpmiBus {
     /// Finds the enabled FDT service node bound to this controller and `group`.
-    #[allow(dead_code)]
     pub(crate) fn find_service_node<'view, 'tree>(
         &self,
         fdt: &'view DeviceTreeView<'tree>,
@@ -116,7 +115,6 @@ impl RpmiBus {
         self.channel.response_words()
     }
 
-    #[allow(dead_code)]
     pub(crate) fn notify(&self) -> Result<()> {
         self.channel.notify()
     }

@@ -239,8 +239,8 @@ struct ReportItem {
 }
 
 const REQUIRED_VIRT_EXTENSIONS: &[&str] = &[
-    "base", "time", "spi", "rfnc", "hsm", "srst", "pmu", "dbcn", "susp", "sta", "fwft",
-    "dbtr", "mpxy",
+    "base", "time", "spi", "rfnc", "hsm", "srst", "pmu", "dbcn", "susp", "sta", "fwft", "dbtr",
+    "mpxy",
 ];
 
 const REQUIRED_VIRT_CHECKS: &[&str] = &[
