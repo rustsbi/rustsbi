@@ -10,7 +10,6 @@ use super::{HartId, hart_local, stage::StageEntry, topology, wakeup};
 use crate::{
     Error, Result, instruction, ipi, irq,
     memory::{PhysAddr, SupervisorMap},
-    pmp::PmpLayout,
     sync::SpinLock,
 };
 
@@ -171,8 +170,7 @@ impl HartId {
 
     /// Requests that a stopped hart enter S-mode with its hart ID and `opaque` in `a0`/`a1`.
     pub fn start(self, start_addr: PhysAddr, opaque: usize) -> Result<()> {
-        let pmp = PmpLayout::get().ok_or(Error::InvalidState)?;
-        SupervisorMap::get()?.validate_entry(start_addr, pmp)?;
+        SupervisorMap::get()?.validate_entry(start_addr)?;
         let entry = StageEntry::supervisor(start_addr, opaque);
         let slot = HART_STATE.get(self);
         slot.stage_start(entry)?;
@@ -259,8 +257,7 @@ pub fn suspend_non_retentive(resume_addr: PhysAddr, opaque: usize, on_resume: fn
     if slot.lifecycle() != Lifecycle::StartedSupervisor {
         return Err(Error::InvalidState);
     }
-    let pmp = PmpLayout::get().ok_or(Error::InvalidState)?;
-    SupervisorMap::get()?.validate_entry(resume_addr, pmp)?;
+    SupervisorMap::get()?.validate_entry(resume_addr)?;
     prepare_suspend(&irq)?;
 
     slot.set_lifecycle(Lifecycle::Suspended);

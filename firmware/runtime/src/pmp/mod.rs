@@ -1,4 +1,4 @@
-//! Physical memory protection (PMP) planning, layout publication, and application.
+//! Physical memory protection (PMP) planning and application.
 
 mod hw;
 
@@ -11,7 +11,6 @@ use crate::{
     Error, Result, instruction,
     irq::DisabledLocalIrqGuard,
     memory::{PhysAddr, PhysAddrRange, PhysicalMemoryMap},
-    sync::Once,
 };
 
 /// A 4-byte-aligned half-open physical region `[start, end)` representable in PMP.
@@ -38,15 +37,13 @@ impl PmpRegion {
     }
 }
 
-/// Published immutable PMP protection layout shared across every hart.
+/// Immutable PMP layout owned by the shared [`SupervisorMap`](crate::memory::SupervisorMap).
 pub(crate) struct PmpLayout {
     firmware_start: PhysAddr,
     rodata_start: PhysAddr,
     firmware_end: PhysAddr,
     denied: Vec<PmpRegion>,
 }
-
-static PMP_LAYOUT: Once<PmpLayout> = Once::new();
 
 impl PmpLayout {
     /// Validates firmware bounds, optional alias mirror, and S/U-mode deny ranges,
@@ -103,26 +100,6 @@ impl PmpLayout {
             },
             native_denied,
         ))
-    }
-
-    /// Validates this hart's PMP capabilities, applies the layout, and publishes it once.
-    ///
-    /// # Safety
-    ///
-    /// Run on the coldboot hart under the startup and failure requirements of
-    /// [`Self::apply_current_hart`].
-    pub(crate) unsafe fn publish(self, irq: &DisabledLocalIrqGuard) -> Result<&'static Self> {
-        PMP_LAYOUT.try_init_with(|| {
-            // SAFETY: The caller establishes coldboot PMP ownership and keeps
-            // trap recovery active while this hart probes and applies its layout.
-            unsafe { self.apply_current_hart(irq)? };
-            Ok(self)
-        })
-    }
-
-    /// Returns the published PMP layout, if coldboot has finalized PMP.
-    pub(crate) fn get() -> Option<&'static Self> {
-        PMP_LAYOUT.get()
     }
 
     /// Reports whether S/U-mode instruction fetch is permitted at `address`.

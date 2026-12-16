@@ -10,7 +10,7 @@ use crate::{
     hart::{self, IsaExtensions},
     irq::DisabledLocalIrqGuard,
     memory::{LinkedImage, PhysAddr, PhysAddrRange, PhysicalMemoryMap},
-    pmp::{PmpCapabilities, PmpLayout},
+    pmp::PmpCapabilities,
 };
 
 /// Validated target privilege mode and physical entry address for the next stage.
@@ -151,21 +151,16 @@ impl BootInfo {
             }
         }
 
-        let rodata_start = LinkedImage::current()?.rodata_start();
-        let (layout, extra_denied) = PmpLayout::plan(
-            &self.memory,
-            rodata_start,
+        let supervisor_map = self.memory.supervisor_map(
+            self.device_tree.mapped_rom()?,
+            LinkedImage::current()?.rodata_start(),
             &handoff.pmp_deny,
             handoff.firmware_alias_offset,
         )?;
         // SAFETY: Coldboot owns the PMP prefix and TOR bounds. Startup trap
         // recovery is installed, IRQs are masked, MPRV is clear, and errors
         // stop coldboot.
-        unsafe { layout.publish(irq)? };
-
-        let mapped_rom = self.device_tree.mapped_rom()?;
-        let supervisor_map = self.memory.supervisor_map(mapped_rom, &extra_denied)?;
-        supervisor_map.publish()?;
+        unsafe { supervisor_map.publish(irq)? };
 
         let hidden_paths: Vec<&str> = handoff
             .hidden_fdt_nodes

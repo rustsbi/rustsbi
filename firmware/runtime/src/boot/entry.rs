@@ -14,8 +14,8 @@ use crate::{
     hart::{self, IsaExtensions, fence, pmu},
     instruction, ipi,
     irq::DisabledLocalIrqGuard,
-    memory::{MmioAllocator, PhysAddr, PhysAddrRange, PhysicalMemoryMap},
-    pmp::{PmpCapabilities, PmpLayout},
+    memory::{MmioAllocator, PhysAddr, PhysAddrRange, PhysicalMemoryMap, SupervisorMap},
+    pmp::PmpCapabilities,
     sync::{Once, SpinLock},
     timer, trap,
 };
@@ -208,8 +208,9 @@ unsafe fn run_warmboot(irq: &DisabledLocalIrqGuard) {
     // hart owns its PMP prefix and TOR bounds, stays in M-mode with MPRV clear,
     // and stops if PMP programming fails.
     unsafe {
-        PmpLayout::get()
-            .expect("PMP layout published during coldboot")
+        SupervisorMap::get()
+            .expect("supervisor map published during coldboot")
+            .pmp()
             .apply_current_hart(irq)
             .expect("could not apply PMP layout on warmboot hart");
     }
