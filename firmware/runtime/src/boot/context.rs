@@ -10,7 +10,7 @@ use crate::{
     hart::{self, IsaExtensions},
     irq::DisabledLocalIrqGuard,
     memory::{LinkedImage, PhysAddr, PhysAddrRange, PhysicalMemoryMap},
-    pmp::PmpLayout,
+    pmp::{PmpCapabilities, PmpLayout},
 };
 
 /// Validated target privilege mode and physical entry address for the next stage.
@@ -68,7 +68,24 @@ impl ColdbootHandoff {
         }
     }
 
-    /// Denies S/U-mode access to `range` in the final PMP layout.
+    /// Minimum PMP alignment in bytes on the boot hart.
+    ///
+    /// Returns [`Error::InvalidState`] before capability discovery.
+    pub fn pmp_granularity(&self) -> Result<u64> {
+        Ok(PmpCapabilities::current()?.granularity())
+    }
+
+    /// Checks the range against this hart's grain and address width before
+    /// recording it. Only board policy can authorize a larger window.
+    /// Finalization checks firmware and alias overlap and the total slot budget.
+    /// An invalid range leaves the handoff unchanged.
+    pub fn try_deny_pmp(&mut self, range: PhysAddrRange) -> Result<()> {
+        PmpCapabilities::current()?.validate_range(range)?;
+        self.deny_pmp(range);
+        Ok(())
+    }
+
+    /// Records an S/U-mode deny range, deferring validation to finalization.
     pub fn deny_pmp(&mut self, range: PhysAddrRange) {
         self.pmp_deny.push(range);
     }

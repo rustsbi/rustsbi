@@ -1,8 +1,8 @@
-//! Startup-only PMP probing and programming. Probed slots are overwritten, not restored.
+//! Startup-only PMP capability discovery and layout installation.
 //!
 //! See the [RISC-V PMP specification](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#pmp).
 
-use core::mem::size_of;
+use core::mem::{ManuallyDrop, size_of};
 
 use csr::{
     Read,
@@ -10,28 +10,54 @@ use csr::{
 };
 
 use super::PmpRegion;
-use crate::{Error, Result, memory::PhysAddr};
+use crate::{
+    Error, Result,
+    hart::{hart_local, local},
+    memory::{PhysAddr, PhysAddrRange},
+    sync::Once,
+};
 
 /// Exclusive architectural physical address limit (RV32: 34 bits, RV64: 56 bits).
 pub(super) const MAX_PMP_ADDR: u64 = if usize::BITS == 32 { 1 << 34 } else { 1 << 56 };
 const PMP_ADDR_MASK: usize = ((MAX_PMP_ADDR - 1) >> 2) as usize;
 const MAX_SLOTS: u8 = 64;
 
+hart_local! {
+    static PMP_CAPABILITIES: ManuallyDrop<Once<PmpCapabilities>> = ManuallyDrop::new(Once::new());
+}
+
 /// Limits derived from this hart's OFF and NAPOT `pmpaddr0` readbacks.
-pub(super) struct PmpCapabilities {
+pub(crate) struct PmpCapabilities {
     grain_bytes: u64,
     addr_mask: usize,
     napot_read_mask: usize,
 }
 
 impl PmpCapabilities {
-    /// Takes over entry zero to determine address width, grain, and NAPOT readback mask.
+    pub(crate) fn current() -> Result<&'static Self> {
+        if !local::is_ready() {
+            return Err(Error::InvalidState);
+        }
+        PMP_CAPABILITIES.current().get().ok_or(Error::InvalidState)
+    }
+
+    pub(crate) fn granularity(&self) -> u64 {
+        self.grain_bytes
+    }
+
+    pub(crate) fn validate_range(&self, range: PhysAddrRange) -> Result<()> {
+        self.slots_needed(PmpRegion::from_range(range)).map(|_| ())
+    }
+
+    /// Caches this hart's grain, address width and NAPOT readback mask.
+    /// Recheck the security configuration on every installation, including reset re-entry.
     ///
     /// # Safety
     ///
-    /// Uphold [`super::PmpLayout::apply_current_hart`]'s startup contract through
-    /// programming and the final translation synchronization, even on error.
-    pub(super) unsafe fn probe() -> Result<Self> {
+    /// The current hart's local storage must be ready. Uphold the startup
+    /// contract of [`super::PmpLayout::apply_current_hart`] and synchronize
+    /// translations after probing, including on failure.
+    pub(crate) unsafe fn init_current() -> Result<&'static Self> {
         // SAFETY: Startup installed machine trap recovery. An absent mseccfg
         // traps; MML and MMWP would invalidate our base-PMP access assumptions.
         if unsafe { machine::Mseccfg::try_read() }
@@ -40,13 +66,18 @@ impl PmpCapabilities {
             return Err(Error::NotSupported);
         }
 
-        // SAFETY: Entry zero is always part of the firmware's leading TOR pair.
-        let off_mask = unsafe { probe_slot(0)? };
-        let (off_g, addr_mask) = Self::addr_mask_from_off(off_mask)?;
-        // SAFETY: Slot 0 is owned and unlocked; MML/MMWP/MPRV are clear so a
-        // temporary unlocked NAPOT entry does not restrict M-mode accesses.
-        let napot_mask = unsafe { probe_napot_slot0(addr_mask)? };
-        Self::from_probe_masks(off_g, addr_mask, napot_mask)
+        PMP_CAPABILITIES.current().try_call_once(|| {
+            // SAFETY: Firmware owns slot zero and the following TOR bound.
+            // MML/MMWP/MPRV are clear, so a temporary unlocked NAPOT entry
+            // does not restrict M-mode accesses. Restore it after both probes.
+            unsafe {
+                probe_slot(0, |off_mask| {
+                    let (off_g, addr_mask) = Self::addr_mask_from_off(off_mask)?;
+                    let napot_mask = probe_napot_slot0(addr_mask)?;
+                    Self::from_probe_masks(off_g, addr_mask, napot_mask)
+                })
+            }
+        })
     }
 
     fn addr_mask_from_off(off_mask: usize) -> Result<(u32, usize)> {
@@ -56,7 +87,7 @@ impl PmpCapabilities {
         // OFF masks the low G bits. NAPOT can use the entire implemented width.
         let off_g = off_mask.trailing_zeros();
         let addr_mask = off_mask | ((1usize << off_g) - 1);
-        if addr_mask & addr_mask.wrapping_add(1) != 0 || addr_mask > PMP_ADDR_MASK {
+        if addr_mask & addr_mask.wrapping_add(1) != 0 || addr_mask as u64 >= MAX_PMP_ADDR >> 2 {
             return Err(Error::NotSupported);
         }
         Ok((off_g, addr_mask))
@@ -139,24 +170,26 @@ fn napot_addr(region: PmpRegion) -> Option<usize> {
 pub(super) struct PmpWriter {
     next: u8,
     slots: u8,
-    caps: PmpCapabilities,
+    caps: &'static PmpCapabilities,
 }
 
 impl PmpWriter {
-    /// Probes only the remaining slots needed by the validated layout.
+    /// Prepares only the slots needed by the validated layout.
     ///
     /// # Safety
     ///
-    /// Continue the same startup operation as [`PmpCapabilities::probe`] on
-    /// this hart. Runtime must own the requested prefix and its TOR dependencies.
-    pub(super) unsafe fn new(caps: PmpCapabilities, slots: u8) -> Result<Self> {
+    /// Use the current hart's capabilities. Runtime must own the requested
+    /// prefix and its TOR dependencies.
+    pub(super) unsafe fn new(caps: &'static PmpCapabilities, slots: u8) -> Result<Self> {
         if slots > MAX_SLOTS {
             return Err(Error::Failed);
         }
         for index in 1..slots {
-            // SAFETY: Startup owns this prefix; entry zero was probed already.
-            unsafe { probe_slot(index)? };
+            // SAFETY: Startup owns this prefix and its TOR dependencies.
+            unsafe { probe_slot(index, |_| Ok(()))? };
         }
+        // SAFETY: Slot one is now OFF. The capability probe restored slot zero.
+        unsafe { set_cfg(0, PmpEntry::from_bits_truncate(0))? };
         Ok(Self {
             next: 0,
             slots,
@@ -243,7 +276,7 @@ impl PmpWriter {
             locked: false,
         };
         let expected = self.caps.expected_readback(range, addr)?;
-        // SAFETY: The probe left this owned slot OFF. MPRV remains clear and
+        // SAFETY: The writer left this owned slot OFF. MPRV remains clear and
         // no lower-mode access can rely on the intermediate configuration.
         unsafe {
             write_addr(index, addr)?;
@@ -279,14 +312,16 @@ unsafe fn probe_napot_slot0(addr_mask: usize) -> Result<usize> {
     }
 }
 
-/// Leaves an owned slot OFF with its implemented address bits set.
+/// Passes the OFF mask to `probe` while the slot is still unlocked and OFF.
+/// Restore entry zero before board policy runs, even if probing fails.
+/// Installation takes over the remaining slots.
 ///
 /// # Safety
 ///
 /// Startup must own this slot and any following TOR dependency, with base
 /// PMP semantics, MPRV clear, IRQs masked and machine trap recovery installed.
 /// Do not resume lower modes until the complete layout is installed and fenced.
-unsafe fn probe_slot(index: u8) -> Result<usize> {
+unsafe fn probe_slot<T>(index: u8, probe: impl FnOnce(usize) -> Result<T>) -> Result<T> {
     // SAFETY: The startup recovery ABI covers absent PMP CSRs. A locked TOR
     // successor also locks this address, even outside the requested prefix.
     unsafe {
@@ -295,15 +330,28 @@ unsafe fn probe_slot(index: u8) -> Result<usize> {
         {
             return Err(Error::NotSupported);
         }
-        // set_cfg rejects locked entries before writing. M-mode does not
-        // depend on a temporary rule; startup will replace it or stop.
+        let saved = if index == 0 {
+            Some((read_cfg(index)?, read_addr(index)?))
+        } else {
+            None
+        };
         set_cfg(index, PmpEntry::from_bits_truncate(0))?;
-        write_addr(index, PMP_ADDR_MASK)?;
-        let mask = read_addr(index)?;
-        if mask == 0 {
-            return Err(Error::NotSupported);
+        let result = write_addr(index, PMP_ADDR_MASK)
+            .and_then(|()| read_addr(index))
+            .and_then(|mask| {
+                if mask == 0 {
+                    return Err(Error::NotSupported);
+                }
+                probe(mask)
+            });
+        if let Some((entry, addr)) = saved {
+            write_addr(index, addr)?;
+            set_cfg(index, entry)?;
+            if read_addr(index)? != addr {
+                return Err(Error::Failed);
+            }
         }
-        Ok(mask)
+        result
     }
 }
 

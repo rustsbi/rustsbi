@@ -15,7 +15,7 @@ use crate::{
     instruction, ipi,
     irq::DisabledLocalIrqGuard,
     memory::{MmioAllocator, PhysAddr, PhysAddrRange, PhysicalMemoryMap},
-    pmp::PmpLayout,
+    pmp::{PmpCapabilities, PmpLayout},
     sync::{Once, SpinLock},
     timer, trap,
 };
@@ -174,6 +174,12 @@ unsafe fn run_coldboot(cold_boot: ColdbootFn, warm_boot: WarmbootFn, irq: &Disab
         MmioAllocator::open(inputs.memory.available_mmio_space(&mmio_excluded));
     }
     pmu::init_current(irq).expect("coldboot PMU initialization failed");
+
+    // SAFETY: Coldboot owns the PMP prefix with trap recovery active, MPRV
+    // clear and IRQs masked. Synchronize even if the probe fails.
+    let caps = unsafe { PmpCapabilities::init_current() };
+    instruction::synchronize_translations(irq);
+    caps.expect("could not probe boot hart PMP");
 
     let boot_info = BootInfo::new(inputs.device_tree, inputs.memory, inputs.next_stage);
     let handoff = cold_boot(&boot_info);

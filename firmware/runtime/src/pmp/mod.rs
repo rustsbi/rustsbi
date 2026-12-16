@@ -2,6 +2,8 @@
 
 mod hw;
 
+pub(crate) use hw::PmpCapabilities;
+
 use alloc::vec::Vec;
 use csr::standard::isa::privileged::machine::PmpPermission;
 
@@ -138,7 +140,7 @@ impl PmpLayout {
     /// Run in M-mode with trap recovery installed, `MPRV` clear and local IRQs
     /// masked. Own the leading entries needed by this layout and any dependent
     /// TOR boundary. Live firmware accesses must not rely on intermediate PMP
-    /// settings. Probing overwrites the prefix; on failure stop this hart
+    /// settings. Installation overwrites the prefix; on failure stop this hart
     /// without entering a lower privilege mode.
     pub(crate) unsafe fn apply_current_hart(&self, irq: &DisabledLocalIrqGuard) -> Result<()> {
         use PmpPermission::{None as Deny, R, Rwx};
@@ -148,8 +150,8 @@ impl PmpLayout {
             // quiescent. Validate all bounds and reserve exactly the entries
             // used below before installing any permissions.
             unsafe {
-                let caps = hw::PmpCapabilities::probe()?;
-                let slots = self.validate_for_hart(&caps)?;
+                let caps = PmpCapabilities::init_current()?;
+                let slots = self.validate_for_hart(caps)?;
                 let mut writer = hw::PmpWriter::new(caps, slots)?;
                 writer.set_tor_base(self.firmware_start)?;
                 writer.push_tor(self.rodata_start, R)?;
@@ -165,7 +167,7 @@ impl PmpLayout {
         result
     }
 
-    fn validate_for_hart(&self, caps: &hw::PmpCapabilities) -> Result<u8> {
+    fn validate_for_hart(&self, caps: &PmpCapabilities) -> Result<u8> {
         caps.validate_tor_bound(self.firmware_start.as_u64())?;
         caps.validate_tor_bound(self.rodata_start.as_u64())?;
         caps.validate_tor_bound(self.firmware_end.as_u64())?;
