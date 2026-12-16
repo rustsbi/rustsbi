@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use csr::standard::isa::privileged::machine::PmpPermission;
 
 use crate::{
-    Error, Result,
+    Error, Result, instruction,
     irq::DisabledLocalIrqGuard,
     memory::{PhysAddr, PhysAddrRange, PhysicalMemoryMap},
     sync::Once,
@@ -14,9 +14,9 @@ use crate::{
 
 /// A 4-byte-aligned half-open physical region `[start, end)` representable in PMP.
 #[derive(Clone, Copy)]
-pub(super) struct PmpRegion {
-    pub(super) start: u64,
-    pub(super) end: u64,
+struct PmpRegion {
+    start: u64,
+    end: u64,
 }
 
 impl PmpRegion {
@@ -103,31 +103,19 @@ impl PmpLayout {
         ))
     }
 
-    /// Validates hardware PMP capacity on the boot hart, publishes this layout
-    /// once, and applies it to the boot hart.
+    /// Validates this hart's PMP capabilities, applies the layout, and publishes it once.
     ///
     /// # Safety
     ///
-    /// Run on the coldboot hart in M-mode while owning unlocked PMP entries and
-    /// keeping live firmware accesses valid.
+    /// Run on the coldboot hart under the startup and failure requirements of
+    /// [`Self::apply_current_hart`].
     pub(crate) unsafe fn publish(self, irq: &DisabledLocalIrqGuard) -> Result<&'static Self> {
-        let needed: usize = 3
-            + self
-                .denied
-                .iter()
-                .copied()
-                .map(hw::slots_needed)
-                .sum::<usize>()
-            + 1;
-        // SAFETY: Coldboot owns unlocked PMP CSRs with local IRQs masked.
-        let available = unsafe { hw::writable_slot_count(irq) };
-        if needed > available {
-            return Err(Error::Failed);
-        }
-        let layout = PMP_LAYOUT.init(self)?;
-        // SAFETY: Entries were validated against hardware capacity on this hart.
-        unsafe { layout.apply_current_hart(irq) };
-        Ok(layout)
+        PMP_LAYOUT.try_init_with(|| {
+            // SAFETY: The caller establishes coldboot PMP ownership and keeps
+            // trap recovery active while this hart probes and applies its layout.
+            unsafe { self.apply_current_hart(irq)? };
+            Ok(self)
+        })
     }
 
     /// Returns the published PMP layout, if coldboot has finalized PMP.
@@ -143,27 +131,51 @@ impl PmpLayout {
         !in_firmware && !in_denied
     }
 
-    /// Programs this published layout into the current hart's PMP CSRs.
+    /// Validates and programs this layout into the current hart's PMP CSRs.
     ///
     /// # Safety
     ///
-    /// Run in M-mode during hart startup with `MPRV` clear while owning the
-    /// leading unlocked PMP entries.
-    pub(crate) unsafe fn apply_current_hart(&self, irq: &DisabledLocalIrqGuard) {
+    /// Run in M-mode with trap recovery installed, `MPRV` clear and local IRQs
+    /// masked. Own the leading entries needed by this layout and any dependent
+    /// TOR boundary. Live firmware accesses must not rely on intermediate PMP
+    /// settings. Probing overwrites the prefix; on failure stop this hart
+    /// without entering a lower privilege mode.
+    pub(crate) unsafe fn apply_current_hart(&self, irq: &DisabledLocalIrqGuard) -> Result<()> {
         use PmpPermission::{None as Deny, R, Rwx};
 
-        let mut writer = hw::PmpWriter::new();
-        // SAFETY: Coldboot validated slot capacity and owns these PMP CSRs.
-        unsafe {
-            writer.set_tor_base(self.firmware_start);
-            writer.push_tor(self.rodata_start, R);
-            writer.push_tor(self.firmware_end, Deny);
-            for &region in &self.denied {
-                writer.push_region(region, Deny);
+        let result = (|| {
+            // SAFETY: Startup owns the prefix on this hart and keeps lower modes
+            // quiescent. Validate all bounds and reserve exactly the entries
+            // used below before installing any permissions.
+            unsafe {
+                let caps = hw::PmpCapabilities::probe()?;
+                let slots = self.validate_for_hart(&caps)?;
+                let mut writer = hw::PmpWriter::new(caps, slots)?;
+                writer.set_tor_base(self.firmware_start)?;
+                writer.push_tor(self.rodata_start, R)?;
+                writer.push_tor(self.firmware_end, Deny)?;
+                for &region in &self.denied {
+                    writer.push_region(region, Deny)?;
+                }
+                writer.push_full_space(Rwx)
             }
-            writer.push_full_space(Rwx);
-        }
-        writer.finish(irq);
+        })();
+        // Probing itself modifies PMP, even when layout validation fails.
+        instruction::synchronize_translations(irq);
+        result
+    }
+
+    fn validate_for_hart(&self, caps: &hw::PmpCapabilities) -> Result<u8> {
+        caps.validate_tor_bound(self.firmware_start.as_u64())?;
+        caps.validate_tor_bound(self.rodata_start.as_u64())?;
+        caps.validate_tor_bound(self.firmware_end.as_u64())?;
+
+        // Three firmware bounds and the final catch-all are always present.
+        self.denied.iter().try_fold(4u8, |slots, &region| {
+            slots
+                .checked_add(caps.slots_needed(region)?)
+                .ok_or(Error::Failed)
+        })
     }
 }
 

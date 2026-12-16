@@ -1,250 +1,306 @@
-//! RISC-V PMP register probing, NAPOT/TOR encoding, and sequential programming.
+//! Startup-only PMP probing and programming. Probed slots are overwritten, not restored.
 //!
-//! Follows the [RISC-V PMP specification](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#pmp).
+//! See the [RISC-V PMP specification](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#pmp).
 
-use csr::standard::isa::privileged::machine::{self, PmpEntry, PmpPermission, PmpRange};
+use core::mem::size_of;
 
-use super::PmpRegion;
-use crate::{instruction, irq::DisabledLocalIrqGuard, memory::PhysAddr};
-
-/// Exclusive upper bound of physical addresses representable in `pmpaddr` (34-bit on RV32, 56-bit on RV64).
-pub(super) const MAX_PMP_ADDR: u64 = if usize::BITS == 32 {
-    1u64 << 34
-} else {
-    1u64 << 56
+use csr::{
+    Read,
+    standard::isa::privileged::machine::{self, PmpEntry, PmpPermission, PmpRange},
 };
 
-/// Returns how many PMP entries `region` requires (1 for NAPOT, 2 for TOR).
-pub(super) fn slots_needed(region: PmpRegion) -> usize {
-    if encode_napot(region).is_some() { 1 } else { 2 }
+use super::PmpRegion;
+use crate::{Error, Result, memory::PhysAddr};
+
+/// Exclusive architectural physical address limit (RV32: 34 bits, RV64: 56 bits).
+pub(super) const MAX_PMP_ADDR: u64 = if usize::BITS == 32 { 1 << 34 } else { 1 << 56 };
+const PMP_ADDR_MASK: usize = ((MAX_PMP_ADDR - 1) >> 2) as usize;
+const MAX_SLOTS: u8 = 64;
+
+/// Limits derived from this hart's OFF-mode `pmpaddr0` readback.
+pub(super) struct PmpCapabilities {
+    grain_bytes: u64,
+    addr_mask: usize,
 }
 
-/// Encodes `region` as a single `pmpaddr` NAPOT word when aligned and power-of-two sized.
-pub(super) fn encode_napot(region: PmpRegion) -> Option<usize> {
-    let size = region.end.checked_sub(region.start)?;
-    if size < 8 || !size.is_power_of_two() || (region.start & (size - 1)) != 0 {
-        return None;
+impl PmpCapabilities {
+    /// Takes over entry zero to determine address width and grain.
+    ///
+    /// # Safety
+    ///
+    /// Uphold [`super::PmpLayout::apply_current_hart`]'s startup contract through
+    /// programming and the final translation synchronization, even on error.
+    pub(super) unsafe fn probe() -> Result<Self> {
+        // SAFETY: Startup installed machine trap recovery. An absent mseccfg
+        // traps; MML and MMWP would invalidate our base-PMP access assumptions.
+        if unsafe { machine::Mseccfg::try_read() }
+            .is_ok_and(|cfg| cfg.get(machine::Mseccfg::MML) || cfg.get(machine::Mseccfg::MMWP))
+        {
+            return Err(Error::NotSupported);
+        }
+
+        // SAFETY: Entry zero is always part of the firmware's leading TOR pair.
+        let mask = unsafe { probe_slot(0)? };
+        // OFF masks the low G bits. NAPOT can use the entire implemented width.
+        let g = mask.trailing_zeros();
+        let addr_mask = mask | ((1usize << g) - 1);
+        if addr_mask & addr_mask.wrapping_add(1) != 0 || addr_mask > PMP_ADDR_MASK {
+            return Err(Error::NotSupported);
+        }
+        Ok(Self {
+            grain_bytes: 1u64 << (g + 2),
+            addr_mask,
+        })
     }
-    if region.end > MAX_PMP_ADDR {
+
+    pub(super) fn validate_tor_bound(&self, bound: u64) -> Result<()> {
+        if !bound.is_multiple_of(self.grain_bytes) {
+            return Err(Error::InvalidParam);
+        }
+        if bound >> 2 > self.addr_mask as u64 {
+            return Err(Error::InvalidAddress);
+        }
+        Ok(())
+    }
+
+    /// A NAPOT range can end at the address limit; a TOR upper bound cannot.
+    pub(super) fn slots_needed(&self, region: PmpRegion) -> Result<u8> {
+        self.validate_tor_bound(region.start)?;
+        if napot_addr(region).is_some() {
+            if region.end - region.start < self.grain_bytes {
+                return Err(Error::InvalidParam);
+            }
+            if (region.end - 1) >> 2 > self.addr_mask as u64 {
+                return Err(Error::InvalidAddress);
+            }
+            Ok(1)
+        } else {
+            self.validate_tor_bound(region.end)?;
+            Ok(2)
+        }
+    }
+}
+
+fn napot_addr(region: PmpRegion) -> Option<usize> {
+    let size = region.end.checked_sub(region.start)?;
+    if size < 8 || !size.is_power_of_two() || !region.start.is_multiple_of(size) {
         return None;
     }
     usize::try_from((region.start >> 2) | ((size >> 3) - 1)).ok()
 }
 
-/// Probes how many leading PMP entries starting at slot 0 are implemented and writable.
-///
-/// # Safety
-///
-/// Run in M-mode with `MPRV` clear and local interrupts masked.
-pub(super) unsafe fn writable_slot_count(_irq: &DisabledLocalIrqGuard) -> usize {
-    let mut count = 0usize;
-    for index in 0..64u8 {
-        // SAFETY: Caller guarantees M-mode ownership with local IRQs masked.
-        if !unsafe { is_slot_writable(index) } {
-            break;
-        }
-        count += 1;
-    }
-    count
-}
-
-unsafe fn is_slot_writable(index: u8) -> bool {
-    let Some(entry) = (unsafe { try_read_cfg_entry(index) }) else {
-        return false;
-    };
-    let Ok(Some(original)) = (unsafe { machine::try_read_pmpaddr(index) }) else {
-        return false;
-    };
-    if entry.locked {
-        return false;
-    }
-    // Per RISC-V Privileged Spec §3.7.1, a TOR entry at `index + 1` locks
-    // `pmpaddr[index]` when locked, or proves `index` is implemented when unlocked.
-    if index + 1 < 64
-        && let Some(next) = unsafe { try_read_cfg_entry(index + 1) }
-        && next.range == PmpRange::Tor
-    {
-        return !next.locked;
-    }
-    if entry.range != PmpRange::Off || original != 0 {
-        return true;
-    }
-    // Unimplemented PMP entries are hardwired to zero.
-    let Ok(true) = (unsafe { machine::try_write_pmpaddr(index, usize::MAX) }) else {
-        return false;
-    };
-    let readback = unsafe { machine::try_read_pmpaddr(index) }
-        .ok()
-        .flatten()
-        .unwrap_or(0);
-    let _ = unsafe { machine::try_write_pmpaddr(index, 0) };
-    readback != 0
-}
-
-/// Sequential writer for leading PMP slots starting at index 0.
+/// Sequential writer confined to the prefix reserved for this startup layout.
 pub(super) struct PmpWriter {
     next: u8,
-    prev_addr: usize,
+    slots: u8,
+    caps: PmpCapabilities,
 }
 
 impl PmpWriter {
-    pub(super) const fn new() -> Self {
-        Self {
+    /// Probes only the remaining slots needed by the validated layout.
+    ///
+    /// # Safety
+    ///
+    /// Continue the same startup operation as [`PmpCapabilities::probe`] on
+    /// this hart. Runtime must own the requested prefix and its TOR dependencies.
+    pub(super) unsafe fn new(caps: PmpCapabilities, slots: u8) -> Result<Self> {
+        if slots > MAX_SLOTS {
+            return Err(Error::Failed);
+        }
+        for index in 1..slots {
+            // SAFETY: Startup owns this prefix; entry zero was probed already.
+            unsafe { probe_slot(index)? };
+        }
+        Ok(Self {
             next: 0,
-            prev_addr: 0,
-        }
+            slots,
+            caps,
+        })
     }
 
-    /// Writes an OFF lower-bound entry for a subsequent TOR entry.
-    pub(super) unsafe fn set_tor_base(&mut self, addr: PhysAddr) {
-        let encoded = addr.as_usize() >> 2;
-        // SAFETY: Caller verified PMP slot capacity and M-mode ownership.
-        unsafe { self.write_slot(PmpRange::Off, PmpPermission::None, encoded) };
+    /// Sets the OFF lower bound of the first firmware TOR entry.
+    ///
+    /// # Safety
+    ///
+    /// Use the layout validated for this writer and retain startup ownership.
+    pub(super) unsafe fn set_tor_base(&mut self, start: PhysAddr) -> Result<()> {
+        // SAFETY: The caller supplied the validated firmware start.
+        unsafe { self.write_slot(PmpRange::Off, PmpPermission::None, start.as_usize() >> 2) }
     }
 
-    /// Writes a TOR entry ending at `end` with `permission`.
-    pub(super) unsafe fn push_tor(&mut self, end: PhysAddr, permission: PmpPermission) {
-        let encoded = end.as_usize() >> 2;
-        let lower = self.prev_addr;
-        // SAFETY: Caller verified PMP slot capacity and M-mode ownership.
-        let index = unsafe { self.write_slot(PmpRange::Tor, permission, encoded) };
-        if permission == PmpPermission::None {
-            verify_tor_entry(index, lower, encoded, permission);
-        }
+    /// Extends the firmware TOR sequence up to `end`.
+    ///
+    /// # Safety
+    ///
+    /// Supply the next validated bound and retain startup ownership.
+    pub(super) unsafe fn push_tor(
+        &mut self,
+        end: PhysAddr,
+        permission: PmpPermission,
+    ) -> Result<()> {
+        // SAFETY: The preceding bound was verified by the previous write.
+        unsafe { self.write_slot(PmpRange::Tor, permission, end.as_usize() >> 2) }
     }
 
-    /// Writes `region` using a single NAPOT entry when possible, or an OFF+TOR pair.
-    pub(super) unsafe fn push_region(&mut self, region: PmpRegion, permission: PmpPermission) {
-        if let Some(encoded) = encode_napot(region) {
-            // SAFETY: Caller verified PMP slot capacity and M-mode ownership.
-            let index = unsafe { self.write_slot(PmpRange::Napot, permission, encoded) };
-            if permission == PmpPermission::None {
-                verify_napot_entry(index, encoded, permission);
+    /// Programs a validated NAPOT region or an OFF+TOR pair.
+    ///
+    /// # Safety
+    ///
+    /// Use the layout validated for this writer and retain startup ownership.
+    pub(super) unsafe fn push_region(
+        &mut self,
+        region: PmpRegion,
+        permission: PmpPermission,
+    ) -> Result<()> {
+        // SAFETY: slots_needed checked the same encoding and both bounds.
+        unsafe {
+            if let Some(addr) = napot_addr(region) {
+                self.write_slot(PmpRange::Napot, permission, addr)
+            } else {
+                // Shift before narrowing: RV32 can also protect a 34-bit alias.
+                self.write_slot(
+                    PmpRange::Off,
+                    PmpPermission::None,
+                    (region.start >> 2) as usize,
+                )?;
+                self.write_slot(PmpRange::Tor, permission, (region.end >> 2) as usize)
             }
-        } else {
-            let start = (region.start >> 2) as usize;
-            let end = (region.end >> 2) as usize;
-            // SAFETY: Caller verified PMP slot capacity and M-mode ownership.
-            unsafe {
-                self.write_slot(PmpRange::Off, PmpPermission::None, start);
-                let index = self.write_slot(PmpRange::Tor, permission, end);
-                if permission == PmpPermission::None {
-                    verify_tor_entry(index, start, end, permission);
-                }
-            }
         }
     }
 
-    /// Writes a catch-all NAPOT entry spanning the entire physical address space.
-    pub(super) unsafe fn push_full_space(&mut self, permission: PmpPermission) {
-        // SAFETY: Caller verified PMP slot capacity and M-mode ownership.
-        unsafe { self.write_slot(PmpRange::Napot, permission, usize::MAX) };
+    /// Programs the last slot as a catch-all NAPOT region.
+    ///
+    /// # Safety
+    ///
+    /// All preceding protections must be installed under startup ownership.
+    pub(super) unsafe fn push_full_space(mut self, permission: PmpPermission) -> Result<()> {
+        // SAFETY: The mask comes from this hart's probe and all denies precede it.
+        unsafe { self.write_slot(PmpRange::Napot, permission, self.caps.addr_mask) }
     }
 
-    /// Synchronizes address translations after completing PMP writes.
-    pub(super) fn finish(self, irq: &DisabledLocalIrqGuard) {
-        instruction::synchronize_translations(irq);
-    }
-
+    /// # Safety
+    ///
+    /// Retain exclusive startup ownership and supply the next validated entry.
     unsafe fn write_slot(
         &mut self,
         range: PmpRange,
         permission: PmpPermission,
-        encoded_addr: usize,
-    ) -> u8 {
+        addr: usize,
+    ) -> Result<()> {
         let index = self.next;
+        if index >= self.slots {
+            return Err(Error::Failed);
+        }
         let entry = PmpEntry {
             range,
             permission,
             locked: false,
         };
-        assert!(
-            // SAFETY: Caller owns leading PMP CSRs and keeps live firmware accesses valid.
-            unsafe { write_entry(index, entry, encoded_addr) },
-            "invalid PMP entry index {index}"
-        );
-        self.prev_addr = encoded_addr;
+        // SAFETY: The probe left this owned slot OFF. MPRV remains clear and
+        // no lower-mode access can rely on the intermediate configuration.
+        unsafe {
+            write_addr(index, addr)?;
+            set_cfg(index, entry)?;
+            // Read the address in its final mode: OFF/TOR and NAPOT expose
+            // different low bits. Each preceding TOR bound was already checked.
+            if read_addr(index)? != addr {
+                return Err(Error::Failed);
+            }
+        }
         self.next += 1;
-        index
+        Ok(())
     }
 }
 
-fn verify_tor_entry(index: u8, lower: usize, upper: usize, permission: PmpPermission) {
-    let expected = PmpEntry {
-        range: PmpRange::Tor,
-        permission,
-        locked: false,
-    };
-    assert_eq!(machine::read_pmpaddr(index - 1), Some(lower));
-    assert_eq!(read_entry(index), Some((expected, upper)));
-}
-
-fn verify_napot_entry(index: u8, encoded: usize, permission: PmpPermission) {
-    let expected = PmpEntry {
-        range: PmpRange::Napot,
-        permission,
-        locked: false,
-    };
-    let (actual_entry, actual_addr) =
-        read_entry(index).expect("written PMP entry must be readable");
-    assert_eq!(actual_entry, expected);
-    assert!(
-        napot_readback_matches(encoded, actual_addr),
-        "PMP[{index}] NAPOT readback mismatch: written {encoded:#x}, read {actual_addr:#x}"
-    );
-}
-
-fn napot_readback_matches(written: usize, read_back: usize) -> bool {
-    if read_back == written {
-        return true;
+/// Leaves an owned slot OFF with its implemented address bits set.
+///
+/// # Safety
+///
+/// Startup must own this slot and any following TOR dependency, with base
+/// PMP semantics, MPRV clear, IRQs masked and machine trap recovery installed.
+/// Do not resume lower modes until the complete layout is installed and fenced.
+unsafe fn probe_slot(index: u8) -> Result<usize> {
+    // SAFETY: The startup recovery ABI covers absent PMP CSRs. A locked TOR
+    // successor also locks this address, even outside the requested prefix.
+    unsafe {
+        if index + 1 < MAX_SLOTS
+            && read_cfg(index + 1).is_ok_and(|next| next.locked && next.range == PmpRange::Tor)
+        {
+            return Err(Error::NotSupported);
+        }
+        // set_cfg rejects locked entries before writing. M-mode does not
+        // depend on a temporary rule; startup will replace it or stop.
+        set_cfg(index, PmpEntry::from_bits_truncate(0))?;
+        write_addr(index, PMP_ADDR_MASK)?;
+        let mask = read_addr(index)?;
+        if mask == 0 {
+            return Err(Error::NotSupported);
+        }
+        Ok(mask)
     }
-    // Implementations with PMP granularity G >= 2 (e.g. T-Head C920, 4 KiB)
-    // may hardwire unimplemented low `pmpaddr[G-2:0]` bits to zero on readback.
-    let trailing_ones = written.trailing_ones();
-    let napot_mask = if trailing_ones >= usize::BITS {
-        usize::MAX
-    } else {
-        (1usize << trailing_ones) - 1
-    };
-    let cleared = written & !read_back;
-    let extra = read_back & !written;
-    extra == 0
-        && (cleared & !napot_mask) == 0
-        && cleared.checked_add(1).is_some_and(usize::is_power_of_two)
 }
 
 const fn cfg_location(index: u8) -> (u8, usize) {
     let slot = index % size_of::<usize>() as u8;
-    // The first entry of pmpcfgN is 4*N. An RV64 word spans eight entries.
-    let cfg_reg = (index - slot) / 4;
-    (cfg_reg, slot as usize)
+    // RV32 packs four entries; RV64 packs eight into even-numbered CSRs.
+    ((index - slot) / 4, slot as usize * 8)
 }
 
-unsafe fn try_read_cfg_entry(index: u8) -> Option<PmpEntry> {
-    let (cfg_reg, slot) = cfg_location(index);
-    let cfg_word = unsafe { machine::try_read_pmpcfg(cfg_reg) }.ok()??;
-    Some(PmpEntry::from_bits_truncate((cfg_word >> (slot * 8)) as u8))
+/// # Safety
+///
+/// Run in M-mode with Runtime trap recovery installed.
+unsafe fn read_cfg(index: u8) -> Result<PmpEntry> {
+    let (reg, shift) = cfg_location(index);
+    // SAFETY: The caller established the machine trap-recovery ABI.
+    let word = unsafe { machine::try_read_pmpcfg(reg) }
+        .map_err(|_| Error::NotSupported)?
+        .ok_or(Error::NotSupported)?;
+    Ok(PmpEntry::from_bits_truncate((word >> shift) as u8))
 }
 
-unsafe fn write_entry(index: u8, entry: PmpEntry, addr: usize) -> bool {
-    let (cfg_reg, slot) = cfg_location(index);
-    let Some(current) = machine::read_pmpcfg(cfg_reg) else {
-        return false;
-    };
+/// # Safety
+///
+/// Own the selected entry if unlocked, in M-mode with trap recovery installed.
+/// Preserve all live accesses and synchronize before relying on the update.
+unsafe fn set_cfg(index: u8, entry: PmpEntry) -> Result<()> {
+    let (reg, shift) = cfg_location(index);
+    // SAFETY: Startup excludes concurrent updates; preserve every sibling
+    // byte and verify the selected WARL field after the write.
     unsafe {
-        if !machine::write_pmpaddr(index, addr) {
-            return false;
+        let word = machine::try_read_pmpcfg(reg)
+            .map_err(|_| Error::NotSupported)?
+            .ok_or(Error::NotSupported)?;
+        if PmpEntry::from_bits_truncate((word >> shift) as u8).locked {
+            return Err(Error::NotSupported);
         }
-        let shift = slot * 8;
-        let updated = (current & !(0xffusize << shift)) | ((entry.bits() as usize) << shift);
-        machine::write_pmpcfg(cfg_reg, updated)
+        let updated = (word & !(0xffusize << shift)) | (usize::from(entry.bits()) << shift);
+        if !machine::try_write_pmpcfg(reg, updated).map_err(|_| Error::NotSupported)?
+            || read_cfg(index)? != entry
+        {
+            return Err(Error::Failed);
+        }
     }
+    Ok(())
 }
 
-fn read_entry(index: u8) -> Option<(PmpEntry, usize)> {
-    let (cfg_reg, slot) = cfg_location(index);
-    let word = machine::read_pmpcfg(cfg_reg)?;
-    let addr = machine::read_pmpaddr(index)?;
-    let entry = PmpEntry::from_bits_truncate((word >> (slot * 8)) as u8);
-    Some((entry, addr))
+/// # Safety
+///
+/// Run in M-mode with Runtime trap recovery installed.
+unsafe fn read_addr(index: u8) -> Result<usize> {
+    // SAFETY: The caller established the machine trap-recovery ABI.
+    unsafe { machine::try_read_pmpaddr(index) }
+        .map_err(|_| Error::NotSupported)?
+        .ok_or(Error::NotSupported)
+}
+
+/// # Safety
+///
+/// Own the unlocked address and any following TOR dependency in M-mode
+/// with trap recovery installed. Keep live accesses valid until synchronization.
+unsafe fn write_addr(index: u8, value: usize) -> Result<()> {
+    // SAFETY: The caller owns the address and any affected TOR boundary.
+    if !unsafe { machine::try_write_pmpaddr(index, value) }.map_err(|_| Error::NotSupported)? {
+        return Err(Error::NotSupported);
+    }
+    Ok(())
 }
