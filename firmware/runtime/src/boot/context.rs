@@ -141,7 +141,9 @@ impl BootInfo {
             &handoff.pmp_deny,
             handoff.firmware_alias_offset,
         )?;
-        // SAFETY: Coldboot owns unlocked PMP entries with local interrupts masked.
+        // SAFETY: Coldboot owns the PMP prefix and TOR bounds. Startup trap
+        // recovery is installed, IRQs are masked, MPRV is clear, and errors
+        // stop coldboot.
         unsafe { layout.publish(irq)? };
 
         let mapped_rom = self.device_tree.mapped_rom()?;

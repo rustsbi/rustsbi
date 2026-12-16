@@ -115,7 +115,7 @@ pub(crate) fn try_sfence_vma(
     faulted == 0
 }
 
-/// Synchronizes local address-translation state after a PMP or translation-control update.
+/// Synchronizes local translation state affected by PMP and translation-control CSR changes.
 pub(crate) fn synchronize_translations(irq: &crate::irq::DisabledLocalIrqGuard) {
     use csr::{Read, standard::isa::privileged::machine::Misa};
 

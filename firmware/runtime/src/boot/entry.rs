@@ -198,11 +198,14 @@ unsafe fn run_warmboot(irq: &DisabledLocalIrqGuard) {
         core::hint::spin_loop();
     };
     let isa_extensions = warm_boot();
-    // SAFETY: Coldboot has published PMP rules and platform state.
+    // SAFETY: Startup trap recovery is installed and IRQs remain masked. This
+    // hart owns its PMP prefix and TOR bounds, stays in M-mode with MPRV clear,
+    // and stops if PMP programming fails.
     unsafe {
         PmpLayout::get()
             .expect("PMP layout published during coldboot")
-            .apply_current_hart(irq);
+            .apply_current_hart(irq)
+            .expect("could not apply PMP layout on warmboot hart");
     }
     pmu::init_current(irq).expect("warmboot PMU initialization failed");
 
