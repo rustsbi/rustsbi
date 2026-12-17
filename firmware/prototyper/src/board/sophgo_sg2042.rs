@@ -37,7 +37,7 @@ impl Board for SophgoSg2042 {
         self.0.install_pmu_overflow_control()?;
         let (mswi, mtimers) = core_devices::aclint_ranges(fdt)?;
         for range in aclint_pmp_deny_ranges(mswi, &mtimers)? {
-            handoff.deny_pmp(range);
+            handoff.try_deny_pmp(range)?;
         }
         Ok(None)
     }

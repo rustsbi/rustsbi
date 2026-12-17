@@ -10,7 +10,7 @@ use crate::{
     hart::{self, IsaExtensions},
     irq::DisabledLocalIrqGuard,
     memory::{LinkedImage, PhysAddr, PhysAddrRange, PhysicalMemoryMap},
-    pmp::PmpLayout,
+    pmp::PmpCapabilities,
 };
 
 /// Validated target privilege mode and physical entry address for the next stage.
@@ -68,7 +68,24 @@ impl ColdbootHandoff {
         }
     }
 
-    /// Denies S/U-mode access to `range` in the final PMP layout.
+    /// Minimum PMP alignment in bytes on the boot hart.
+    ///
+    /// Returns [`Error::InvalidState`] before capability discovery.
+    pub fn pmp_granularity(&self) -> Result<u64> {
+        Ok(PmpCapabilities::current()?.granularity())
+    }
+
+    /// Checks the range against this hart's grain and address width before
+    /// recording it. Only board policy can authorize a larger window.
+    /// Finalization checks firmware and alias overlap and the total slot budget.
+    /// An invalid range leaves the handoff unchanged.
+    pub fn try_deny_pmp(&mut self, range: PhysAddrRange) -> Result<()> {
+        PmpCapabilities::current()?.validate_range(range)?;
+        self.deny_pmp(range);
+        Ok(())
+    }
+
+    /// Records an S/U-mode deny range, deferring validation to finalization.
     pub fn deny_pmp(&mut self, range: PhysAddrRange) {
         self.pmp_deny.push(range);
     }
@@ -134,21 +151,16 @@ impl BootInfo {
             }
         }
 
-        let rodata_start = LinkedImage::current()?.rodata_start();
-        let (layout, extra_denied) = PmpLayout::plan(
-            &self.memory,
-            rodata_start,
+        let supervisor_map = self.memory.supervisor_map(
+            self.device_tree.mapped_rom()?,
+            LinkedImage::current()?.rodata_start(),
             &handoff.pmp_deny,
             handoff.firmware_alias_offset,
         )?;
         // SAFETY: Coldboot owns the PMP prefix and TOR bounds. Startup trap
         // recovery is installed, IRQs are masked, MPRV is clear, and errors
         // stop coldboot.
-        unsafe { layout.publish(irq)? };
-
-        let mapped_rom = self.device_tree.mapped_rom()?;
-        let supervisor_map = self.memory.supervisor_map(mapped_rom, &extra_denied)?;
-        supervisor_map.publish()?;
+        unsafe { supervisor_map.publish(irq)? };
 
         let hidden_paths: Vec<&str> = handoff
             .hidden_fdt_nodes

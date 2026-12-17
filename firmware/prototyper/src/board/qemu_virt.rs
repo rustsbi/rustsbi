@@ -60,7 +60,7 @@ impl Board for QemuVirt {
         }
         let topology = core_devices::aia_topology(fdt)?;
         for range in configure_aia(topology)? {
-            handoff.deny_pmp(range);
+            handoff.try_deny_pmp(range)?;
         }
         Ok(None)
     }

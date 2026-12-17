@@ -3,29 +3,46 @@
 use alloc::vec::Vec;
 
 use super::{PhysAddr, PhysAddrRange};
-use crate::{Error, Result, sync::Once};
+use crate::{Error, Result, irq::DisabledLocalIrqGuard, pmp::PmpLayout, sync::Once};
 
-/// Runtime-private physical partition of supervisor-accessible RAM and mapped ROM.
+/// Supervisor-accessible RAM, mapped ROM, and the shared PMP layout.
 ///
 /// Published once by coldboot after PMP configuration and immutable thereafter.
 pub(crate) struct SupervisorMap {
     ram: Vec<PhysAddrRange>,
     rom: Vec<PhysAddrRange>,
+    pmp: PmpLayout,
 }
 
 impl SupervisorMap {
-    pub(crate) fn new(ram: Vec<PhysAddrRange>, rom: Vec<PhysAddrRange>) -> Self {
-        Self { ram, rom }
+    pub(super) fn new(ram: Vec<PhysAddrRange>, rom: Vec<PhysAddrRange>, pmp: PmpLayout) -> Self {
+        Self { ram, rom, pmp }
     }
 
-    /// Publishes this immutable supervisor RAM/ROM partition once during coldboot.
-    pub(crate) fn publish(self) -> Result<()> {
-        SUPERVISOR_MAP.init(self).map(|_| ())
+    /// Applies PMP on the boot hart and publishes the complete map on success.
+    ///
+    /// # Safety
+    ///
+    /// Uphold [`PmpLayout::apply_current_hart`] on the boot hart and
+    /// stop coldboot if installation fails.
+    pub(crate) unsafe fn publish(self, irq: &DisabledLocalIrqGuard) -> Result<()> {
+        SUPERVISOR_MAP
+            .try_init_with(|| {
+                // SAFETY: The caller guarantees the startup contract above.
+                unsafe { self.pmp.apply_current_hart(irq)? };
+                Ok(self)
+            })
+            .map(|_| ())
     }
 
-    /// Returns the published supervisor RAM/ROM partition.
+    /// Returns the published supervisor map.
     pub(crate) fn get() -> Result<&'static Self> {
         SUPERVISOR_MAP.get().ok_or(Error::InvalidState)
+    }
+
+    /// Returns the layout for warmboot harts to apply.
+    pub(crate) fn pmp(&self) -> &PmpLayout {
+        &self.pmp
     }
 
     /// Reports whether the entire range lies in one unreserved supervisor RAM bank.
@@ -45,16 +62,12 @@ impl SupervisorMap {
     ///
     /// Checks architectural 2-byte minimum alignment, containment in published
     /// supervisor RAM or CPU-mapped ROM, and PMP execute permission.
-    pub(crate) fn validate_entry(
-        &self,
-        address: PhysAddr,
-        pmp: &crate::pmp::PmpLayout,
-    ) -> Result<()> {
+    pub(crate) fn validate_entry(&self, address: PhysAddr) -> Result<()> {
         if !address.is_aligned_to(2) {
             return Err(Error::InvalidAddress);
         }
         let range = PhysAddrRange::from_start_len(address, 2).map_err(|_| Error::InvalidAddress)?;
-        (self.contains_executable(range) && pmp.permits_instruction_fetch(address))
+        (self.contains_executable(range) && self.pmp.permits_instruction_fetch(address))
             .then_some(())
             .ok_or(Error::InvalidAddress)
     }

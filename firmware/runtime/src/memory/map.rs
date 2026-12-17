@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use super::{PhysAddr, PhysAddrRange, SupervisorMap};
-use crate::{Error, Result};
+use crate::{Error, Result, pmp::PmpLayout};
 
 /// Physical RAM, platform reservations, and firmware extent established at boot.
 ///
@@ -85,15 +85,19 @@ impl PhysicalMemoryMap {
             .excluding(&excluded)
     }
 
+    /// Builds the supervisor map and its PMP layout from the same exclusions.
     pub(crate) fn supervisor_map(
         &self,
         rom: Vec<PhysAddrRange>,
-        extra_denied: &[PhysAddrRange],
+        rodata_start: PhysAddr,
+        deny_ranges: &[PhysAddrRange],
+        alias_offset: Option<u64>,
     ) -> Result<SupervisorMap> {
+        let (pmp, extra_denied) = PmpLayout::plan(self, rodata_start, deny_ranges, alias_offset)?;
         let mut excluded = Vec::with_capacity(self.reserved_ranges.len() + extra_denied.len() + 1);
         excluded.extend_from_slice(&self.reserved_ranges);
         excluded.push(self.firmware_range);
-        excluded.extend_from_slice(extra_denied);
+        excluded.extend(extra_denied);
 
         let accessible: Vec<_> = self
             .ram_ranges
@@ -108,7 +112,7 @@ impl PhysicalMemoryMap {
                 .into_iter()
                 .flat_map(|range| range.excluding(&excluded))
                 .collect();
-            Ok(SupervisorMap::new(accessible, rom))
+            Ok(SupervisorMap::new(accessible, rom, pmp))
         }
     }
 }

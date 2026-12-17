@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file. See [conven
 ### Added
 
 - Add Runtime `HartSet` and snapshot active RFENCE targets per hart in Prototyper so validation and rotated dispatch share one target set.
+- Expose PMP granularity and fallible deny-range registration to coldboot policy.
 - Start SpacemiT K3 X100 and A100 harts through the cluster reset vectors and target-hart power controls.
 - Implement SBI DBTR trigger installation, updates, removal, enable and disable in Prototyper, with hardware access in Runtime.
 - Support SBI SSE software-injected events, S/HS double traps, and Sscofpmf PMU overflow events.
@@ -75,6 +76,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Publish the shared PMP layout together with the supervisor RAM and ROM map.
 - Insert a new `/reserved-memory` node before other root children to speed up early Linux lookups.
 - Avoid heap allocation for single DBTR installs and specialize shared-memory writes by supervisor word width.
 - Write `stimecmp` without a local IRQ guard on RV64 and reject unrelated illegal CSR instructions before TIME decoding.

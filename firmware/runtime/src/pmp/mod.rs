@@ -1,6 +1,8 @@
-//! Physical memory protection (PMP) planning, layout publication, and application.
+//! Physical memory protection (PMP) planning and application.
 
 mod hw;
+
+pub(crate) use hw::PmpCapabilities;
 
 use alloc::vec::Vec;
 use csr::standard::isa::privileged::machine::PmpPermission;
@@ -9,7 +11,6 @@ use crate::{
     Error, Result, instruction,
     irq::DisabledLocalIrqGuard,
     memory::{PhysAddr, PhysAddrRange, PhysicalMemoryMap},
-    sync::Once,
 };
 
 /// A 4-byte-aligned half-open physical region `[start, end)` representable in PMP.
@@ -36,15 +37,13 @@ impl PmpRegion {
     }
 }
 
-/// Published immutable PMP protection layout shared across every hart.
+/// Immutable PMP layout owned by the shared [`SupervisorMap`](crate::memory::SupervisorMap).
 pub(crate) struct PmpLayout {
     firmware_start: PhysAddr,
     rodata_start: PhysAddr,
     firmware_end: PhysAddr,
     denied: Vec<PmpRegion>,
 }
-
-static PMP_LAYOUT: Once<PmpLayout> = Once::new();
 
 impl PmpLayout {
     /// Validates firmware bounds, optional alias mirror, and S/U-mode deny ranges,
@@ -103,26 +102,6 @@ impl PmpLayout {
         ))
     }
 
-    /// Validates this hart's PMP capabilities, applies the layout, and publishes it once.
-    ///
-    /// # Safety
-    ///
-    /// Run on the coldboot hart under the startup and failure requirements of
-    /// [`Self::apply_current_hart`].
-    pub(crate) unsafe fn publish(self, irq: &DisabledLocalIrqGuard) -> Result<&'static Self> {
-        PMP_LAYOUT.try_init_with(|| {
-            // SAFETY: The caller establishes coldboot PMP ownership and keeps
-            // trap recovery active while this hart probes and applies its layout.
-            unsafe { self.apply_current_hart(irq)? };
-            Ok(self)
-        })
-    }
-
-    /// Returns the published PMP layout, if coldboot has finalized PMP.
-    pub(crate) fn get() -> Option<&'static Self> {
-        PMP_LAYOUT.get()
-    }
-
     /// Reports whether S/U-mode instruction fetch is permitted at `address`.
     pub(crate) fn permits_instruction_fetch(&self, address: PhysAddr) -> bool {
         let addr = address.as_u64();
@@ -138,7 +117,7 @@ impl PmpLayout {
     /// Run in M-mode with trap recovery installed, `MPRV` clear and local IRQs
     /// masked. Own the leading entries needed by this layout and any dependent
     /// TOR boundary. Live firmware accesses must not rely on intermediate PMP
-    /// settings. Probing overwrites the prefix; on failure stop this hart
+    /// settings. Installation overwrites the prefix; on failure stop this hart
     /// without entering a lower privilege mode.
     pub(crate) unsafe fn apply_current_hart(&self, irq: &DisabledLocalIrqGuard) -> Result<()> {
         use PmpPermission::{None as Deny, R, Rwx};
@@ -148,8 +127,8 @@ impl PmpLayout {
             // quiescent. Validate all bounds and reserve exactly the entries
             // used below before installing any permissions.
             unsafe {
-                let caps = hw::PmpCapabilities::probe()?;
-                let slots = self.validate_for_hart(&caps)?;
+                let caps = PmpCapabilities::init_current()?;
+                let slots = self.validate_for_hart(caps)?;
                 let mut writer = hw::PmpWriter::new(caps, slots)?;
                 writer.set_tor_base(self.firmware_start)?;
                 writer.push_tor(self.rodata_start, R)?;
@@ -165,7 +144,7 @@ impl PmpLayout {
         result
     }
 
-    fn validate_for_hart(&self, caps: &hw::PmpCapabilities) -> Result<u8> {
+    fn validate_for_hart(&self, caps: &PmpCapabilities) -> Result<u8> {
         caps.validate_tor_bound(self.firmware_start.as_u64())?;
         caps.validate_tor_bound(self.rodata_start.as_u64())?;
         caps.validate_tor_bound(self.firmware_end.as_u64())?;
