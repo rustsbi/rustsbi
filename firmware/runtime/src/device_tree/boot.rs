@@ -77,6 +77,10 @@ impl BootDeviceTree {
         self.source_range
     }
 
+    pub(crate) fn destination_range(&self) -> PhysAddrRange {
+        self.destination
+    }
+
     /// Borrows a read-only view of the validated boot device tree.
     pub(crate) fn view(&self) -> DeviceTreeView<'_> {
         DeviceTreeView::new(
@@ -140,6 +144,24 @@ impl BootDeviceTree {
             }
         }
         Ok((ram, reserved))
+    }
+
+    /// Extracts enabled `/reserved-memory` ranges marked `no-map` from the FDT.
+    pub(crate) fn no_map_reserved_ranges(&self) -> Result<Vec<PhysAddrRange>> {
+        let view = self.view();
+        let mut ranges = Vec::new();
+        if let Some(node) = view.find_enabled_node("/reserved-memory") {
+            for child in node
+                .children()
+                .filter(|child| DeviceTreeView::node_is_enabled(*child))
+            {
+                if child.property("reg").is_none() || child.property("no-map").is_none() {
+                    continue;
+                }
+                record_memory_node(&mut ranges, child)?;
+            }
+        }
+        Ok(ranges)
     }
 
     /// Reports whether the next-stage DTB needs a `no-map` reservation for `firmware`.

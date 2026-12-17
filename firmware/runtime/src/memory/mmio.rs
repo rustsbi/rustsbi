@@ -1,10 +1,9 @@
 //! Bounded access to memory-mapped I/O (MMIO) device registers and coldboot range allocation.
 
-use alloc::vec::Vec;
 use core::mem::{align_of, size_of};
 
-use super::{PhysAddr, PhysAddrRange, RegRange};
-use crate::{Error, Result, sync::SpinLock};
+use super::{PhysAddr, PhysAddrRange, RegRange, ResourceMap};
+use crate::{Error, Result};
 
 mod sealed {
     pub trait Sealed {}
@@ -32,72 +31,6 @@ impl_mmio_value!(u8, u16, u32);
 #[cfg(target_pointer_width = "64")]
 impl_mmio_value!(u64);
 
-/// Coldboot allocator handing out disjoint [`MmioRegion`] windows outside RAM,
-/// firmware memory, and platform reservations.
-pub(crate) struct MmioAllocator {
-    free: Vec<PhysAddrRange>,
-}
-
-static MMIO_ALLOCATOR: SpinLock<Option<MmioAllocator>> = SpinLock::new(None);
-
-impl MmioAllocator {
-    /// Creates an allocator over physical ranges disjoint from RAM, firmware,
-    /// and platform reservations.
-    ///
-    /// # Safety
-    ///
-    /// Every range in `ranges` must lie outside physical RAM, firmware memory,
-    /// and reserved regions so volatile device accesses cannot alias Rust
-    /// memory or corrupt Runtime state.
-    unsafe fn new(ranges: Vec<PhysAddrRange>) -> Self {
-        Self { free: ranges }
-    }
-
-    /// Opens the global coldboot MMIO allocator over validated non-RAM ranges.
-    ///
-    /// # Safety
-    ///
-    /// Every range in `ranges` must lie outside physical RAM, firmware memory,
-    /// and reserved regions.
-    pub(crate) unsafe fn open(ranges: Vec<PhysAddrRange>) {
-        // SAFETY: Caller verified `ranges` exclude all RAM, firmware, and reservations.
-        *MMIO_ALLOCATOR.lock() = Some(unsafe { Self::new(ranges) });
-    }
-
-    /// Closes the global coldboot MMIO allocator and frees its range list.
-    pub(crate) fn close() {
-        let _ = MMIO_ALLOCATOR.lock().take();
-    }
-
-    fn acquire(&mut self, target: PhysAddrRange) -> Result<MmioRegion> {
-        let Some(index) = self
-            .free
-            .iter()
-            .position(|candidate| candidate.contains(target))
-        else {
-            return Err(Error::Denied);
-        };
-        let containing = self.free.remove(index);
-        let mut insert_at = index;
-        if containing.start() < target.start() {
-            self.free.insert(
-                insert_at,
-                PhysAddrRange::new(containing.start(), target.start())?,
-            );
-            insert_at += 1;
-        }
-        if target.end() < containing.end() {
-            self.free.insert(
-                insert_at,
-                PhysAddrRange::new(target.end(), containing.end())?,
-            );
-        }
-        // SAFETY: `MmioAllocator::new` guarantees `target` is outside RAM,
-        // firmware, and reserved memory, and removal above grants it once.
-        Ok(unsafe { MmioRegion::new(target) })
-    }
-}
-
 /// A bounded MMIO register window outside physical RAM, firmware, and reservations.
 ///
 /// Coldboot acquisition enforces non-overlapping allocation across drivers for
@@ -120,7 +53,7 @@ impl MmioRegion {
     /// regions so aligned volatile reads and writes within `range` cannot
     /// alias or modify live Rust allocations, and hardware accesses to the
     /// mapped device registers must not trap.
-    const unsafe fn new(range: PhysAddrRange) -> Self {
+    pub(super) const unsafe fn new(range: PhysAddrRange) -> Self {
         Self { range }
     }
 
@@ -132,11 +65,17 @@ impl MmioRegion {
     /// overlaps RAM, ROM, reserved memory, boot buffers, or an already-acquired
     /// MMIO window.
     pub fn acquire(range: RegRange) -> Result<Self> {
-        MMIO_ALLOCATOR
-            .lock()
-            .as_mut()
-            .ok_or(Error::InvalidState)?
-            .acquire(range.as_range())
+        ResourceMap::acquire_mmio(range.as_range())
+    }
+
+    /// Acquires a non-overlapping MMIO window from a platform-reported range during coldboot.
+    ///
+    /// Used for device windows reported dynamically by trusted platform firmware
+    /// (such as an RPMI doorbell). Runtime enforces exclusion from RAM, firmware,
+    /// reservations, mapped ROM, boot buffers, and already-acquired windows, but
+    /// does not authenticate device identity.
+    pub fn acquire_reported(range: PhysAddrRange) -> Result<Self> {
+        ResourceMap::acquire_mmio(range)
     }
 
     /// Returns the physical-address range covered by this MMIO window.
