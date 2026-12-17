@@ -19,10 +19,7 @@ use runtime::{
 };
 
 use self::flusher::FenceFlusher;
-use super::{
-    ipi::ValidatedHartMask,
-    pmu::{self, FirmwareEvent},
-};
+use super::{ipi::ValidatedHartMask, pmu::FirmwareEvent};
 use crate::config::{PAGE_SIZE, TLB_FLUSH_LIMIT};
 
 /// SBI RFENCE extension adapter backed by [`FenceFlusher`].
@@ -62,8 +59,7 @@ impl SbiRfence {
             if op.is_empty() {
                 return SbiRet::success(0);
             }
-            pmu::record(sent_event(op));
-            return if !active || flusher::execute_local(op).is_ok() {
+            return if !active || op.execute().is_ok() {
                 SbiRet::success(0)
             } else {
                 SbiRet::failed()
@@ -81,7 +77,6 @@ impl SbiRfence {
             if op.is_empty() {
                 return SbiRet::success(0);
             }
-            pmu::record(sent_event(op));
             if targets.is_empty() {
                 return SbiRet::success(0);
             }

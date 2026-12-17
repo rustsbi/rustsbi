@@ -72,6 +72,9 @@ pub fn register(event: IpiEvent, handler: fn(HartId)) -> Result<()> {
 }
 
 /// Sends a firmware event to the target harts.
+///
+/// Supervisor IPIs may be posted in batches. The iterator must be able to
+/// yield the next target without waiting for an earlier target to be notified.
 pub fn send(event: IpiEvent, targets: impl IntoIterator<Item = HartId>) -> Result<()> {
     IPI.get()
         .ok_or(Error::InvalidState)?

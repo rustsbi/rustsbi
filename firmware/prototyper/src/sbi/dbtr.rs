@@ -48,12 +48,11 @@ impl SbiDbtr {
     }
 
     fn with_shmem(&self, f: impl FnOnce(&mut [Trigger], Shmem) -> Result<(), SbiRet>) -> SbiRet {
-        let hart = HartId::current();
         self.harts.with(|state| {
             let Some(ram) = state.shmem else {
                 return SbiRet::no_shmem();
             };
-            let Some(xlen) = hart.supervisor_xlen() else {
+            let Some(xlen) = HartId::current_supervisor_xlen() else {
                 return SbiRet::failed();
             };
             let shmem = Shmem { ram, xlen };
@@ -110,7 +109,7 @@ impl Dbtr for SbiDbtr {
                 .get(hart)
                 .call_once(|| self.harts.with(|state| state.triggers().len()));
         }
-        let Some(xlen) = hart.supervisor_xlen() else {
+        let Some(xlen) = HartId::current_supervisor_xlen() else {
             return 0;
         };
         let Ok(control) = TriggerControl::from_word(tdata1, xlen) else {
@@ -129,13 +128,12 @@ impl Dbtr for SbiDbtr {
         if flags != 0 {
             return SbiRet::invalid_param();
         }
-        let hart = HartId::current();
         self.harts.with(|state| {
             if shmem::is_disable_sentinel(shared_memory) {
                 state.shmem = None;
                 return SbiRet::success(0);
             }
-            let Some(xlen) = hart.supervisor_xlen() else {
+            let Some(xlen) = HartId::current_supervisor_xlen() else {
                 return SbiRet::failed();
             };
             let words = (state.triggers().len() * ENTRY_WORDS).max(1);
@@ -364,19 +362,23 @@ impl Shmem {
     }
 
     fn read(&self, index: usize) -> Result<[usize; ENTRY_WORDS], SbiRet> {
-        let width = self.xlen.bytes();
-        let mut raw = [0; ENTRY_WORDS * size_of::<usize>()];
-        let bytes = &mut raw[..ENTRY_WORDS * width];
-        self.ram
-            .read_bytes(self.offset(index)?, bytes)
-            .map_err(|_| SbiRet::invalid_address())?;
-        let mut words = [0; ENTRY_WORDS];
-        for (word, bytes) in words.iter_mut().zip(bytes.chunks_exact(width)) {
-            let mut native = [0; size_of::<usize>()];
-            native[..width].copy_from_slice(bytes);
-            *word = usize::from_le_bytes(native);
+        let offset = self.offset(index)?;
+        match self.xlen {
+            Xlen::X32 => {
+                let mut raw = [[0; 4]; ENTRY_WORDS];
+                self.ram
+                    .read_bytes(offset, raw.as_flattened_mut())
+                    .map_err(|_| SbiRet::invalid_address())?;
+                Ok(raw.map(|bytes| u32::from_le_bytes(bytes) as usize))
+            }
+            Xlen::X64 => {
+                let mut raw = [[0; 8]; ENTRY_WORDS];
+                self.ram
+                    .read_bytes(offset, raw.as_flattened_mut())
+                    .map_err(|_| SbiRet::invalid_address())?;
+                Ok(raw.map(|bytes| u64::from_le_bytes(bytes) as usize))
+            }
         }
-        Ok(words)
     }
 
     fn write<const N: usize>(&self, index: usize, words: &[usize; N]) -> Result<(), SbiRet> {

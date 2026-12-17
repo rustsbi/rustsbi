@@ -34,8 +34,14 @@ static PMU: Once<PmuService> = Once::new();
 /// Records one occurrence of a standard SBI firmware event on the current hart.
 #[inline]
 pub(super) fn record(event: FirmwareEvent) {
+    record_many(event, 1);
+}
+
+/// Records multiple occurrences with a single access to the hart's counters.
+#[inline]
+pub(super) fn record_many(event: FirmwareEvent, count: u64) {
     if let Some(pmu) = PMU.get() {
-        pmu.firmware.record(event);
+        pmu.firmware.record(event, count);
     }
 }
 
@@ -222,7 +228,6 @@ impl rustsbi::Pmu for SbiPmu {
 
     #[inline]
     fn counter_get_info(&self, counter_idx: usize) -> SbiRet {
-        let hart = HartId::current();
         let hw_pmu = PerformanceMonitor::current();
         let fw_base = hw_pmu.counter_index_limit();
         let info = if counter_idx < fw_base {
@@ -237,7 +242,7 @@ impl rustsbi::Pmu for SbiPmu {
         } else {
             return SbiRet::invalid_param();
         };
-        match hart.supervisor_xlen() {
+        match HartId::current_supervisor_xlen() {
             Some(Xlen::X32) => SbiRet::success(info.bits32() as usize),
             Some(Xlen::X64) => SbiRet::success(info.bits()),
             None => SbiRet::failed(),
@@ -377,7 +382,7 @@ impl rustsbi::Pmu for SbiPmu {
             Ok(value) => value,
             Err(error) => return error,
         };
-        match HartId::current().supervisor_xlen() {
+        match HartId::current_supervisor_xlen() {
             Some(Xlen::X32) => SbiRet::success((value >> 32) as usize),
             Some(Xlen::X64) => SbiRet::success(0),
             None => SbiRet::failed(),

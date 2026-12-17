@@ -82,6 +82,8 @@ All notable changes to this project will be documented in this file. See [conven
 - Optimize self-only RFENCE and defer supervisor XLEN reads.
 - Skip redundant hardware IPIs and avoid scanning harts for empty IPI masks.
 - Share Runtime warmboot for hart starts and non-retentive resumes, removing the resume check from ordinary SBI ecalls.
+- Reduce SBI call overhead for trap dispatch, timer programming, inactive firmware counters, SSE delivery and DBTR access.
+- Batch supervisor IPI notifications and send single-target IPIs without scanning the hart topology.
 - Refine SBI error reporting for hart start and suspend.
 - Use the never type for successful firmware resets.
 - Dispatch non-virtualized supervisor ecalls directly and reuse the saved supervisor XLEN.
@@ -172,6 +174,9 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Count RFENCE firmware PMU events only for requests sent to or received from another hart.
+- Count only remote supervisor IPIs in the firmware PMU and account for each destination in a broadcast.
+- Keep harts eligible for IPIs while resuming from non-retentive suspend.
 - Probe PMP NAPOT `pmpaddr` readback on slot 0 to derive effective granularity and verify NAPOT entries on cores with hardwired-zero low `pmpaddr` bits such as T-Head C920.
 - Validate PMP grain, address width, and required slots on each hart, then verify the installed layout by CSR readback.
 - Report DBTR availability per hart and count slots that accept the requested control word.

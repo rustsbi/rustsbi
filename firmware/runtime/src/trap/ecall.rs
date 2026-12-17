@@ -18,12 +18,10 @@ unsafe extern "Rust" {
 pub(super) fn handle(frame: &mut TrapFrame, xlen: Xlen, irq: &DisabledLocalIrqGuard) {
     let regs = &mut frame.general;
     let (extension, function) = (regs.a7, regs.a6);
-    let args = [regs.a0, regs.a1, regs.a2, regs.a3, regs.a4, regs.a5];
-    let args = if xlen != Xlen::NATIVE {
-        widen_rv32_args(extension, function, args)
-    } else {
-        args
-    };
+    let mut args = [regs.a0, regs.a1, regs.a2, regs.a3, regs.a4, regs.a5];
+    if xlen != Xlen::NATIVE {
+        widen_rv32_args(extension, function, &mut args);
+    }
     // SAFETY: The firmware's `sbi_policy` symbol has the declared ABI.
     let Some(ret) = (unsafe { __rustsbi_runtime_handle_ecall(extension, function, args) }) else {
         // SAFETY: `halt_hart` stops this hart without accessing memory or returning.
@@ -46,11 +44,12 @@ pub(super) fn handle(frame: &mut TrapFrame, xlen: Xlen, irq: &DisabledLocalIrqGu
 /// The [SBI binary encoding](https://docs.riscv.org/reference/sbi/v3.0/binary-encoding.html)
 /// places the low word of a double-width value first. Individual extensions
 /// define which all-ones arguments must remain all ones after widening.
-fn widen_rv32_args(extension: usize, function: usize, args: [usize; 6]) -> [usize; 6] {
+#[inline(never)]
+fn widen_rv32_args(extension: usize, function: usize, args: &mut [usize; 6]) {
     use crate::rustsbi::spec::{cppc, dbcn, dbtr, mpxy, nacl, pmu, rfnc, spi, sse, sta, time};
 
     const ALL: usize = u32::MAX as usize;
-    let mut args = args.map(|word| word as u32 as usize);
+    *args = args.map(|word| word as u32 as usize);
     let pair = |i: usize| (args[i] as u64 | ((args[i + 1] as u64) << 32)) as usize;
     match (extension, function) {
         (time::EID_TIME, time::SET_TIMER) => args[0] = pair(0),
@@ -94,5 +93,4 @@ fn widen_rv32_args(extension: usize, function: usize, args: [usize; 6]) -> [usiz
         }
         _ => {}
     }
-    args
 }
