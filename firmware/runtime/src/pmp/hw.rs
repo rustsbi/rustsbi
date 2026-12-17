@@ -17,14 +17,15 @@ pub(super) const MAX_PMP_ADDR: u64 = if usize::BITS == 32 { 1 << 34 } else { 1 <
 const PMP_ADDR_MASK: usize = ((MAX_PMP_ADDR - 1) >> 2) as usize;
 const MAX_SLOTS: u8 = 64;
 
-/// Limits derived from this hart's OFF-mode `pmpaddr0` readback.
+/// Limits derived from this hart's OFF and NAPOT `pmpaddr0` readbacks.
 pub(super) struct PmpCapabilities {
     grain_bytes: u64,
     addr_mask: usize,
+    napot_read_mask: usize,
 }
 
 impl PmpCapabilities {
-    /// Takes over entry zero to determine address width and grain.
+    /// Takes over entry zero to determine address width, grain, and NAPOT readback mask.
     ///
     /// # Safety
     ///
@@ -40,17 +41,62 @@ impl PmpCapabilities {
         }
 
         // SAFETY: Entry zero is always part of the firmware's leading TOR pair.
-        let mask = unsafe { probe_slot(0)? };
+        let off_mask = unsafe { probe_slot(0)? };
+        let (off_g, addr_mask) = Self::addr_mask_from_off(off_mask)?;
+        // SAFETY: Slot 0 is owned and unlocked; MML/MMWP/MPRV are clear so a
+        // temporary unlocked NAPOT entry does not restrict M-mode accesses.
+        let napot_mask = unsafe { probe_napot_slot0(addr_mask)? };
+        Self::from_probe_masks(off_g, addr_mask, napot_mask)
+    }
+
+    fn addr_mask_from_off(off_mask: usize) -> Result<(u32, usize)> {
+        if off_mask == 0 {
+            return Err(Error::NotSupported);
+        }
         // OFF masks the low G bits. NAPOT can use the entire implemented width.
-        let g = mask.trailing_zeros();
-        let addr_mask = mask | ((1usize << g) - 1);
+        let off_g = off_mask.trailing_zeros();
+        let addr_mask = off_mask | ((1usize << off_g) - 1);
         if addr_mask & addr_mask.wrapping_add(1) != 0 || addr_mask > PMP_ADDR_MASK {
             return Err(Error::NotSupported);
         }
+        Ok((off_g, addr_mask))
+    }
+
+    fn from_probe_masks(off_g: u32, addr_mask: usize, napot_mask: usize) -> Result<Self> {
+        if napot_mask == 0 {
+            return Err(Error::NotSupported);
+        }
+        let napot_zero_bits = napot_mask.trailing_zeros();
+        let napot_low_mask = (1usize << napot_zero_bits) - 1;
+        if (napot_mask | napot_low_mask) != addr_mask || napot_zero_bits > off_g {
+            return Err(Error::NotSupported);
+        }
+        // Cores such as T-Head C920 hardwire low `pmpaddr` bits to zero even in
+        // NAPOT mode, so the smallest valid NAPOT range needs bit `napot_zero_bits` = 0.
+        let g = if napot_zero_bits > 0 {
+            off_g.max(napot_zero_bits + 1)
+        } else {
+            off_g
+        };
+        let grain_bytes = 1u64.checked_shl(g + 2).ok_or(Error::NotSupported)?;
         Ok(Self {
-            grain_bytes: 1u64 << (g + 2),
+            grain_bytes,
             addr_mask,
+            napot_read_mask: napot_mask,
         })
+    }
+
+    fn expected_readback(&self, range: PmpRange, addr: usize) -> Result<usize> {
+        match range {
+            PmpRange::Napot => {
+                let masked_low = self.addr_mask & !self.napot_read_mask;
+                if addr & masked_low != masked_low {
+                    return Err(Error::InvalidParam);
+                }
+                Ok(addr & self.napot_read_mask)
+            }
+            _ => Ok(addr),
+        }
     }
 
     pub(super) fn validate_tor_bound(&self, bound: u64) -> Result<()> {
@@ -196,6 +242,7 @@ impl PmpWriter {
             permission,
             locked: false,
         };
+        let expected = self.caps.expected_readback(range, addr)?;
         // SAFETY: The probe left this owned slot OFF. MPRV remains clear and
         // no lower-mode access can rely on the intermediate configuration.
         unsafe {
@@ -203,12 +250,32 @@ impl PmpWriter {
             set_cfg(index, entry)?;
             // Read the address in its final mode: OFF/TOR and NAPOT expose
             // different low bits. Each preceding TOR bound was already checked.
-            if read_addr(index)? != addr {
+            if read_addr(index)? != expected {
                 return Err(Error::Failed);
             }
         }
         self.next += 1;
         Ok(())
+    }
+}
+
+/// Probes slot 0's NAPOT `pmpaddr` readback mask and leaves the slot OFF on success.
+///
+/// # Safety
+///
+/// Same startup invariants as [`probe_slot`]; slot 0 must already be unlocked and OFF.
+unsafe fn probe_napot_slot0(addr_mask: usize) -> Result<usize> {
+    let napot = PmpEntry {
+        range: PmpRange::Napot,
+        permission: PmpPermission::None,
+        locked: false,
+    };
+    // SAFETY: Unlocked slot 0 does not affect M-mode while MML/MMWP/MPRV are clear.
+    unsafe {
+        write_addr(0, addr_mask)?;
+        let mask = set_cfg(0, napot).and_then(|()| read_addr(0));
+        set_cfg(0, PmpEntry::from_bits_truncate(0))?;
+        mask
     }
 }
 
