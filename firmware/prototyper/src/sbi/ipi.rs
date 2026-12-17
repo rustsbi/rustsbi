@@ -3,7 +3,7 @@
 use super::pmu::{self, FirmwareEvent};
 use runtime::{
     Result,
-    hart::HartId,
+    hart::{HartId, HartSet},
     ipi::{self, IpiEvent},
     rustsbi::{HartMask, Ipi, SbiRet},
 };
@@ -24,6 +24,27 @@ impl ValidatedHartMask {
             }
         }
         Ok(Self(hart_mask))
+    }
+
+    /// Validates `hart_mask` and fills `targets` with enabled, IPI-capable target harts.
+    pub(super) fn collect_active_targets(
+        hart_mask: HartMask,
+        targets: &mut HartSet,
+    ) -> Result<(), SbiRet> {
+        targets.clear();
+        let (mask, base) = hart_mask.into_inner();
+        if base == HartMask::IGNORE_MASK {
+            targets.extend(HartId::all().filter(|hart| hart.can_receive_ipi()));
+            return Ok(());
+        }
+        for bit in HartMask::from_mask_base(mask, 0) {
+            let raw = base.checked_add(bit).ok_or_else(SbiRet::invalid_param)?;
+            let hart = HartId::from_raw(raw).map_err(|_| SbiRet::invalid_param())?;
+            if hart.can_receive_ipi() {
+                targets.insert(hart);
+            }
+        }
+        Ok(())
     }
 
     /// Iterates over enabled, IPI-capable target harts matching this mask.

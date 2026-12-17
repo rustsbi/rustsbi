@@ -66,6 +66,10 @@ fn entries() -> Option<&'static [HartEntry]> {
     Some(unsafe { core::slice::from_raw_parts(ptr, len) })
 }
 
+pub(super) fn published_entries() -> &'static [HartEntry] {
+    entries().expect("hart topology not published")
+}
+
 /// Publishes the validated hart table, initializes per-hart `.hart_local`
 /// storage, and writes each hart's `.hart_local` base into its stack header.
 ///

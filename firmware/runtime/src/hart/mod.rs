@@ -7,6 +7,7 @@ pub mod fence;
 mod isa;
 pub(crate) mod local;
 pub mod pmu;
+mod set;
 mod stage;
 mod state;
 pub mod supervisor_feature;
@@ -18,6 +19,7 @@ pub use csr::standard::isa::values::xlen::Xlen;
 pub(crate) use isa::init_current as init_current_isa;
 pub use isa::{HartIsa, IsaExtensions};
 pub(crate) use local::hart_local;
+pub use set::HartSet;
 pub use state::{HartState, stop, suspend_non_retentive, suspend_retentive};
 pub(crate) use state::{enter_park_loop, stage_boot_entry};
 pub(crate) use topology::{
@@ -37,6 +39,11 @@ pub struct HartId {
 }
 
 impl HartId {
+    #[inline]
+    const fn from_parts(raw: usize, index: usize) -> Self {
+        Self { raw, index }
+    }
+
     /// Returns the hardware identifier (`mhartid`) used by platform devices and SBI.
     #[inline]
     pub const fn raw(self) -> usize {
