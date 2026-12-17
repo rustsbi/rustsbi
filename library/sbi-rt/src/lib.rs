@@ -84,28 +84,50 @@ pub use time::*;
 ///
 /// SBI runtime users should use functions from root of this library, or functions from other SBI
 /// runtime libraries.
+///
+/// # Safety
+///
+/// The caller must follow the RISC-V SBI specification's calling convention (§3) and the
+/// function-specific requirements of the selected extension. Shared-memory physical address
+/// ranges must satisfy §3.2.
 pub mod raw {
     use sbi_spec::binary::SbiRet;
 
     /// Raw SBI call with 0 parameters.
+    ///
+    /// # Safety
+    ///
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_0(eid: usize, fid: usize) -> SbiRet {
         super::binary::sbi_call_0(eid, fid)
     }
 
     /// Raw SBI call with 1 parameter.
+    ///
+    /// # Safety
+    ///
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_1(eid: usize, fid: usize, arg0: usize) -> SbiRet {
         super::binary::sbi_call_1(eid, fid, arg0)
     }
 
     /// Raw SBI call with 2 parameters.
+    ///
+    /// # Safety
+    ///
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_2(eid: usize, fid: usize, arg0: usize, arg1: usize) -> SbiRet {
         super::binary::sbi_call_2(eid, fid, arg0, arg1)
     }
 
     /// Raw SBI call with 3 parameters.
+    ///
+    /// # Safety
+    ///
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_3(
         eid: usize,
@@ -118,6 +140,10 @@ pub mod raw {
     }
 
     /// Raw SBI call with 4 parameters.
+    ///
+    /// # Safety
+    ///
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_4(
         eid: usize,
@@ -131,6 +157,10 @@ pub mod raw {
     }
 
     /// Raw SBI call with 5 parameters.
+    ///
+    /// # Safety
+    ///
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_5(
         eid: usize,
@@ -145,6 +175,10 @@ pub mod raw {
     }
 
     /// Raw SBI call with 6 parameters.
+    ///
+    /// # Safety
+    ///
+    /// The caller must satisfy the safety contract listed by the RISC-V SBI specification.
     #[inline(always)]
     pub unsafe fn sbi_call_6(
         eid: usize,
