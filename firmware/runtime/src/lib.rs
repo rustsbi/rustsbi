@@ -7,7 +7,7 @@
 #![no_std]
 #![feature(never_type)]
 #![warn(missing_docs)]
-#![feature(alloc_error_handler, negative_impls, riscv_ext_intrinsics)]
+#![feature(alloc_error_handler, fn_align, negative_impls, riscv_ext_intrinsics)]
 
 #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64")))]
 compile_error!("rustsbi-firmware-runtime requires a RISC-V target");

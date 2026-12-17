@@ -28,6 +28,7 @@ use crate::{ipi, irq::DisabledLocalIrqGuard, timer};
 ///
 /// 1. Enter through `entry` with a complete, matching trap frame on the Runtime stack.
 /// 2. Keep `MIE` and `MPRV` clear, `mscratch` zero, and `tp` initialized on entry.
+#[rustc_align(32)]
 pub(super) unsafe extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
     // SAFETY: Hardware trap entry clears MIE and Runtime keeps it clear throughout dispatch.
     let irq = unsafe { DisabledLocalIrqGuard::assume_disabled() };
