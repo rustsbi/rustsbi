@@ -12,7 +12,7 @@ mod flusher;
 use runtime::{
     Result,
     hart::{
-        HartId, Xlen,
+        HartId, HartSet, PerHartCell, Xlen,
         fence::{self, FenceOp, FlushRange},
     },
     rustsbi::{self, HartMask, SbiRet},
@@ -28,12 +28,14 @@ use crate::config::{PAGE_SIZE, TLB_FLUSH_LIMIT};
 /// SBI RFENCE extension adapter backed by [`FenceFlusher`].
 pub(super) struct SbiRfence {
     flusher: &'static FenceFlusher,
+    targets: PerHartCell<HartSet>,
 }
 
 impl SbiRfence {
     pub(super) fn init() -> Result<Self> {
         Ok(Self {
             flusher: FenceFlusher::init()?,
+            targets: PerHartCell::new(|_| HartSet::new()),
         })
     }
 
@@ -67,27 +69,31 @@ impl SbiRfence {
                 SbiRet::failed()
             };
         }
-        let mask = match ValidatedHartMask::parse(hart_mask) {
-            Ok(mask) => mask,
-            Err(error) => return error,
-        };
-        if validate_targets
-            && let Err(error) = Self::validate_targets(requester, mask.active_targets(), op)
-        {
-            return error;
-        }
-        if op.is_empty() {
-            return SbiRet::success(0);
-        }
-        pmu::record(sent_event(op));
-        if bits == 0 && base != HartMask::IGNORE_MASK {
-            return SbiRet::success(0);
-        }
-        if self.flusher.flush(requester, op, mask.active_targets()) {
-            SbiRet::success(0)
-        } else {
-            SbiRet::failed()
-        }
+        self.targets.with(|targets| {
+            if let Err(error) = ValidatedHartMask::collect_active_targets(hart_mask, targets) {
+                return error;
+            }
+            if validate_targets
+                && let Err(error) = Self::validate_targets(requester, targets.iter(), op)
+            {
+                return error;
+            }
+            if op.is_empty() {
+                return SbiRet::success(0);
+            }
+            pmu::record(sent_event(op));
+            if targets.is_empty() {
+                return SbiRet::success(0);
+            }
+            if self
+                .flusher
+                .flush(requester, op, targets.iter_after(requester))
+            {
+                SbiRet::success(0)
+            } else {
+                SbiRet::failed()
+            }
+        })
     }
 
     fn validate_targets(
