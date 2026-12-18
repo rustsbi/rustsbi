@@ -8,7 +8,7 @@ use core::sync::atomic::{
 use super::{Device, Ipi};
 use crate::{
     Result,
-    hart::{HartId, PerHart},
+    hart::{HartId, PerHart, fence},
     instruction::fence_all,
     irq::DisabledLocalIrqGuard,
     sync::Once,
@@ -19,17 +19,34 @@ use crate::{
 #[repr(usize)]
 pub enum IpiEvent {
     /// A request for a supervisor software interrupt.
-    Supervisor,
-    /// A request to process the firmware's remote-fence queue.
-    Rfence,
+    Supervisor = 0,
 }
 
-pub(super) const EVENT_COUNT: usize = 2;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub(super) enum InternalEvent {
+    Supervisor = 0,
+    Rfence = 1,
+}
+
+impl From<IpiEvent> for InternalEvent {
+    #[inline]
+    fn from(event: IpiEvent) -> Self {
+        match event {
+            IpiEvent::Supervisor => Self::Supervisor,
+        }
+    }
+}
+
+pub(super) const EXTERNAL_EVENT_COUNT: usize = 1;
+const EVENT_COUNT: usize = 2;
 // Process firmware work before requesting a supervisor interrupt.
-const PROCESS_ORDER: [IpiEvent; EVENT_COUNT] = [IpiEvent::Rfence, IpiEvent::Supervisor];
+const PROCESS_ORDER: [InternalEvent; EVENT_COUNT] =
+    [InternalEvent::Rfence, InternalEvent::Supervisor];
+const _: () = assert!((IpiEvent::Supervisor as usize) < EXTERNAL_EVENT_COUNT);
 const _: () = assert!(EVENT_COUNT <= usize::BITS as usize);
 
-impl IpiEvent {
+impl InternalEvent {
     fn mask(self) -> usize {
         1usize << self as usize
     }
@@ -40,7 +57,7 @@ impl Ipi {
         Self {
             device,
             pending: PerHart::new(|_| AtomicUsize::new(0)),
-            handlers: [const { Once::new() }; EVENT_COUNT],
+            handlers: [const { Once::new() }; EXTERNAL_EVENT_COUNT],
         }
     }
 
@@ -56,7 +73,7 @@ impl Ipi {
     ///
     /// Returns `true` if no events were pending, or `false` if any event was already pending.
     /// The caller sends a hardware IPI to `hart` only if this method returns `true`.
-    pub(super) fn post(&self, hart: HartId, event: IpiEvent) -> bool {
+    pub(super) fn post(&self, hart: HartId, event: InternalEvent) -> bool {
         self.pending.get(hart).fetch_or(event.mask(), Release) == 0
     }
 
@@ -66,10 +83,15 @@ impl Ipi {
         let pending = self.pending.get(hart).swap(0, Acquire);
         for event in PROCESS_ORDER {
             if pending & event.mask() != 0 {
-                let handler = self
-                    .handler(event)
-                    .expect("BUG: pending IPI event has no registered handler");
-                handler(hart);
+                match event {
+                    InternalEvent::Rfence => fence::handle_ipi(hart),
+                    InternalEvent::Supervisor => {
+                        let handler = self
+                            .handler(IpiEvent::Supervisor)
+                            .expect("BUG: pending IPI event has no registered handler");
+                        handler(hart);
+                    }
+                }
             }
         }
     }

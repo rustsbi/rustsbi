@@ -5,7 +5,7 @@ use csr::{
     standard::isa::{privileged::machine::Mie, values::trap::Interrupt},
 };
 
-use super::{Device, Ipi, IpiEvent};
+use super::{Device, Ipi, IpiEvent, event::InternalEvent};
 use crate::{Error, Result, hart::HartId, instruction::fence_wo, irq::DisabledLocalIrqGuard};
 
 impl Ipi {
@@ -17,11 +17,19 @@ impl Ipi {
         if self.handler(event).is_none() {
             return Err(Error::InvalidState);
         }
+        let internal = InternalEvent::from(event);
         for hart in targets {
             // The receiver acknowledges the interrupt before draining the bitmap.
-            if self.post(hart, event) {
+            if self.post(hart, internal) {
                 self.send_hardware_ipi(hart)?;
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn send_rfence(&self, target: HartId) -> Result<()> {
+        if self.post(target, InternalEvent::Rfence) {
+            self.send_hardware_ipi(target)?;
         }
         Ok(())
     }

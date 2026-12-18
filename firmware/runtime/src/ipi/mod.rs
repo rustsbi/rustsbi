@@ -11,7 +11,7 @@ use imsic::Imsic;
 
 use crate::{
     Error, Result,
-    hart::{HartId, PerHart},
+    hart::{HartId, PerHart, fence},
     irq,
     sync::Once,
 };
@@ -25,7 +25,7 @@ static IPI: Once<Ipi> = Once::new();
 pub(crate) struct Ipi {
     device: Device,
     pending: PerHart<AtomicUsize>,
-    handlers: [Once<fn(HartId)>; event::EVENT_COUNT],
+    handlers: [Once<fn(HartId)>; event::EXTERNAL_EVENT_COUNT],
 }
 
 enum Device {
@@ -38,14 +38,21 @@ enum Device {
 
 /// Registers the platform's firmware IPI service using a machine software interrupt device.
 pub fn init_software(device: Box<dyn IpiDevice<Software>>) -> Result<()> {
-    IPI.init(Ipi::new(Device::Software(device))).map(|_| ())
+    IPI.try_init_with(|| {
+        fence::init_remote()?;
+        Ok(Ipi::new(Device::Software(device)))
+    })
+    .map(|_| ())
 }
 
 /// Registers the platform's firmware IPI service using a machine external interrupt device.
 pub fn init_external(device: Box<dyn IpiDevice<External>>) -> Result<()> {
     let imsic = imsic::get().ok_or(Error::InvalidState)?;
-    IPI.init(Ipi::new(Device::External { device, imsic }))
-        .map(|_| ())
+    IPI.try_init_with(|| {
+        fence::init_remote()?;
+        Ok(Ipi::new(Device::External { device, imsic }))
+    })
+    .map(|_| ())
 }
 
 /// Reports whether the firmware IPI service has been initialized.
@@ -76,6 +83,10 @@ pub fn send(event: IpiEvent, targets: impl IntoIterator<Item = HartId>) -> Resul
     IPI.get()
         .ok_or(Error::InvalidState)?
         .send_event(event, targets)
+}
+
+pub(crate) fn send_rfence(target: HartId) -> Result<()> {
+    IPI.get().ok_or(Error::InvalidState)?.send_rfence(target)
 }
 
 /// Wakes `target` with a hardware IPI if it is not the current hart.
