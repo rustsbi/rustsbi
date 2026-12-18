@@ -7,8 +7,6 @@
 //! - Specification: [RISC-V hypervisor extension](https://docs.riscv.org/reference/isa/priv/hypervisor.html) —
 //!   hypervisor fence instructions and their execution requirements.
 
-mod flusher;
-
 use runtime::{
     Result,
     hart::{
@@ -18,23 +16,21 @@ use runtime::{
     rustsbi::{self, HartMask, SbiRet},
 };
 
-use self::flusher::FenceFlusher;
 use super::{
     ipi::ValidatedHartMask,
     pmu::{self, FirmwareEvent},
 };
 use crate::config::{PAGE_SIZE, TLB_FLUSH_LIMIT};
 
-/// SBI RFENCE extension adapter backed by [`FenceFlusher`].
+/// SBI RFENCE extension adapter backed by Runtime's remote fence service.
 pub(super) struct SbiRfence {
-    flusher: &'static FenceFlusher,
     targets: PerHartCell<HartSet>,
 }
 
 impl SbiRfence {
     pub(super) fn init() -> Result<Self> {
+        fence::set_observer(record_received)?;
         Ok(Self {
-            flusher: FenceFlusher::init()?,
             targets: PerHartCell::new(|_| HartSet::new()),
         })
     }
@@ -63,7 +59,7 @@ impl SbiRfence {
                 return SbiRet::success(0);
             }
             pmu::record(sent_event(op));
-            return if !active || flusher::execute_local(op).is_ok() {
+            return if !active || execute_local(op).is_ok() {
                 SbiRet::success(0)
             } else {
                 SbiRet::failed()
@@ -85,10 +81,7 @@ impl SbiRfence {
             if targets.is_empty() {
                 return SbiRet::success(0);
             }
-            if self
-                .flusher
-                .flush(requester, op, targets.iter_after(requester))
-            {
+            if fence::flush_remote(targets, op).is_ok() {
                 SbiRet::success(0)
             } else {
                 SbiRet::failed()
@@ -189,6 +182,16 @@ impl SbiRfence {
             size,
         })
     }
+}
+
+fn record_received(op: FenceOp) {
+    pmu::record(received_event(op));
+}
+
+fn execute_local(op: FenceOp) -> Result<()> {
+    op.execute()?;
+    record_received(op);
+    Ok(())
 }
 
 const fn sent_event(op: FenceOp) -> FirmwareEvent {
