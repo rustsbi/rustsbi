@@ -53,8 +53,11 @@ impl FenceQueue {
             return None;
         }
         let request = self.slots[self.head].take();
-        self.head = (self.head + 1) % QUEUE_CAPACITY;
         self.len -= 1;
+        // Reuse the same slot for successive single requests.
+        if self.len != 0 {
+            self.head = (self.head + 1) % QUEUE_CAPACITY;
+        }
         request
     }
 
