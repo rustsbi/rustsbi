@@ -74,13 +74,15 @@ pub(crate) fn take_staged_completion(irq: &DisabledLocalIrqGuard) -> Option<Inte
     STAGED_COMPLETION.get_with(irq).take()
 }
 
+#[inline]
+pub(crate) fn is_ready() -> bool {
+    READY.current().load(Ordering::Acquire)
+}
+
 pub(crate) fn take_pending(
     irq: &DisabledLocalIrqGuard,
     mut capture: impl FnMut() -> Interrupted,
 ) -> Option<(HartId, usize, usize)> {
-    if !READY.current().load(Ordering::Acquire) {
-        return None;
-    }
     let callbacks = *CALLBACKS.get()?;
     let (pc, arg) = callbacks.take_pending(irq, &mut capture)?;
     Some((HartId::current(), pc, arg))
