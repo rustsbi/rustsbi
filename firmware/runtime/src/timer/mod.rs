@@ -18,42 +18,26 @@ use crate::{
 use sstc::Sstc;
 use tick::Tick;
 
-#[derive(Default)]
-struct HartTimer {
-    tick: Once<Tick>,
-    sstc: Once<Option<Sstc>>,
-}
-
 /// The platform timer and current-hart supervisor timer delivery.
 struct Timer {
     device: Option<Box<dyn TimerDevice>>,
-    harts: PerHart<HartTimer>,
+    ticks: PerHart<Once<Tick>>,
 }
 
 impl Timer {
-    fn sstc(&self, hart: HartId) -> Option<Sstc> {
-        self.harts.get(hart).sstc.get().copied().flatten()
-    }
-
-    fn set_deadline(&self, deadline: u64) -> Result<()> {
+    // Keep the device call and IRQ guard off the Sstc path.
+    #[inline(never)]
+    fn set_machine_deadline(&self, deadline: u64) -> Result<()> {
+        let device = self.device.as_ref().ok_or(Error::NotSupported)?;
         let current_hart = HartId::current();
-        match (self.sstc(current_hart), &self.device) {
-            (Some(sstc), _) => {
-                sstc.set_deadline(deadline);
-                Ok(())
-            }
-            (None, Some(device)) => {
-                let irq = irq::disable_local();
-                set_supervisor_pending(&irq, false);
-                if let Err(error) = device.set_compare(current_hart, deadline) {
-                    set_machine_timer_enabled(&irq, false);
-                    return Err(error);
-                }
-                set_machine_timer_enabled(&irq, deadline != u64::MAX);
-                Ok(())
-            }
-            (None, None) => Err(Error::NotSupported),
+        let irq = irq::disable_local();
+        set_supervisor_pending(&irq, false);
+        if let Err(error) = device.set_compare(current_hart, deadline) {
+            set_machine_timer_enabled(&irq, false);
+            return Err(error);
         }
+        set_machine_timer_enabled(&irq, deadline != u64::MAX);
+        Ok(())
     }
 }
 
@@ -65,13 +49,12 @@ pub fn init(device: Option<Box<dyn TimerDevice>>) -> Result<()> {
         .try_init_with(|| {
             let timer = Timer {
                 device,
-                harts: PerHart::new(|_| HartTimer::default()),
+                ticks: PerHart::new(|_| Once::new()),
             };
             let irq = irq::disable_local();
             timer
-                .harts
+                .ticks
                 .get(HartId::current())
-                .tick
                 .call_once(|| Tick::detect(&irq));
             Ok(timer)
         })
@@ -82,15 +65,15 @@ pub fn init(device: Option<Box<dyn TimerDevice>>) -> Result<()> {
 pub(crate) fn init_hart(irq: &DisabledLocalIrqGuard) -> Result<()> {
     let timer = TIMER.get().ok_or(Error::InvalidState)?;
     let hart = HartId::current();
-    let state = timer.harts.get(hart);
+    let state = timer.ticks.get(hart);
     if let Some(device) = &timer.device
         && !Mie::read().get(Mie::MTIE)
         && Mip::read().get(Mip::MTIP)
     {
         let _ = device.set_compare(hart, u64::MAX);
     }
-    state.tick.call_once(|| Tick::detect(irq));
-    if let Some(sstc) = *state.sstc.call_once(|| Sstc::detect(irq)) {
+    state.call_once(|| Tick::detect(irq));
+    if let Some(sstc) = Sstc::detect(irq) {
         sstc.enable_supervisor_access(irq);
     }
     Ok(())
@@ -100,26 +83,31 @@ pub(crate) fn init_hart(irq: &DisabledLocalIrqGuard) -> Result<()> {
 pub fn is_available() -> bool {
     TIMER
         .get()
-        .is_some_and(|timer| timer.device.is_some() || timer.sstc(HartId::current()).is_some())
+        .is_some_and(|timer| timer.device.is_some() || Sstc::current().is_some())
 }
 
 /// Sets the current hart's supervisor deadline (`u64::MAX` cancels it).
+#[inline(always)]
 pub fn set_deadline(deadline: u64) -> Result<()> {
+    if let Some(sstc) = Sstc::current() {
+        sstc.set_deadline(deadline);
+        return Ok(());
+    }
     TIMER
         .get()
         .ok_or(Error::InvalidState)?
-        .set_deadline(deadline)
+        .set_machine_deadline(deadline)
 }
 
 /// Reads this hart's `time` CSR or the platform timer's counter, if available.
 pub fn now() -> Result<Option<u64>> {
     let timer = TIMER.get().ok_or(Error::InvalidState)?;
-    let state = timer.harts.get(HartId::current());
-    let tick = match state.tick.get().copied() {
+    let state = timer.ticks.get(HartId::current());
+    let tick = match state.get().copied() {
         Some(tick) => tick,
         None => {
             let irq = irq::disable_local();
-            *state.tick.call_once(|| Tick::detect(&irq))
+            *state.call_once(|| Tick::detect(&irq))
         }
     };
     tick.read(timer.device.as_deref())
