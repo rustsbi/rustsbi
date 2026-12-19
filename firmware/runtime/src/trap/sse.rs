@@ -45,7 +45,16 @@ fn return_pc(pc: usize, xlen: Xlen) -> usize {
 }
 
 /// Delivers the highest-priority pending event before returning below M-mode.
+#[inline]
 pub(super) fn deliver(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> bool {
+    if !sse::is_ready() {
+        return false;
+    }
+    deliver_pending(frame, irq)
+}
+
+#[inline(never)]
+fn deliver_pending(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> bool {
     let privilege = match frame.status.get(Mstatus::MPP) {
         Ok(Privilege::Supervisor) => SupervisorPrivilege::Supervisor,
         Ok(Privilege::User) => SupervisorPrivilege::User,
