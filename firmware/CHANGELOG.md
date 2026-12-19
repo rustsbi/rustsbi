@@ -75,6 +75,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Skip menvcfg.DTE reads on harts without supervisor double-trap support when forwarding exceptions.
 - Insert a new `/reserved-memory` node before other root children to speed up early Linux lookups.
 - Avoid heap allocation for single DBTR installs and specialize shared-memory writes by supervisor word width.
 - Write `stimecmp` without a local IRQ guard on RV64 and reject unrelated illegal CSR instructions before TIME decoding.
