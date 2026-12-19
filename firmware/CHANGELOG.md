@@ -75,6 +75,8 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+
+- Validate and install PMP entries sequentially on each hart instead of counting and preparing the entire prefix first.
 - Replace Prototyper's fixed-depth spin-lock RFENCE queue with a lock-free remote fence service in Runtime (`fence::flush_remote`, `fence::set_observer`), so concurrent RFENCE calls no longer wait for queue locks or free slots.
 - Skip menvcfg.DTE reads on harts without supervisor double-trap support when forwarding exceptions.
 - Reuse the current RFENCE queue slot in Prototyper when a hart drains its incoming queue.
@@ -176,8 +178,8 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
-- Probe PMP NAPOT `pmpaddr` readback on slot 0 to derive effective granularity and verify NAPOT entries on cores with hardwired-zero low `pmpaddr` bits such as T-Head C920.
-- Validate PMP grain, address width, and required slots on each hart, then verify the installed layout by CSR readback.
+- Probe PMP NAPOT `pmpaddr` readback on entry 0 to derive effective granularity and verify NAPOT entries on cores with hardwired-zero low `pmpaddr` bits such as T-Head C920.
+- Validate PMP grain, address width, and required entries on each hart, then verify the installed layout by CSR readback.
 - Report DBTR availability per hart and count slots that accept the requested control word.
 - Clear Sscofpmf overflow flags when starting hardware performance counters.
 - Clear pending, masked machine timer interrupts during hart initialization when a platform comparator is available.
