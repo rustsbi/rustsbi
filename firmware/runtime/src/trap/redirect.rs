@@ -50,7 +50,8 @@ pub(super) unsafe fn forward(
         .xlen(Privilege::Supervisor)
         .ok_or(Error::NotSupported)?;
     let privilege = trap.supervisor_privilege().ok_or(Error::InvalidParam)?;
-    let menvcfg_dte = supervisor_feature::double_trap_enabled();
+    let menvcfg_dte =
+        SupervisorFeature::DoubleTrap.is_supported() && supervisor_feature::double_trap_enabled();
     let henvcfg_dte = if trap.is_virtualized() {
         // SAFETY: Virtualized origin establishes H, and `.ex_table` handles absent `henvcfg`.
         unsafe { Henvcfg::try_read() }
