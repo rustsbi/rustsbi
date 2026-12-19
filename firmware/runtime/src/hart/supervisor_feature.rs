@@ -106,10 +106,16 @@ impl SupervisorFeature {
         1u8 << (self as u8)
     }
 
+    /// Reports whether startup detected this feature on the current hart.
+    #[inline]
+    pub(crate) fn is_supported(self) -> bool {
+        SUPPORTED_MASK.current().load(Ordering::Acquire) & self.bit() != 0
+    }
+
     /// Reads the current value of this feature on the current hart.
     pub fn get(self) -> Result<usize> {
         let irq = irq::disable_local();
-        if SUPPORTED_MASK.current().load(Ordering::Acquire) & self.bit() == 0 {
+        if !self.is_supported() {
             return Err(Error::NotSupported);
         }
         self.read_value(&irq)
@@ -127,7 +133,7 @@ impl SupervisorFeature {
 
     fn update(self, value: usize, lock: bool) -> Result<()> {
         let irq = irq::disable_local();
-        if SUPPORTED_MASK.current().load(Ordering::Acquire) & self.bit() == 0 {
+        if !self.is_supported() {
             return Err(Error::NotSupported);
         }
         let locked_cell = LOCKED_MASK.get_with(&irq);
