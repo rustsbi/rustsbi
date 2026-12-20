@@ -18,6 +18,11 @@ impl Ipi {
             return Err(Error::InvalidState);
         }
         let internal = InternalEvent::from(event);
+        let targets = targets.into_iter();
+        // Small target sets cost less to notify directly than to stage in a batch.
+        if targets.size_hint().1.is_none_or(|n| n > 4) {
+            return self.send_batch(internal, targets, |_| {});
+        }
         for hart in targets {
             // The receiver acknowledges the interrupt before draining the bitmap.
             if self.post(hart, internal) {
@@ -27,11 +32,58 @@ impl Ipi {
         Ok(())
     }
 
-    pub(super) fn send_rfence(&self, target: HartId) -> Result<()> {
-        if self.post(target, InternalEvent::Rfence) {
-            self.send_hardware_ipi(target)?;
+    /// Consume every target, even on failure, so the sender can retire all
+    /// outstanding bits by cancellation or remote completion.
+    pub(crate) fn send_rfence(
+        &self,
+        targets: impl Iterator<Item = HartId>,
+        on_error: impl FnMut(HartId),
+    ) -> Result<()> {
+        self.send_batch(InternalEvent::Rfence, targets, on_error)
+    }
+
+    #[inline]
+    fn send_batch(
+        &self,
+        event: InternalEvent,
+        mut targets: impl Iterator<Item = HartId>,
+        mut on_error: impl FnMut(HartId),
+    ) -> Result<()> {
+        let mut result = Ok(());
+        // Bound stack use independently of the number of harts in the system.
+        const BATCH: usize = 16;
+        let mut notify = [HartId::current(); BATCH];
+        loop {
+            let mut count = 0;
+            let mut done = false;
+            for _ in 0..BATCH {
+                let Some(target) = targets.next() else {
+                    done = true;
+                    break;
+                };
+                if self.post(target, event) {
+                    notify[count] = target;
+                    count += 1;
+                }
+            }
+            if count != 0 {
+                // Order every bitmap update in this batch before any MMIO notification.
+                fence_wo();
+                for &target in &notify[..count] {
+                    // Attempt all published notifications even if one device write fails.
+                    if let Err(error) = self.notify(target) {
+                        on_error(target);
+                        result = result.and(Err(error));
+                    }
+                }
+            }
+            if done {
+                return result;
+            }
+            if event == InternalEvent::Supervisor {
+                result?;
+            }
         }
-        Ok(())
     }
 
     pub(super) fn wake_target(&self, target: HartId) -> Result<()> {
@@ -43,6 +95,11 @@ impl Ipi {
 
     pub(crate) fn send_hardware_ipi(&self, hart: HartId) -> Result<()> {
         fence_wo();
+        self.notify(hart)
+    }
+
+    /// Notifies a hart after the caller has ordered pending writes with `fence w,o`.
+    fn notify(&self, hart: HartId) -> Result<()> {
         match &self.device {
             Device::Software(device) => device.send_ipi(hart),
             Device::External { device, .. } => device.send_ipi(hart),

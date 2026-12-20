@@ -73,7 +73,16 @@ struct RemoteFence {
 }
 
 static REMOTE_FENCE: Once<RemoteFence> = Once::new();
-static OBSERVER: Once<fn(FenceOp)> = Once::new();
+
+enum Observer {
+    Execution(fn(FenceOp)),
+    Remote {
+        sent: fn(FenceOp, usize),
+        received: fn(FenceOp),
+    },
+}
+
+static OBSERVER: Once<Observer> = Once::new();
 
 /// Initializes per-hart remote fence state alongside the firmware IPI service.
 pub(crate) fn init_remote() -> Result<()> {
@@ -90,7 +99,25 @@ pub(crate) fn init_remote() -> Result<()> {
 /// re-entering [`flush_remote`] returns [`Error::InvalidState`].
 /// Returns [`Error::AlreadyAvailable`] if already registered.
 pub fn set_observer(observer: fn(FenceOp)) -> Result<()> {
-    OBSERVER.init(observer).map(|_| ())
+    OBSERVER.init(Observer::Execution(observer)).map(|_| ())
+}
+
+/// Observes cross-hart requests instead of successful fence executions.
+///
+/// `sent` receives the number of remote destinations once per nonempty dispatch,
+/// excluding retracted requests. `received` runs when a target claims a request.
+/// Both callbacks share the restrictions and registration slot of [`set_observer`].
+pub fn set_remote_observer(sent: fn(FenceOp, usize), received: fn(FenceOp)) -> Result<()> {
+    OBSERVER
+        .init(Observer::Remote { sent, received })
+        .map(|_| ())
+}
+
+fn observe(irq: &DisabledLocalIrqGuard, callback: impl FnOnce()) {
+    let in_observer = IN_OBSERVER.get_with(irq);
+    in_observer.set(true);
+    let _guard = ObserverGuard(in_observer);
+    callback();
 }
 
 /// Executes `op` across `targets` and waits until every target completes it.
@@ -116,7 +143,7 @@ pub fn flush_remote(targets: &HartSet, op: FenceOp) -> Result<()> {
     }
     let cur = HartId::current();
     if targets.is_only(cur) {
-        return execute_local(op, &irq);
+        return execute_local(op, &irq, false);
     }
     let remote = REMOTE_FENCE.get().ok_or(Error::InvalidState)?;
     remote.flush(cur, targets, op, &irq)
@@ -132,13 +159,14 @@ pub(crate) fn handle_ipi(hart: HartId, irq: &DisabledLocalIrqGuard) {
     remote.drain_pending(hart, irq);
 }
 
-fn execute_local(op: FenceOp, irq: &DisabledLocalIrqGuard) -> Result<()> {
+fn execute_local(op: FenceOp, irq: &DisabledLocalIrqGuard, remote: bool) -> Result<()> {
+    let observer = OBSERVER.get();
+    if remote && let Some(Observer::Remote { received, .. }) = observer {
+        observe(irq, || received(op));
+    }
     op.execute()?;
-    if let Some(&observer) = OBSERVER.get() {
-        let in_observer = IN_OBSERVER.get_with(irq);
-        in_observer.set(true);
-        let _guard = ObserverGuard(in_observer);
-        observer(op);
+    if let Some(Observer::Execution(observer)) = observer {
+        observe(irq, || observer(op));
     }
     Ok(())
 }
@@ -151,6 +179,7 @@ impl RemoteFence {
         op: FenceOp,
         irq: &DisabledLocalIrqGuard,
     ) -> Result<()> {
+        let ipi = ipi::get().ok_or(Error::InvalidState)?;
         let slot = self.slots.get(cur);
         // Wait anchor for `is_only(cur)` and soundness guard preventing concurrent reuse of `payload.op`.
         if !slot.completion.0.outstanding.insert(cur, Ordering::Relaxed) {
@@ -168,26 +197,44 @@ impl RemoteFence {
             .outstanding
             .union_from(targets, Ordering::Relaxed);
 
-        let mut dispatch_failed = false;
-        for target in targets.iter_after(cur) {
-            if target == cur {
-                continue;
-            }
-            let inbox = &self.slots.get(target).inbox.0;
-            inbox.insert(cur, Ordering::Release);
-            if ipi::send_rfence(target).is_err() {
-                dispatch_failed = true;
-                // Clear unclaimed bits and keep dispatching remaining targets because `outstanding` already includes all of them.
-                if inbox.remove(cur, Ordering::Relaxed) {
+        let mut posted = 0;
+        let mut retracted = 0;
+        let remote = targets
+            .iter_after(cur)
+            .filter(|&target| target != cur)
+            .inspect(|&target| {
+                posted += 1;
+                self.slots
+                    .get(target)
+                    .inbox
+                    .0
+                    .insert(cur, Ordering::Release);
+            });
+        let mut dispatch_failed = ipi
+            .send_rfence(remote, |target| {
+                // A target that already claimed the request will clear its own bit.
+                if self
+                    .slots
+                    .get(target)
+                    .inbox
+                    .0
+                    .remove(cur, Ordering::Relaxed)
+                {
+                    retracted += 1;
                     slot.completion
                         .0
                         .outstanding
                         .remove(target, Ordering::Relaxed);
                 }
-            }
+            })
+            .is_err();
+        let dispatched = posted - retracted;
+        if dispatched != 0
+            && let Some(Observer::Remote { sent, .. }) = OBSERVER.get()
+        {
+            observe(irq, || sent(op, dispatched));
         }
-
-        if run_local && execute_local(op, irq).is_err() {
+        if run_local && execute_local(op, irq, false).is_err() {
             dispatch_failed = true;
         }
 
@@ -223,7 +270,7 @@ impl RemoteFence {
                 let src_slot = self.slots.get(source);
                 // SAFETY: `take_all(Acquire)` synchronized with `source`'s publish and `outstanding` pins `op` until cleared below.
                 let op = unsafe { src_slot.payload.0.op.get().read() };
-                if execute_local(op, irq).is_err() {
+                if execute_local(op, irq, true).is_err() {
                     src_slot.completion.0.failed.store(true, Ordering::Relaxed);
                 }
                 src_slot

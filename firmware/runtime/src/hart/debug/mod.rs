@@ -143,10 +143,7 @@ impl Trigger {
         if self.owner != HartId::current() {
             return Err(Error::InvalidState);
         }
-        with_tselect(|| {
-            select_slot(self.index)?;
-            f()
-        })
+        with_tselect(Some(self.index), f)
     }
 }
 
@@ -154,7 +151,7 @@ impl Trigger {
 pub fn discover_triggers() -> Vec<Trigger> {
     let owner = HartId::current();
     let mut triggers = Vec::new();
-    let _ = with_tselect(|| {
+    let _ = with_tselect(None, || {
         let mut previous_chains = false;
         for index in 0..256 {
             if select_slot(index).is_err() {
@@ -182,11 +179,15 @@ pub fn discover_triggers() -> Vec<Trigger> {
     triggers
 }
 
-fn with_tselect<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+fn with_tselect<T>(index: Option<usize>, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let _irq = irq::disable_local();
     // SAFETY: Local IRQs are masked and `.ex_table` handles absent Sdtrig CSRs.
     let saved = unsafe { Tselect::try_read() }.map_err(|_| Error::NotSupported)?;
-    let result = f();
+    // Single-slot operations never change the selector themselves.
+    if index == Some(saved) {
+        return f();
+    }
+    let result = index.map_or(Ok(()), select_slot).and_then(|()| f());
     // SAFETY: Restores the selector saved above on the same hart.
     let _ = unsafe { Tselect::try_write(saved) };
     result

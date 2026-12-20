@@ -24,7 +24,7 @@ static SERVICE: Once<EventService> = Once::new();
 
 pub(in crate::sbi) fn has_running() -> bool {
     SERVICE.get().is_some_and(|service| {
-        let mut events = service.state.lock();
+        let events = service.state.lock();
         events
             .highest(HartId::current(), |event| event.state == State::Running)
             .is_some()
@@ -147,23 +147,19 @@ impl Events {
         }
     }
 
-    fn highest(
-        &mut self,
-        hart: HartId,
-        ready: impl Fn(&Event) -> bool,
-    ) -> Option<(u32, u32, Kind)> {
+    fn highest(&self, hart: HartId, ready: impl Fn(&Event) -> bool) -> Option<(u32, u32, Kind)> {
+        let local = self.harts.get(hart);
         [
-            Kind::Local,
-            Kind::Global,
-            Kind::DoubleTrap,
-            Kind::PmuOverflow,
+            (Kind::Local, &local.local),
+            (Kind::Global, &self.global),
+            (Kind::DoubleTrap, &local.double_trap),
+            (Kind::PmuOverflow, &local.pmu_overflow),
         ]
         .into_iter()
-        .filter_map(|kind| {
+        .filter_map(|(kind, event)| {
             if matches!(kind, Kind::Global) && self.global_hart != Some(hart) {
                 return None;
             }
-            let event = self.event(kind, hart);
             ready(event).then_some((event.priority, kind.id(), kind))
         })
         .min_by_key(|&(priority, id, _)| (priority, id))
@@ -498,7 +494,9 @@ impl EventCallbacks for EventService {
         event.pending = false;
         event.state = State::Running;
         let entry = (event.entry_pc, event.entry_arg);
-        events.publish_ready(hart);
+        // The highest-priority candidate is now running. Nothing else can
+        // preempt it until the event set changes under this lock.
+        sse::set_ready(hart, false);
         Some(entry)
     }
 

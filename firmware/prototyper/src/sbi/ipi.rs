@@ -37,6 +37,26 @@ impl ValidatedHartMask {
             targets.extend(HartId::all().filter(|hart| hart.can_receive_ipi()));
             return Ok(());
         }
+        // For dense masks walk the published topology once. Count inactive
+        // matches too, so a missing or overflowing hart ID still rejects the mask.
+        let selected = mask.count_ones() as usize;
+        let harts = HartId::all();
+        if selected * 2 >= harts.len() {
+            let mut matched = 0;
+            for hart in harts {
+                if hart_mask.has_bit(hart.raw()) {
+                    matched += 1;
+                    if hart.can_receive_ipi() {
+                        targets.insert(hart);
+                    }
+                }
+            }
+            return if matched == selected {
+                Ok(())
+            } else {
+                Err(SbiRet::invalid_param())
+            };
+        }
         for bit in HartMask::from_mask_base(mask, 0) {
             let raw = base.checked_add(bit).ok_or_else(SbiRet::invalid_param)?;
             let hart = HartId::from_raw(raw).map_err(|_| SbiRet::invalid_param())?;
@@ -70,18 +90,54 @@ fn handle_supervisor_ipi(_hart: HartId) {
     ipi::set_supervisor_pending();
 }
 
+#[inline]
+fn send_supervisor_ipis(targets: impl IntoIterator<Item = HartId>) -> SbiRet {
+    let current = HartId::current();
+    let mut sent = 0;
+    let remote = targets.into_iter().filter(|&target| {
+        if target == current {
+            // A self-IPI raises SSIP without generating either cross-hart PMU event.
+            ipi::set_supervisor_pending();
+            false
+        } else {
+            sent += 1;
+            true
+        }
+    });
+    if ipi::send(IpiEvent::Supervisor, remote).is_err() {
+        return SbiRet::failed();
+    }
+    // Count logical remote sends even when a hardware notification is shared.
+    if sent != 0 {
+        pmu::record_many(FirmwareEvent::IpiSent, sent);
+    }
+    SbiRet::success(0)
+}
+
 impl Ipi for SbiIpi {
     #[inline]
     fn send_ipi(&self, hart_mask: HartMask) -> SbiRet {
+        // A concrete single-bit mask identifies one target without a topology scan.
+        let (bits, base) = hart_mask.into_inner();
+        if base != HartMask::IGNORE_MASK && bits.is_power_of_two() {
+            let Some(target) = base
+                .checked_add(bits.trailing_zeros() as usize)
+                .and_then(|raw| HartId::from_raw(raw).ok())
+            else {
+                return SbiRet::invalid_param();
+            };
+            if !target.can_receive_ipi() {
+                return SbiRet::success(0);
+            }
+            return send_supervisor_ipis([target]);
+        }
         let targets = match ValidatedHartMask::parse(hart_mask) {
             Ok(mask) => mask,
             Err(error) => return error,
         };
-        pmu::record(FirmwareEvent::IpiSent);
         if hart_mask.is_empty() {
             return SbiRet::success(0);
         }
-        ipi::send(IpiEvent::Supervisor, targets.active_targets())
-            .map_or(SbiRet::failed(), |_| SbiRet::success(0))
+        send_supervisor_ipis(targets.active_targets())
     }
 }

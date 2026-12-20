@@ -46,6 +46,14 @@ fn return_pc(pc: usize, xlen: Xlen) -> usize {
 
 /// Delivers the highest-priority pending event before returning below M-mode.
 pub(super) fn deliver(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> bool {
+    if !sse::ready() {
+        return false;
+    }
+    deliver_pending(frame, irq)
+}
+
+#[inline(never)]
+fn deliver_pending(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> bool {
     let privilege = match frame.status.get(Mstatus::MPP) {
         Ok(Privilege::Supervisor) => SupervisorPrivilege::Supervisor,
         Ok(Privilege::User) => SupervisorPrivilege::User,
@@ -55,7 +63,7 @@ pub(super) fn deliver(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> boo
         return false;
     };
     let Some((hart, pc, arg)) = sse::take_pending(irq, || {
-        let has_hypervisor = HartId::current().has_hypervisor();
+        let has_hypervisor = HartId::current_has_hypervisor();
         let mut flags = 0;
         if frame.status.get(Mstatus::SPP) == SupervisorPrivilege::Supervisor {
             flags |= SPP;
@@ -91,7 +99,7 @@ pub(super) fn deliver(frame: &mut TrapFrame, irq: &DisabledLocalIrqGuard) -> boo
     let landing_pad = hart.supports_supervisor_feature(SupervisorFeature::LandingPad);
     let double_trap = hart.supports_supervisor_feature(SupervisorFeature::DoubleTrap)
         && supervisor_feature::double_trap_enabled();
-    if hart.has_hypervisor() {
+    if HartId::current_has_hypervisor() {
         let virtualized = frame.virtualized();
         let mut status = Hstatus::read().into_write();
         status.set(Hstatus::SPV, virtualized);
@@ -128,6 +136,7 @@ pub(super) fn double_trap(
 }
 
 /// Restores the interrupted context without writing SBI result registers.
+#[inline(never)]
 pub(super) fn complete(frame: &mut TrapFrame, xlen: Xlen, saved: Interrupted) {
     let hart = HartId::current();
     let landing_pad = hart.supports_supervisor_feature(SupervisorFeature::LandingPad);
@@ -139,7 +148,7 @@ pub(super) fn complete(frame: &mut TrapFrame, xlen: Xlen, saved: Interrupted) {
         SupervisorPrivilege::User => Privilege::User,
     };
     frame.status.set(Mstatus::MPP, privilege);
-    if hart.has_hypervisor() {
+    if HartId::current_has_hypervisor() {
         let mut status = Hstatus::read().into_write();
         frame.set_virtualized(status.get(Hstatus::SPV));
         status.set(Hstatus::SPV, saved.flags & SPV != 0);

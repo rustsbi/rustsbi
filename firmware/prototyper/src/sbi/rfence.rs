@@ -29,7 +29,10 @@ pub(super) struct SbiRfence {
 
 impl SbiRfence {
     pub(super) fn init() -> Result<Self> {
-        fence::set_observer(record_received)?;
+        fence::set_remote_observer(
+            |op, count| pmu::record_many(sent_event(op), count as u64),
+            |op| pmu::record(received_event(op)),
+        )?;
         Ok(Self {
             targets: PerHartCell::new(|_| HartSet::new()),
         })
@@ -58,8 +61,7 @@ impl SbiRfence {
             if op.is_empty() {
                 return SbiRet::success(0);
             }
-            pmu::record(sent_event(op));
-            return if !active || execute_local(op).is_ok() {
+            return if !active || op.execute().is_ok() {
                 SbiRet::success(0)
             } else {
                 SbiRet::failed()
@@ -77,7 +79,6 @@ impl SbiRfence {
             if op.is_empty() {
                 return SbiRet::success(0);
             }
-            pmu::record(sent_event(op));
             if targets.is_empty() {
                 return SbiRet::success(0);
             }
@@ -182,16 +183,6 @@ impl SbiRfence {
             size,
         })
     }
-}
-
-fn record_received(op: FenceOp) {
-    pmu::record(received_event(op));
-}
-
-fn execute_local(op: FenceOp) -> Result<()> {
-    op.execute()?;
-    record_received(op);
-    Ok(())
 }
 
 const fn sent_event(op: FenceOp) -> FirmwareEvent {
