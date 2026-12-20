@@ -80,14 +80,33 @@ fn configure_aia(topology: AiaTopology) -> Result<[PhysAddrRange; 3]> {
         guest_index_bits: 0,
         ..topology.machine_imsic
     });
-    let machine_msi = EncodedMsiAddress::machine(topology.machine_imsic)?;
-    let supervisor_msi = EncodedMsiAddress::supervisor(supervisor_layout, topology.machine_imsic)?;
+    delegate_aplic(
+        aplic,
+        topology.machine_imsic,
+        supervisor_layout,
+        INTERRUPT_SOURCE_COUNT,
+    )?;
+    Ok([clint, aplic.as_range(), imsic])
+}
+
+/// Route all sources of a single-child APLIC to its supervisor domain.
+pub(super) fn delegate_aplic(
+    aplic: RegRange,
+    machine: ImsicLayout,
+    supervisor: ImsicLayout,
+    sources: usize,
+) -> Result<()> {
+    if !(1..=1023).contains(&sources) {
+        return Err(Error::InvalidParam);
+    }
+    let machine_msi = EncodedMsiAddress::machine(machine)?;
+    let supervisor_msi = EncodedMsiAddress::supervisor(supervisor, machine)?;
 
     let registers = AplicRegisters::acquire(aplic)?;
-    if registers.configure_and_delegate_sources(machine_msi, supervisor_msi)? {
+    if registers.configure_and_delegate_sources(machine_msi, supervisor_msi, sources)? {
         warn!("AIA: M-level APLIC MSI configuration is locked");
     }
-    Ok([clint, aplic.as_range(), imsic])
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -212,6 +231,7 @@ impl AplicRegisters {
         &self,
         machine_msi: EncodedMsiAddress,
         supervisor_msi: EncodedMsiAddress,
+        sources: usize,
     ) -> Result<bool> {
         let msi_configuration_locked = MsiAddressConfigHigh::from_bits_retain(
             self.read(Register::MachineMsiAddressConfigHigh)?,
@@ -235,11 +255,11 @@ impl AplicRegisters {
         // remain clear.
         self.write(Register::DomainConfig, 0)?;
 
-        let enable_words = (INTERRUPT_SOURCE_COUNT + 1).div_ceil(u32::BITS as usize);
+        let enable_words = (sources + 1).div_ceil(u32::BITS as usize);
         for word in 0..enable_words {
             self.write_array(RegisterArray::ClearInterruptEnable, word, u32::MAX)?;
         }
-        for index in 0..INTERRUPT_SOURCE_COUNT {
+        for index in 0..sources {
             self.write_array(
                 RegisterArray::SourceConfig,
                 index,

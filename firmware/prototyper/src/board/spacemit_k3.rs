@@ -43,9 +43,20 @@ impl Board for SpacemitK3 {
 
     fn init(
         &self,
-        _fdt: &DeviceTreeView<'_>,
-        _handoff: &mut ColdbootHandoff,
+        fdt: &DeviceTreeView<'_>,
+        handoff: &mut ColdbootHandoff,
     ) -> Result<Option<VendorDevices>> {
+        if runtime::ipi::uses_imsic() {
+            let topology = crate::driver::core_devices::aia_topology(fdt)?;
+            if let (Some(aplic), Some(supervisor), Some(count)) = (
+                topology.machine_aplic,
+                topology.supervisor_imsic,
+                topology.delegated_sources,
+            ) {
+                super::qemu_virt::delegate_aplic(aplic, topology.machine_imsic, supervisor, count)?;
+                handoff.deny_pmp(aplic.as_range());
+            }
+        }
         let wake = HartWakeup(MmioRegion::acquire(self.0.apmu()?)?);
         let ciu = MmioRegion::acquire(self.0.ciu()?)?;
         let cci = Cci550::init(self.0.cci()?, [0, 1, 2, 3, 4, 5, 6])?;
