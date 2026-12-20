@@ -48,16 +48,32 @@ pub(crate) fn aclint_ranges(
 /// Machine-level AIA and CLINT resources discovered for board-level APLIC delegation.
 pub(crate) struct AiaTopology {
     pub(crate) machine_aplic: Option<RegRange>,
+    pub(crate) delegated_sources: Option<usize>,
     pub(crate) clint: Option<PhysAddrRange>,
     pub(crate) imsic_files: Option<PhysAddrRange>,
     pub(crate) machine_imsic: ImsicLayout,
     pub(crate) supervisor_imsic: Option<ImsicLayout>,
 }
 
+/// Recognize delegation of the entire source range to the only child.
+/// Leave partial and multi-child routing untouched.
+fn full_delegation(node: FdtNode<'_, '_>) -> Option<usize> {
+    use crate::devicetree::u32_property;
+    let child = u32_property(node, "riscv,children")?;
+    let count = u32_property(node, "riscv,num-sources")?;
+    let range = node.property("riscv,delegate")?.value;
+    (range.len() == 12
+        && range[..4] == child.to_be_bytes()
+        && range[4..8] == 1u32.to_be_bytes()
+        && range[8..] == count.to_be_bytes())
+    .then_some(count as usize)
+}
+
 /// Scans `fdt` once for machine APLIC, CLINT, and IMSIC windows.
 pub(crate) fn aia_topology(fdt: &DeviceTreeView<'_>) -> Result<AiaTopology> {
     let intc_map = CpuIntcMap::from_fdt(fdt)?;
     let mut machine_aplic = None;
+    let mut delegated_sources = None;
     let mut clint = None;
     let mut imsic_desc = None;
     let mut supervisor_imsic = None;
@@ -65,6 +81,7 @@ pub(crate) fn aia_topology(fdt: &DeviceTreeView<'_>) -> Result<AiaTopology> {
     fdt.try_for_each_enabled_node(|node, _, _| {
         if is_compatible(node, &["riscv,aplic"]) && node.property("riscv,children").is_some() {
             set_unique(&mut machine_aplic, fdt.reg(node)?)?;
+            delegated_sources = full_delegation(node);
         } else if is_compatible(node, &clint::COMPATIBLES) {
             set_unique(&mut clint, fdt.reg(node)?.as_range())?;
         } else if is_compatible(node, &[imsic::COMPATIBLE]) {
@@ -80,6 +97,7 @@ pub(crate) fn aia_topology(fdt: &DeviceTreeView<'_>) -> Result<AiaTopology> {
     let imsic_desc = imsic_desc.ok_or(Error::InvalidParam)?;
     Ok(AiaTopology {
         machine_aplic,
+        delegated_sources,
         clint,
         imsic_files: imsic_desc.machine_files_range(),
         machine_imsic: imsic_desc.layout,

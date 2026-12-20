@@ -187,6 +187,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Count RFENCE firmware PMU events only for requests sent to or received from another hart.
 - Count only remote supervisor IPIs in the firmware PMU and account for each destination in a broadcast.
 - Keep harts eligible for IPIs while resuming from non-retentive suspend.
+- Delegate APLIC interrupts on SpacemiT K3 so Linux can probe SPI NOR without a one-second timeout.
 - Probe PMP NAPOT `pmpaddr` readback on slot 0 to derive effective granularity and verify NAPOT entries on cores with hardwired-zero low `pmpaddr` bits such as T-Head C920.
 - Validate PMP grain, address width, and required slots on each hart, then verify the installed layout by CSR readback.
 - Report DBTR availability per hart and count slots that accept the requested control word.
