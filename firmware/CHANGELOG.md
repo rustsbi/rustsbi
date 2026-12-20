@@ -75,6 +75,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Coalesce pending remote `FENCE.I` requests per inbox word in Runtime's remote fence service while preserving per-request observer notifications.
 - Update mbench to 1db1b50 to enable all 16 L3 cache ways on EIC7700 boards before benchmarking.
 - Replace Prototyper's fixed-depth spin-lock RFENCE queue with a lock-free remote fence service in Runtime (`fence::flush_remote`, `fence::set_observer`), so concurrent RFENCE calls no longer wait for queue locks or free slots.
 - Skip menvcfg.DTE reads on harts without supervisor double-trap support when forwarding exceptions.

@@ -362,19 +362,39 @@ impl AtomicHartSet {
         took_any
     }
 
-    /// Atomically drains all pending harts with `order`, resolving each [`HartId`]
-    /// from one load of Runtime's published topology table.
+    /// Atomically drains each non-empty word with `order`, passing an iterator
+    /// over that word's harts backed by one load of Runtime's published topology table.
     #[inline]
-    pub(super) fn take_all(&self, order: Ordering, mut f: impl FnMut(HartId)) -> bool {
+    pub(super) fn take_all_words(&self, order: Ordering, mut f: impl FnMut(HartWordIter)) -> bool {
         let entries = topology::published_entries();
-        self.take_words(order, |word_idx, mut bits| {
-            let base = word_idx * BITS_PER_WORD;
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let idx = base + bit;
-                f(HartId::from_parts(entries[idx].raw_id, idx));
-            }
+        self.take_words(order, |word_idx, bits| {
+            f(HartWordIter {
+                entries,
+                base: word_idx * BITS_PER_WORD,
+                bits,
+            });
         })
+    }
+}
+
+/// Iterator over the harts drained from one bitmap word.
+pub(super) struct HartWordIter {
+    entries: &'static [HartEntry],
+    base: usize,
+    bits: usize,
+}
+
+impl Iterator for HartWordIter {
+    type Item = HartId;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.bits == 0 {
+            return None;
+        }
+        let bit = self.bits.trailing_zeros() as usize;
+        self.bits &= self.bits - 1;
+        let idx = self.base + bit;
+        Some(HartId::from_parts(self.entries[idx].raw_id, idx))
     }
 }
