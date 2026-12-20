@@ -143,7 +143,7 @@ pub fn flush_remote(targets: &HartSet, op: FenceOp) -> Result<()> {
     }
     let cur = HartId::current();
     if targets.is_only(cur) {
-        return execute_local(op, &irq);
+        return execute_local(op, &irq, false);
     }
     let remote = REMOTE_FENCE.get().ok_or(Error::InvalidState)?;
     remote.flush(cur, targets, op, &irq)
@@ -159,9 +159,13 @@ pub(crate) fn handle_ipi(hart: HartId, irq: &DisabledLocalIrqGuard) {
     remote.drain_pending(hart, irq);
 }
 
-fn execute_local(op: FenceOp, irq: &DisabledLocalIrqGuard) -> Result<()> {
+fn execute_local(op: FenceOp, irq: &DisabledLocalIrqGuard, remote: bool) -> Result<()> {
+    let observer = OBSERVER.get();
+    if remote && let Some(Observer::Remote { received, .. }) = observer {
+        observe(irq, || received(op));
+    }
     op.execute()?;
-    if let Some(Observer::Execution(observer)) = OBSERVER.get() {
+    if let Some(Observer::Execution(observer)) = observer {
         observe(irq, || observer(op));
     }
     Ok(())
@@ -175,6 +179,7 @@ impl RemoteFence {
         op: FenceOp,
         irq: &DisabledLocalIrqGuard,
     ) -> Result<()> {
+        let ipi = ipi::get().ok_or(Error::InvalidState)?;
         let slot = self.slots.get(cur);
         // Wait anchor for `is_only(cur)` and soundness guard preventing concurrent reuse of `payload.op`.
         if !slot.completion.0.outstanding.insert(cur, Ordering::Relaxed) {
@@ -192,34 +197,44 @@ impl RemoteFence {
             .outstanding
             .union_from(targets, Ordering::Relaxed);
 
-        let mut dispatch_failed = false;
-        let mut dispatched = 0;
-        for target in targets.iter_after(cur) {
-            if target == cur {
-                continue;
-            }
-            dispatched += 1;
-            let inbox = &self.slots.get(target).inbox.0;
-            inbox.insert(cur, Ordering::Release);
-            if ipi::send_rfence(target).is_err() {
-                dispatch_failed = true;
-                // Clear unclaimed bits and keep dispatching remaining targets because `outstanding` already includes all of them.
-                if inbox.remove(cur, Ordering::Relaxed) {
-                    dispatched -= 1;
+        let mut posted = 0;
+        let mut retracted = 0;
+        let remote = targets
+            .iter_after(cur)
+            .filter(|&target| target != cur)
+            .inspect(|&target| {
+                posted += 1;
+                self.slots
+                    .get(target)
+                    .inbox
+                    .0
+                    .insert(cur, Ordering::Release);
+            });
+        let mut dispatch_failed = ipi
+            .send_rfence(remote, |target| {
+                // A target that already claimed the request will clear its own bit.
+                if self
+                    .slots
+                    .get(target)
+                    .inbox
+                    .0
+                    .remove(cur, Ordering::Relaxed)
+                {
+                    retracted += 1;
                     slot.completion
                         .0
                         .outstanding
                         .remove(target, Ordering::Relaxed);
                 }
-            }
-        }
-
+            })
+            .is_err();
+        let dispatched = posted - retracted;
         if dispatched != 0
             && let Some(Observer::Remote { sent, .. }) = OBSERVER.get()
         {
             observe(irq, || sent(op, dispatched));
         }
-        if run_local && execute_local(op, irq).is_err() {
+        if run_local && execute_local(op, irq, false).is_err() {
             dispatch_failed = true;
         }
 
@@ -255,10 +270,7 @@ impl RemoteFence {
                 let src_slot = self.slots.get(source);
                 // SAFETY: `take_all(Acquire)` synchronized with `source`'s publish and `outstanding` pins `op` until cleared below.
                 let op = unsafe { src_slot.payload.0.op.get().read() };
-                if let Some(Observer::Remote { received, .. }) = OBSERVER.get() {
-                    observe(irq, || received(op));
-                }
-                if execute_local(op, irq).is_err() {
+                if execute_local(op, irq, true).is_err() {
                     src_slot.completion.0.failed.store(true, Ordering::Relaxed);
                 }
                 src_slot

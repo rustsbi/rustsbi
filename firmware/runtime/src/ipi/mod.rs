@@ -88,10 +88,6 @@ pub fn send(event: IpiEvent, targets: impl IntoIterator<Item = HartId>) -> Resul
         .send_event(event, targets)
 }
 
-pub(crate) fn send_rfence(target: HartId) -> Result<()> {
-    IPI.get().ok_or(Error::InvalidState)?.send_rfence(target)
-}
-
 /// Wakes `target` with a hardware IPI if it is not the current hart.
 pub fn wake_hart(target: HartId) -> Result<()> {
     IPI.get().ok_or(Error::InvalidState)?.wake_target(target)
