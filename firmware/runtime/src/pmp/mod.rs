@@ -137,45 +137,36 @@ impl PmpLayout {
     ///
     /// Run in M-mode with trap recovery installed, `MPRV` clear and local IRQs
     /// masked. Own the leading entries needed by this layout and any dependent
-    /// TOR boundary. Live firmware accesses must not rely on intermediate PMP
-    /// settings. Probing overwrites the prefix; on failure stop this hart
-    /// without entering a lower privilege mode.
+    /// TOR boundary. Keep live firmware accesses valid throughout programming
+    /// and error handling. A failure can leave a partially installed layout;
+    /// stop this hart without entering a lower privilege mode.
     pub(crate) unsafe fn apply_current_hart(&self, irq: &DisabledLocalIrqGuard) -> Result<()> {
-        use PmpPermission::{None as Deny, R, Rwx};
-
-        let result = (|| {
-            // SAFETY: Startup owns the prefix on this hart and keeps lower modes
-            // quiescent. Validate all bounds and reserve exactly the entries
-            // used below before installing any permissions.
-            unsafe {
-                let caps = hw::PmpCapabilities::probe()?;
-                let slots = self.validate_for_hart(&caps)?;
-                let mut writer = hw::PmpWriter::new(caps, slots)?;
-                writer.set_tor_base(self.firmware_start)?;
-                writer.push_tor(self.rodata_start, R)?;
-                writer.push_tor(self.firmware_end, Deny)?;
-                for &region in &self.denied {
-                    writer.push_region(region, Deny)?;
-                }
-                writer.push_full_space(Rwx)
-            }
-        })();
-        // Probing itself modifies PMP, even when layout validation fails.
+        // SAFETY: The caller owns the PMP prefix for this hart's startup.
+        let result = unsafe { self.program() };
+        // Even a failed probe or a partially installed layout can modify PMP.
         instruction::synchronize_translations(irq);
         result
     }
 
-    fn validate_for_hart(&self, caps: &hw::PmpCapabilities) -> Result<u8> {
-        caps.validate_tor_bound(self.firmware_start.as_u64())?;
-        caps.validate_tor_bound(self.rodata_start.as_u64())?;
-        caps.validate_tor_bound(self.firmware_end.as_u64())?;
+    /// # Safety
+    ///
+    /// Uphold [`Self::apply_current_hart`]'s contract and synchronize translations
+    /// before handling the result, including on error.
+    unsafe fn program(&self) -> Result<()> {
+        use PmpPermission::{None as Deny, R, Rwx};
 
-        // Three firmware bounds and the final catch-all are always present.
-        self.denied.iter().try_fold(4u8, |slots, &region| {
-            slots
-                .checked_add(caps.slots_needed(region)?)
-                .ok_or(Error::Failed)
-        })
+        // SAFETY: Startup owns this hart's entries and dependent TOR bounds.
+        // Stop at the first error so only a verified prefix precedes the catch-all.
+        unsafe {
+            let mut writer = hw::PmpWriter::probe()?;
+            writer.set_tor_base(self.firmware_start)?;
+            writer.write_tor(self.rodata_start, R)?;
+            writer.write_tor(self.firmware_end, Deny)?;
+            for &region in &self.denied {
+                writer.write_region(region, Deny)?;
+            }
+            writer.write_full_space(Rwx)
+        }
     }
 }
 
