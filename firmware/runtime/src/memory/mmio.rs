@@ -1,4 +1,8 @@
 //! Bounded access to memory-mapped I/O (MMIO) device registers and coldboot range allocation.
+//!
+//! This module is the only place raw volatile MMIO pointers are permitted;
+//! [`MmioRegion::read`] and [`MmioRegion::write`] are their sole users. Policy,
+//! board, and driver crates forbid `unsafe` and must go through the handle.
 
 use alloc::vec::Vec;
 use core::mem::{align_of, size_of};
@@ -102,8 +106,16 @@ impl MmioAllocator {
 ///
 /// Coldboot acquisition enforces non-overlapping allocation across drivers for
 /// the lifetime of the firmware; handles may be cloned or sliced to share
-/// access to the same register block once acquired. Raw volatile MMIO accesses
-/// are confined to this type while policy and driver crates forbid `unsafe`.
+/// access to the same register block once acquired. Ownership transfers from
+/// platform initialization to a single driver, which becomes the sole owner of
+/// the raw register block for the rest of boot; the handle is that driver's only
+/// authority over those addresses and must not be reconstructed elsewhere.
+///
+/// Raw volatile MMIO pointer access is permitted only in this module, inside
+/// [`Self::read`] and [`Self::write`]. Policy, board, and driver crates forbid
+/// `unsafe` and work exclusively through this safe handle, so a new driver
+/// cannot silently fall back to raw pointers.
+///
 /// Accesses are volatile and use native byte order. Hardware access faults are
 /// not recovered.
 #[derive(Clone, Debug)]
@@ -114,13 +126,18 @@ pub struct MmioRegion {
 impl MmioRegion {
     /// Creates an MMIO handle for a validated device register window.
     ///
+    /// Crate-private: only Runtime's coldboot allocator constructs a region,
+    /// then hands ownership to one driver for the rest of boot. Callers outside
+    /// the crate must use [`Self::acquire`] and cannot rebuild a handle from a
+    /// raw address.
+    ///
     /// # Safety
     ///
     /// `range` must lie outside physical RAM, firmware memory, and reserved
     /// regions so aligned volatile reads and writes within `range` cannot
     /// alias or modify live Rust allocations, and hardware accesses to the
     /// mapped device registers must not trap.
-    const unsafe fn new(range: PhysAddrRange) -> Self {
+    pub(crate) const unsafe fn new(range: PhysAddrRange) -> Self {
         Self { range }
     }
 
@@ -140,21 +157,24 @@ impl MmioRegion {
     }
 
     /// Returns the physical-address range covered by this MMIO window.
+    ///
+    /// Crate-private: the authorized addresses stay inside Runtime so policy
+    /// and driver crates cannot derive raw pointers from a region.
     #[inline]
-    pub const fn range(&self) -> PhysAddrRange {
+    pub(crate) const fn range(&self) -> PhysAddrRange {
         self.range
     }
 
     /// Returns a subwindow starting `offset` bytes from the base of this region.
     pub fn slice(&self, offset: usize, len: usize) -> Result<Self> {
-        let sub = self.range.subrange(offset, len)?;
+        let sub = self.range().subrange(offset, len)?;
         // SAFETY: `sub` is contained in `self.range`, which already satisfies `new`.
         Ok(unsafe { Self::new(sub) })
     }
 
     #[inline(always)]
     fn checked_address<T: MmioValue>(&self, offset: usize) -> Result<PhysAddr> {
-        let access = self.range.subrange(offset, size_of::<T>())?;
+        let access = self.range().subrange(offset, size_of::<T>())?;
         let address = access.start();
         if !address.is_aligned_to(align_of::<T>()) {
             return Err(Error::InvalidParam);
