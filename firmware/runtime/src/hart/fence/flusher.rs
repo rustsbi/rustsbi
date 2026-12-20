@@ -34,10 +34,10 @@ struct FencePayload {
     op: UnsafeCell<FenceOp>,
 }
 
-// SAFETY: `op` has no concurrent readers or writers:
+// SAFETY: `op` is never written concurrently with any read or other write:
 // 1. Only the owning hart writes `op` in `flush`, with local IRQs masked and its reservation bit held.
 // 2. Writing `op` and setting `outstanding` happen before any `inbox.insert(cur, Release)`.
-// 3. Remote harts read `op` only after `inbox.take_all(Acquire)` and before `outstanding.remove(..., Release)`.
+// 3. Remote harts read `op` only after `inbox.take_all_words(Acquire)` and before `outstanding.remove(..., Release)`.
 // 4. Failed IPIs clear a target's `outstanding` bit only after reclaiming its unclaimed inbox bit.
 // 5. The sender waits for `is_only(cur)` and runs `fence(Acquire)` before returning or reusing `op`.
 unsafe impl Sync for FencePayload {}
@@ -93,7 +93,8 @@ pub(crate) fn init_remote() -> Result<()> {
         .map(|_| ())
 }
 
-/// Registers an observer invoked on the executing hart after each successful fence in [`flush_remote`].
+/// Registers an observer invoked on the executing hart for each successful logical
+/// fence request in [`flush_remote`], including coalesced `FENCE.I` requests.
 ///
 /// Runs synchronously in M-mode with local machine interrupts disabled and must not block;
 /// re-entering [`flush_remote`] returns [`Error::InvalidState`].
@@ -143,7 +144,7 @@ pub fn flush_remote(targets: &HartSet, op: FenceOp) -> Result<()> {
     }
     let cur = HartId::current();
     if targets.is_only(cur) {
-        return execute_local(op, &irq, false);
+        return execute_local(op, &irq);
     }
     let remote = REMOTE_FENCE.get().ok_or(Error::InvalidState)?;
     remote.flush(cur, targets, op, &irq)
@@ -159,13 +160,9 @@ pub(crate) fn handle_ipi(hart: HartId, irq: &DisabledLocalIrqGuard) {
     remote.drain_pending(hart, irq);
 }
 
-fn execute_local(op: FenceOp, irq: &DisabledLocalIrqGuard, remote: bool) -> Result<()> {
-    let observer = OBSERVER.get();
-    if remote && let Some(Observer::Remote { received, .. }) = observer {
-        observe(irq, || received(op));
-    }
+fn execute_local(op: FenceOp, irq: &DisabledLocalIrqGuard) -> Result<()> {
     op.execute()?;
-    if let Some(Observer::Execution(observer)) = observer {
+    if let Some(Observer::Execution(observer)) = OBSERVER.get() {
         observe(irq, || observer(op));
     }
     Ok(())
@@ -234,7 +231,7 @@ impl RemoteFence {
         {
             observe(irq, || sent(op, dispatched));
         }
-        if run_local && execute_local(op, irq, false).is_err() {
+        if run_local && execute_local(op, irq).is_err() {
             dispatch_failed = true;
         }
 
@@ -266,18 +263,36 @@ impl RemoteFence {
             .get(hart)
             .inbox
             .0
-            .take_all(Ordering::Acquire, |source| {
-                let src_slot = self.slots.get(source);
-                // SAFETY: `take_all(Acquire)` synchronized with `source`'s publish and `outstanding` pins `op` until cleared below.
-                let op = unsafe { src_slot.payload.0.op.get().read() };
-                if execute_local(op, irq, true).is_err() {
-                    src_slot.completion.0.failed.store(true, Ordering::Relaxed);
+            .take_all_words(Ordering::Acquire, |sources| {
+                // One `fence.i` after the word's Acquire swap synchronizes instruction fetches
+                // with all stores that happened-before every sender's Release post in this word.
+                let observer = OBSERVER.get();
+                let mut fence_i_ok = None;
+                for source in sources {
+                    let src_slot = self.slots.get(source);
+                    // SAFETY: `take_all_words(Acquire)` synchronized with `source`'s publish and `outstanding` pins `op` until cleared below.
+                    let op = unsafe { src_slot.payload.0.op.get().read() };
+                    if let Some(Observer::Remote { received, .. }) = observer {
+                        observe(irq, || received(op));
+                    }
+                    let succeeded = if op == FenceOp::Instruction {
+                        *fence_i_ok.get_or_insert_with(|| FenceOp::Instruction.execute().is_ok())
+                    } else {
+                        op.execute().is_ok()
+                    };
+                    if succeeded {
+                        if let Some(Observer::Execution(callback)) = observer {
+                            observe(irq, || callback(op));
+                        }
+                    } else {
+                        src_slot.completion.0.failed.store(true, Ordering::Relaxed);
+                    }
+                    src_slot
+                        .completion
+                        .0
+                        .outstanding
+                        .remove(hart, Ordering::Release);
                 }
-                src_slot
-                    .completion
-                    .0
-                    .outstanding
-                    .remove(hart, Ordering::Release);
             })
     }
 }
