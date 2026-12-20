@@ -1,8 +1,9 @@
-//! Instruction and address-translation fences on the current hart.
+//! Instruction and address-translation fences on the current hart and across harts via firmware IPIs.
 //!
 //! [Supervisor translation fences](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#norm:sfence-vma_op)
 //! and [hypervisor translation fences](https://docs.riscv.org/reference/isa/v20260120/priv/hypervisor.html#hfence.vma).
 
+mod flusher;
 mod hw;
 
 use riscv_csr_spec::standard::isa::{
@@ -11,6 +12,8 @@ use riscv_csr_spec::standard::isa::{
 
 use crate::{Error, Result, instruction};
 
+pub use flusher::{flush_remote, set_observer};
+pub(crate) use flusher::{handle_ipi, init_remote};
 pub use hw::current_guest_vmid;
 pub(crate) use hw::init_current_hypervisor;
 

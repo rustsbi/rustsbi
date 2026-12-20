@@ -75,6 +75,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Replace Prototyper's fixed-depth spin-lock RFENCE queue with a lock-free remote fence service in Runtime (`fence::flush_remote`, `fence::set_observer`), so concurrent RFENCE calls no longer wait for queue locks or free slots.
 - Skip menvcfg.DTE reads on harts without supervisor double-trap support when forwarding exceptions.
 - Reuse the current RFENCE queue slot in Prototyper when a hart drains its incoming queue.
 - Insert a new `/reserved-memory` node before other root children to speed up early Linux lookups.
@@ -169,6 +170,7 @@ All notable changes to this project will be documented in this file. See [conven
 - fix(prototyper): validate DBCN console shared memory range
 
 ### Removed
+- Remove `IpiEvent::Rfence` from Runtime's public IPI event enum; RFENCE IPIs are now initialized and dispatched internally by Runtime.
 - Limit downstream system boot CI to openRuyi, Asterinas, ArceOS, Zephyr, and seL4 Microkit.
 - Remove Prototyper's fast-trap integration and unavailable NACL/SSE adapters.
 

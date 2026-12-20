@@ -1,6 +1,10 @@
 //! Bitmap set of validated RISC-V harts in Runtime's published topology.
 
 use alloc::{boxed::Box, vec};
+use core::{
+    mem::size_of,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use super::{
     HartId,
@@ -11,6 +15,9 @@ const BITS_PER_WORD: usize = usize::BITS as usize;
 
 /// Inline bitmap words covering up to 256 harts on RV64 (128 on RV32) without heap allocation.
 const INLINE_WORDS: usize = 4;
+
+/// Number of atomic words packed into one 128-byte aligned overflow cache line.
+const EXTRA_LINE_WORDS: usize = 128 / size_of::<AtomicUsize>();
 
 /// A mutable set of enabled [`HartId`]s backed by a compact-index bitmap.
 pub struct HartSet {
@@ -105,6 +112,25 @@ impl HartSet {
     pub fn is_empty(&self) -> bool {
         let inline_len = self.word_count.min(INLINE_WORDS);
         self.inline[..inline_len].iter().all(|&w| w == 0) && self.extra.iter().all(|&w| w == 0)
+    }
+
+    /// Returns `true` if `hart` is the only member of the set.
+    #[inline]
+    pub(super) fn is_only(&self, hart: HartId) -> bool {
+        let idx = hart.index();
+        let target_word = idx / BITS_PER_WORD;
+        let target_mask = 1usize << (idx % BITS_PER_WORD);
+        for word_idx in 0..self.word_count {
+            let expected = if word_idx == target_word {
+                target_mask
+            } else {
+                0
+            };
+            if self.word(word_idx) != expected {
+                return false;
+            }
+        }
+        true
     }
 
     /// Iterates over harts in the set in ascending hardware-ID order.
@@ -212,5 +238,143 @@ impl Iterator for HartSetRangeIter<'_> {
         self.bits &= self.bits - 1;
         let index = self.word_idx * BITS_PER_WORD + bit;
         Some(HartId::from_parts(self.entries[index].raw_id, index))
+    }
+}
+
+#[repr(align(128))]
+struct AlignedAtomicLine([AtomicUsize; EXTRA_LINE_WORDS]);
+
+impl AlignedAtomicLine {
+    const fn new() -> Self {
+        Self([const { AtomicUsize::new(0) }; EXTRA_LINE_WORDS])
+    }
+}
+
+/// Lock-free compact-index bitmap set of enabled [`HartId`]s.
+///
+/// Uses inline storage for up to 256 harts on RV64 (128 on RV32) and
+/// 128-byte aligned overflow lines for larger topologies to prevent
+/// cross-hart false sharing on heap-allocated words.
+pub(super) struct AtomicHartSet {
+    inline: [AtomicUsize; INLINE_WORDS],
+    extra: Box<[AlignedAtomicLine]>,
+    word_count: usize,
+}
+
+impl AtomicHartSet {
+    /// Creates an empty atomic hart set sized for Runtime's published topology.
+    ///
+    /// Panics if called before Runtime publishes the boot topology.
+    pub(super) fn new() -> Self {
+        assert!(
+            topology::is_published(),
+            "AtomicHartSet::new called before topology publication"
+        );
+        let word_count = HartId::count().div_ceil(BITS_PER_WORD);
+        let extra_words = word_count.saturating_sub(INLINE_WORDS);
+        let extra_lines = extra_words.div_ceil(EXTRA_LINE_WORDS);
+        let extra = if extra_lines == 0 {
+            Box::default()
+        } else {
+            (0..extra_lines).map(|_| AlignedAtomicLine::new()).collect()
+        };
+        Self {
+            inline: [const { AtomicUsize::new(0) }; INLINE_WORDS],
+            extra,
+            word_count,
+        }
+    }
+
+    #[inline]
+    fn word(&self, word_idx: usize) -> &AtomicUsize {
+        debug_assert!(word_idx < self.word_count);
+        if word_idx < INLINE_WORDS {
+            &self.inline[word_idx]
+        } else {
+            let offset = word_idx - INLINE_WORDS;
+            &self.extra[offset / EXTRA_LINE_WORDS].0[offset % EXTRA_LINE_WORDS]
+        }
+    }
+
+    /// Inserts `hart` with `order`, returning `true` if its bit was previously clear.
+    #[inline]
+    pub(super) fn insert(&self, hart: HartId, order: Ordering) -> bool {
+        let idx = hart.index();
+        let mask = 1usize << (idx % BITS_PER_WORD);
+        self.word(idx / BITS_PER_WORD).fetch_or(mask, order) & mask == 0
+    }
+
+    /// Removes `hart` with `order`, returning `true` if its bit was previously set.
+    #[inline]
+    pub(super) fn remove(&self, hart: HartId, order: Ordering) -> bool {
+        let idx = hart.index();
+        let mask = 1usize << (idx % BITS_PER_WORD);
+        self.word(idx / BITS_PER_WORD).fetch_and(!mask, order) & mask != 0
+    }
+
+    /// Adds all members of `set` into this atomic set with `order`.
+    #[inline]
+    pub(super) fn union_from(&self, set: &HartSet, order: Ordering) {
+        debug_assert_eq!(self.word_count, set.word_count);
+        for word_idx in 0..self.word_count {
+            let bits = set.word(word_idx);
+            if bits != 0 {
+                self.word(word_idx).fetch_or(bits, order);
+            }
+        }
+    }
+
+    /// Returns `true` if `hart` is the only member observed with `order`.
+    #[inline]
+    pub(super) fn is_only(&self, hart: HartId, order: Ordering) -> bool {
+        let idx = hart.index();
+        let target_word = idx / BITS_PER_WORD;
+        let target_mask = 1usize << (idx % BITS_PER_WORD);
+        for word_idx in 0..self.word_count {
+            let expected = if word_idx == target_word {
+                target_mask
+            } else {
+                0
+            };
+            if self.word(word_idx).load(order) != expected {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Atomically drains each non-empty word with `order` and invokes `f(word_idx, bits)`,
+    /// using a `Relaxed` pre-check to skip RMW on empty words.
+    #[inline]
+    fn take_words(&self, order: Ordering, mut f: impl FnMut(usize, usize)) -> bool {
+        let mut took_any = false;
+        for word_idx in 0..self.word_count {
+            let word = self.word(word_idx);
+            if word.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            let bits = word.swap(0, order);
+            if bits != 0 {
+                took_any = true;
+                f(word_idx, bits);
+            }
+        }
+        took_any
+    }
+
+    /// Atomically drains all pending harts with `order`, resolving each [`HartId`]
+    /// from one load of Runtime's published topology table.
+    #[inline]
+    pub(super) fn take_all(&self, order: Ordering, mut f: impl FnMut(HartId)) -> bool {
+        let entries = topology::published_entries();
+        self.take_words(order, |word_idx, mut bits| {
+            let base = word_idx * BITS_PER_WORD;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let idx = base + bit;
+                f(HartId::from_parts(entries[idx].raw_id, idx));
+            }
+        })
     }
 }
