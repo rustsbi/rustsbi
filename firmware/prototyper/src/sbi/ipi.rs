@@ -37,6 +37,26 @@ impl ValidatedHartMask {
             targets.extend(HartId::all().filter(|hart| hart.can_receive_ipi()));
             return Ok(());
         }
+        // For dense masks walk the published topology once. Count inactive
+        // matches too, so a missing or overflowing hart ID still rejects the mask.
+        let selected = mask.count_ones() as usize;
+        let harts = HartId::all();
+        if selected * 2 >= harts.len() {
+            let mut matched = 0;
+            for hart in harts {
+                if hart_mask.has_bit(hart.raw()) {
+                    matched += 1;
+                    if hart.can_receive_ipi() {
+                        targets.insert(hart);
+                    }
+                }
+            }
+            return if matched == selected {
+                Ok(())
+            } else {
+                Err(SbiRet::invalid_param())
+            };
+        }
         for bit in HartMask::from_mask_base(mask, 0) {
             let raw = base.checked_add(bit).ok_or_else(SbiRet::invalid_param)?;
             let hart = HartId::from_raw(raw).map_err(|_| SbiRet::invalid_param())?;
