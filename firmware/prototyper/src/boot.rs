@@ -28,7 +28,7 @@ pub(crate) fn cold_boot(boot: &BootInfo) -> Result<ColdbootHandoff> {
     driver::core_devices::init(&fdt, &mut handoff)?;
     let reset = driver::reset::init(&fdt)?;
     let vendor = board.init(&fdt, &mut handoff)?;
-    sbi::init(&fdt, reset, vendor)?;
+    sbi::init(&fdt, reset, vendor, None)?;
 
     log_handoff_summary(boot);
     Ok(handoff)
