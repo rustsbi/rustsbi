@@ -4,6 +4,25 @@ RustSBI Prototyper is RISC-V firmware that provides the Supervisor Binary Interf
 Runtime provides trap entry and hart services; Prototyper supplies platform drivers and SBI policy.
 The firmware uses the external `rpmi` crate for RPMI protocol definitions.
 
+## RPMI platform contract
+
+An enabled firmware client uses one `mboxes = <&controller group_id>`
+specifier. The trusted platform assigns that transport to M-mode, including
+all its queues and the optional A2P doorbell. The platform must isolate any
+other private channels. An unreferenced controller is not claimed merely
+because it appears in the boot FDT.
+
+On first use, firmware registers the controller's exact register ranges for
+PMP denial and hides the controller and its linked clients from the next
+stage before probing BASE. BASE verifies the expected M-mode context.
+A timeout leaves the restrictions in place. Invalid bindings or failure to
+install the required isolation stop handoff; firmware does not widen windows
+to match PMP granularity.
+
+Queue memory must be coherent, non-cacheable and accessible by both peers.
+Queues in system RAM require a `no-map` reservation; the controller's `reg`
+entries identify the actual queue windows.
+
 ## Usage
 
 ### Required Dependencies
