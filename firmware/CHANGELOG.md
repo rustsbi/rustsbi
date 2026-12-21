@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Bind firmware RPMI clients on demand and protect shared mailbox resources before probing BASE.
 - Track MMIO and device shared-memory claims together during coldboot, allowing bounded shared memory in eligible `no-map` reservations.
 - Add Runtime `HartSet` and snapshot active RFENCE targets per hart in Prototyper so validation and rotated dispatch share one target set.
 - Start SpacemiT K3 X100 and A100 harts through the cluster reset vectors and target-hart power controls.

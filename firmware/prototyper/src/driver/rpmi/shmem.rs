@@ -1,0 +1,601 @@
+//! Concurrent shared-memory queue transport for RPMI.
+
+use alloc::{boxed::Box, vec};
+use core::hint::spin_loop;
+use rpmi::{
+    message::{self, Header, MessageType, NOTIFICATION_SERVICE_ID},
+    shmem,
+};
+use runtime::{
+    Error, Result,
+    memory::{MmioRegion, ShmemRegion, io_barrier},
+    sync::SpinLock,
+};
+
+use super::{Deadline, MessageChannel, timeout_ticks};
+
+const REQUEST_TIMEOUT_US: u64 = 20_000;
+const HEADER_WORDS: usize = message::HEADER_SIZE_BYTES / shmem::WORD_SIZE_BYTES;
+
+const TOKEN_COUNT: usize = u16::MAX as usize + 1;
+const TOKEN_STATE_BYTES: usize = TOKEN_COUNT / 4;
+const TOKENS_PER_BLOCK: usize = 64;
+const TOKEN_BLOCK_COUNT: usize = TOKEN_COUNT / TOKENS_PER_BLOCK;
+const TOKEN_SUMMARY_WORDS: usize = TOKEN_BLOCK_COUNT / u64::BITS as usize;
+
+/// The platform resets the queues and invalidates stale transactions across restarts.
+pub(super) fn init(
+    slot_size: usize,
+    request: ShmemRegion,
+    ack: ShmemRegion,
+    reverse: Option<(ShmemRegion, ShmemRegion)>,
+    doorbell: Option<(MmioRegion, u32)>,
+) -> Result<Box<dyn MessageChannel>> {
+    if slot_size < shmem::MIN_SLOT_SIZE_BYTES || !slot_size.is_power_of_two() {
+        return Err(Error::InvalidParam);
+    }
+    if doorbell.as_ref().is_some_and(|(registers, _)| {
+        !registers
+            .range()
+            .start()
+            .is_aligned_to(shmem::WORD_SIZE_BYTES)
+            || registers.range().size() < shmem::WORD_SIZE_BYTES
+    }) {
+        return Err(Error::InvalidParam);
+    }
+
+    let slots = channel_slots(request, ack, slot_size)?;
+    if let Some((request, ack)) = reverse {
+        channel_slots(request, ack, slot_size)?;
+    }
+    let response_words =
+        (slot_size - message::HEADER_SIZE_BYTES).min(u16::MAX as usize) / shmem::WORD_SIZE_BYTES;
+    Ok(Box::new(ShmemMailbox {
+        request,
+        ack,
+        doorbell,
+        slot_size,
+        slots,
+        response_words,
+        timeout_ticks: timeout_ticks(REQUEST_TIMEOUT_US)?,
+        request_lock: SpinLock::new(()),
+        ack_lock: SpinLock::new(()),
+        tokens: SpinLock::new(TokenTable::new()),
+    }))
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TokenState {
+    Free,
+    InFlight,
+    Quarantined,
+    Unknown,
+}
+
+/// Fixed 16-bit token state table with a 64-bit summary bitmap for bounded scans.
+struct TokenTable {
+    states: Box<[u8]>,
+    free_counts: Box<[u8]>,
+    free_blocks: [u64; TOKEN_SUMMARY_WORDS],
+    next_block: usize,
+    next_offset: usize,
+}
+
+impl TokenTable {
+    fn new() -> Self {
+        Self {
+            states: vec![0; TOKEN_STATE_BYTES].into_boxed_slice(),
+            free_counts: vec![TOKENS_PER_BLOCK as u8; TOKEN_BLOCK_COUNT].into_boxed_slice(),
+            free_blocks: [u64::MAX; TOKEN_SUMMARY_WORDS],
+            next_block: 0,
+            next_offset: 0,
+        }
+    }
+
+    fn reserve(&mut self) -> Option<u16> {
+        while let Some(block) = self.find_free_block() {
+            for offset in 0..TOKENS_PER_BLOCK {
+                let slot = (self.next_offset + offset) % TOKENS_PER_BLOCK;
+                let token = block * TOKENS_PER_BLOCK + slot;
+                if self.state(token as u16) != TokenState::Free {
+                    continue;
+                }
+                self.set_state(token as u16, TokenState::InFlight);
+                self.free_counts[block] -= 1;
+                if self.free_counts[block] == 0 {
+                    self.clear_free_block(block);
+                }
+                self.next_offset = (slot + 1) % TOKENS_PER_BLOCK;
+                if self.next_offset == 0 {
+                    self.next_block = (block + 1) % TOKEN_BLOCK_COUNT;
+                } else {
+                    self.next_block = block;
+                }
+                return Some(token as u16);
+            }
+            self.clear_free_block(block);
+        }
+        None
+    }
+
+    fn quarantine(&mut self, token: u16) {
+        if self.state(token) == TokenState::InFlight {
+            self.set_state(token, TokenState::Quarantined);
+        }
+    }
+
+    fn release(&mut self, token: u16, expected: TokenState) {
+        if self.state(token) != expected {
+            return;
+        }
+        self.set_state(token, TokenState::Free);
+        let block = usize::from(token) / TOKENS_PER_BLOCK;
+        let was_full = self.free_counts[block] == 0;
+        self.free_counts[block] += 1;
+        if was_full {
+            self.set_free_block(block);
+        }
+    }
+
+    fn find_free_block(&self) -> Option<usize> {
+        let first_word = self.next_block / u64::BITS as usize;
+        let first_bit = self.next_block % u64::BITS as usize;
+        for offset in 0..TOKEN_SUMMARY_WORDS {
+            let word = (first_word + offset) % TOKEN_SUMMARY_WORDS;
+            let mut available = self.free_blocks[word];
+            if offset == 0 {
+                available &= u64::MAX << first_bit;
+            }
+            if available != 0 {
+                return Some(word * u64::BITS as usize + available.trailing_zeros() as usize);
+            }
+        }
+        if first_bit != 0 {
+            let available = self.free_blocks[first_word] & ((1u64 << first_bit) - 1);
+            if available != 0 {
+                return Some(first_word * u64::BITS as usize + available.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    fn clear_free_block(&mut self, block: usize) {
+        let word = block / u64::BITS as usize;
+        let bit = block % u64::BITS as usize;
+        self.free_blocks[word] &= !(1u64 << bit);
+    }
+
+    fn set_free_block(&mut self, block: usize) {
+        let word = block / u64::BITS as usize;
+        let bit = block % u64::BITS as usize;
+        self.free_blocks[word] |= 1u64 << bit;
+    }
+
+    fn state(&self, token: u16) -> TokenState {
+        let index = usize::from(token);
+        let shift = (index % 4) * 2;
+        match (self.states[index / 4] >> shift) & 0b11 {
+            0 => TokenState::Free,
+            1 => TokenState::InFlight,
+            2 => TokenState::Quarantined,
+            _ => TokenState::Unknown,
+        }
+    }
+
+    fn set_state(&mut self, token: u16, state: TokenState) {
+        let index = usize::from(token);
+        let shift = (index % 4) * 2;
+        let mask = 0b11 << shift;
+        self.states[index / 4] = (self.states[index / 4] & !mask) | ((state as u8) << shift);
+    }
+}
+
+/// Concurrent A2P/P2A shared-memory RPMI mailbox.
+struct ShmemMailbox {
+    request: ShmemRegion,
+    ack: ShmemRegion,
+    doorbell: Option<(MmioRegion, u32)>,
+    slot_size: usize,
+    slots: u32,
+    response_words: usize,
+    timeout_ticks: u64,
+    request_lock: SpinLock<()>,
+    ack_lock: SpinLock<()>,
+    tokens: SpinLock<TokenTable>,
+}
+
+impl MessageChannel for ShmemMailbox {
+    fn response_words(&self) -> usize {
+        self.response_words
+    }
+
+    fn exchange(
+        &self,
+        group: u16,
+        service: u8,
+        request: &[u32],
+        response: &mut [u32],
+        limit: Option<&Deadline>,
+    ) -> Result<usize> {
+        let data_len = request
+            .len()
+            .checked_mul(shmem::WORD_SIZE_BYTES)
+            .and_then(|bytes| u16::try_from(bytes).ok())
+            .filter(|&bytes| usize::from(bytes) + message::HEADER_SIZE_BYTES <= self.slot_size)
+            .ok_or(Error::InvalidParam)?;
+        if service == NOTIFICATION_SERVICE_ID {
+            return Err(Error::InvalidParam);
+        }
+
+        let send_deadline = Deadline::start(self.timeout_ticks, limit)?;
+        let token = self.reserve_token(&send_deadline)?;
+        let header = Header {
+            service_group_id: group,
+            service_id: service,
+            flags: MessageType::NormalRequest as u8,
+            data_len,
+            token,
+        };
+
+        let mut published = false;
+        let mut consumed = false;
+        let result = self
+            .publish(header, request, &send_deadline, &mut published)
+            .and_then(|()| self.receive(header, response, limit, &mut consumed));
+
+        if published && !consumed {
+            self.tokens.lock().quarantine(token);
+        } else {
+            self.tokens.lock().release(token, TokenState::InFlight);
+        }
+        result
+    }
+}
+
+impl ShmemMailbox {
+    fn receive(
+        &self,
+        header: Header,
+        response: &mut [u32],
+        limit: Option<&Deadline>,
+        consumed: &mut bool,
+    ) -> Result<usize> {
+        let recv_deadline = Deadline::start(self.timeout_ticks, limit)?;
+        loop {
+            recv_deadline.check()?;
+            if let Some(words) = self.try_receive(header, response, &recv_deadline, consumed)? {
+                return Ok(words);
+            }
+            spin_loop();
+        }
+    }
+
+    fn reserve_token(&self, deadline: &Deadline) -> Result<u16> {
+        loop {
+            deadline.check()?;
+            let Some(mut tokens) = self.tokens.try_lock() else {
+                spin_loop();
+                continue;
+            };
+            if let Some(token) = tokens.reserve() {
+                return Ok(token);
+            }
+            // With every token quarantined there may be no receiver left to reap late ACKs.
+            drop(tokens);
+            self.poll_ack_head(None)?;
+            spin_loop();
+        }
+    }
+
+    fn publish(
+        &self,
+        header: Header,
+        request: &[u32],
+        deadline: &Deadline,
+        published: &mut bool,
+    ) -> Result<()> {
+        loop {
+            deadline.check()?;
+            let Some(_request_guard) = self.request_lock.try_lock() else {
+                spin_loop();
+                continue;
+            };
+            let (head, tail) = self.queue_indices(self.request)?;
+            let next_tail = advance(tail, self.slots);
+            if next_tail == head {
+                drop(_request_guard);
+                spin_loop();
+                continue;
+            }
+
+            let offset = self.message_offset(tail);
+            for (index, word) in encode_header(header)
+                .into_iter()
+                .chain(request.iter().copied())
+                .enumerate()
+            {
+                write_word(self.request, offset + shmem::WORD_SIZE_BYTES * index, word)?;
+            }
+            deadline.check()?;
+            io_barrier();
+
+            // Treat an unsuccessful tail write as published because it may have reached memory.
+            *published = true;
+            write_word(
+                self.request,
+                shmem::TAIL_SLOT_INDEX * self.slot_size + shmem::QUEUE_INDEX_OFFSET_BYTES,
+                next_tail,
+            )?;
+            self.ring_doorbell()?;
+            return Ok(());
+        }
+    }
+
+    // Discard at most one stale ACK per poll. Only the owner may consume an in-flight ACK.
+    fn poll_ack_head(&self, wanted: Option<u16>) -> Result<Option<(u32, u32, Header)>> {
+        let Some(_ack_guard) = self.ack_lock.try_lock() else {
+            return Ok(None);
+        };
+        let (head, tail) = self.queue_indices(self.ack)?;
+        if head == tail {
+            return Ok(None);
+        }
+        let first = self.read_header(head)?;
+        if wanted != Some(first.token) {
+            let Some(mut tokens) = self.tokens.try_lock() else {
+                return Ok(None);
+            };
+            match tokens.state(first.token) {
+                TokenState::InFlight => {}
+                TokenState::Quarantined => {
+                    self.consume_head(head)?;
+                    tokens.release(first.token, TokenState::Quarantined);
+                    return Ok(None);
+                }
+                TokenState::Free => {
+                    self.consume_head(head)?;
+                    return Ok(None);
+                }
+                TokenState::Unknown => {
+                    self.consume_head(head)?;
+                    return Err(Error::Io);
+                }
+            }
+        }
+        Ok(Some((head, tail, first)))
+    }
+
+    fn try_receive(
+        &self,
+        request: Header,
+        response: &mut [u32],
+        deadline: &Deadline,
+        consumed: &mut bool,
+    ) -> Result<Option<usize>> {
+        deadline.check()?;
+
+        let Some((head, tail, first)) = self.poll_ack_head(Some(request.token))? else {
+            return Ok(None);
+        };
+
+        let queued = distance(head, tail, self.slots);
+        let candidate = if first.token == request.token {
+            Some(head)
+        } else {
+            // Scan without holding the consumer lock, then revalidate before mutating the queue.
+            let mut candidate = None;
+            for offset in 1..queued {
+                if offset % 16 == 0 {
+                    deadline.check()?;
+                }
+                let index = advance_by(head, offset, self.slots);
+                if self.read_header(index)?.token == request.token {
+                    candidate = Some(index);
+                    break;
+                }
+            }
+            candidate
+        };
+        let Some(candidate) = candidate else {
+            return Ok(None);
+        };
+
+        deadline.check()?;
+        let Some(_ack_guard) = self.ack_lock.try_lock() else {
+            return Ok(None);
+        };
+        let (head, tail) = self.queue_indices(self.ack)?;
+        let queued = distance(head, tail, self.slots);
+        if distance(head, candidate, self.slots) >= queued {
+            return Ok(None);
+        }
+
+        let ack = self.read_header(candidate)?;
+        if ack.token != request.token {
+            return Ok(None);
+        }
+        deadline.check()?;
+
+        let head_header = if candidate == head {
+            ack
+        } else {
+            self.read_header(head)?
+        };
+        let result = self.validate_ack(request, ack, response.len());
+        if let Ok(words) = result {
+            self.read_ack_payload(candidate, words, response)?;
+        }
+        if candidate != head {
+            // Preserve the unmatched head message in the selected slot before advancing.
+            self.move_head_to(head, candidate, head_header)?;
+        }
+        self.consume_head(head)?;
+        *consumed = true;
+        result.map(Some)
+    }
+
+    fn validate_ack(&self, request: Header, ack: Header, response_len: usize) -> Result<usize> {
+        let bytes = usize::from(ack.data_len);
+        if ack.flags != MessageType::Acknowledgement as u8
+            || ack.service_group_id != request.service_group_id
+            || ack.service_id != request.service_id
+            || bytes < shmem::WORD_SIZE_BYTES
+            || !bytes.is_multiple_of(shmem::WORD_SIZE_BYTES)
+            || bytes + message::HEADER_SIZE_BYTES > self.slot_size
+            || bytes / shmem::WORD_SIZE_BYTES > response_len
+        {
+            return Err(Error::Io);
+        }
+        Ok(bytes / shmem::WORD_SIZE_BYTES)
+    }
+
+    fn read_ack_payload(&self, index: u32, words: usize, response: &mut [u32]) -> Result<()> {
+        let offset = self.message_offset(index);
+        for (word_index, word) in response[..words].iter_mut().enumerate() {
+            *word = read_word(
+                self.ack,
+                offset + shmem::WORD_SIZE_BYTES * (word_index + HEADER_WORDS),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn move_head_to(&self, source: u32, destination: u32, header: Header) -> Result<()> {
+        let bytes = usize::from(header.data_len);
+        let words = if bytes.is_multiple_of(shmem::WORD_SIZE_BYTES)
+            && bytes + message::HEADER_SIZE_BYTES <= self.slot_size
+        {
+            HEADER_WORDS + bytes / shmem::WORD_SIZE_BYTES
+        } else {
+            HEADER_WORDS
+        };
+        let source_offset = self.message_offset(source);
+        let destination_offset = self.message_offset(destination);
+        for index in 0..words {
+            let value = read_word(self.ack, source_offset + shmem::WORD_SIZE_BYTES * index)?;
+            write_word(
+                self.ack,
+                destination_offset + shmem::WORD_SIZE_BYTES * index,
+                value,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn read_header(&self, index: u32) -> Result<Header> {
+        let offset = self.message_offset(index);
+        let first = read_word(self.ack, offset)?;
+        let second = read_word(self.ack, offset + shmem::WORD_SIZE_BYTES)?;
+        Ok(decode_header([first, second]))
+    }
+
+    fn consume_head(&self, head: u32) -> Result<()> {
+        io_barrier();
+        write_word(
+            self.ack,
+            shmem::HEAD_SLOT_INDEX * self.slot_size + shmem::QUEUE_INDEX_OFFSET_BYTES,
+            advance(head, self.slots),
+        )?;
+        io_barrier();
+        Ok(())
+    }
+
+    fn queue_indices(&self, queue: ShmemRegion) -> Result<(u32, u32)> {
+        let head = read_word(
+            queue,
+            shmem::HEAD_SLOT_INDEX * self.slot_size + shmem::QUEUE_INDEX_OFFSET_BYTES,
+        )?;
+        let tail = read_word(
+            queue,
+            shmem::TAIL_SLOT_INDEX * self.slot_size + shmem::QUEUE_INDEX_OFFSET_BYTES,
+        )?;
+        io_barrier();
+        if head >= self.slots || tail >= self.slots {
+            return Err(Error::Io);
+        }
+        Ok((head, tail))
+    }
+
+    fn ring_doorbell(&self) -> Result<()> {
+        io_barrier();
+        if let Some((registers, value)) = &self.doorbell {
+            registers.write(0, value.to_le())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn message_offset(&self, index: u32) -> usize {
+        (shmem::MESSAGE_SLOT_START_INDEX + index as usize) * self.slot_size
+    }
+}
+
+fn channel_slots(request: ShmemRegion, ack: ShmemRegion, slot_size: usize) -> Result<u32> {
+    let slots = queue_message_slots(request.range(), slot_size)?;
+    if slots != queue_message_slots(ack.range(), slot_size)? {
+        return Err(Error::InvalidParam);
+    }
+    Ok(slots)
+}
+
+fn queue_message_slots(range: runtime::memory::PhysAddrRange, slot_size: usize) -> Result<u32> {
+    if !range.start().is_aligned_to(slot_size) || !range.size().is_multiple_of(slot_size) {
+        return Err(Error::InvalidParam);
+    }
+    let messages = (range.size() / slot_size)
+        .checked_sub(shmem::MESSAGE_SLOT_START_INDEX)
+        .ok_or(Error::InvalidParam)?;
+    u32::try_from(messages)
+        .ok()
+        .filter(|&count| count >= 2)
+        .ok_or(Error::InvalidParam)
+}
+
+fn read_word(queue: ShmemRegion, offset: usize) -> Result<u32> {
+    queue.read_u32(offset).map(u32::from_le)
+}
+
+fn write_word(queue: ShmemRegion, offset: usize, value: u32) -> Result<()> {
+    queue.write_u32(offset, value.to_le())
+}
+
+fn encode_header(header: Header) -> [u32; 2] {
+    [
+        u32::from(header.service_group_id)
+            | (u32::from(header.service_id) << message::HEADER_WORD0_SERVICE_ID_SHIFT)
+            | (u32::from(header.flags) << message::HEADER_WORD0_FLAGS_SHIFT),
+        u32::from(header.data_len) | (u32::from(header.token) << message::HEADER_WORD1_TOKEN_SHIFT),
+    ]
+}
+
+fn decode_header(words: [u32; 2]) -> Header {
+    Header {
+        service_group_id: words[0] as u16,
+        service_id: (words[0] >> message::HEADER_WORD0_SERVICE_ID_SHIFT) as u8,
+        flags: (words[0] >> message::HEADER_WORD0_FLAGS_SHIFT) as u8,
+        data_len: words[1] as u16,
+        token: (words[1] >> message::HEADER_WORD1_TOKEN_SHIFT) as u16,
+    }
+}
+
+fn advance(index: u32, count: u32) -> u32 {
+    let next = index + 1;
+    if next == count { 0 } else { next }
+}
+
+fn advance_by(index: u32, offset: u32, count: u32) -> u32 {
+    let until_wrap = count - index;
+    if offset >= until_wrap {
+        offset - until_wrap
+    } else {
+        index + offset
+    }
+}
+
+fn distance(head: u32, tail: u32, count: u32) -> u32 {
+    if tail >= head {
+        tail - head
+    } else {
+        count - head + tail
+    }
+}
