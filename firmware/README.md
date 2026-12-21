@@ -2,6 +2,7 @@
 
 RustSBI Prototyper is RISC-V firmware that provides the Supervisor Binary Interface (SBI).
 Runtime provides trap entry and hart services; Prototyper supplies platform drivers and SBI policy.
+The firmware uses the external `rpmi` crate for RPMI protocol definitions.
 
 ## Usage
 
