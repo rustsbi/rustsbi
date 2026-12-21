@@ -84,8 +84,7 @@ pub(super) unsafe fn init_topology_and_memory<const SIZE: usize>(
         }
     }
 
-    let (ram, reserved) = device_tree.memory_ranges()?;
-    let mut memory = PhysicalMemoryMap::new(linked, ram, reserved)?;
+    let mut memory = device_tree.memory_map(linked)?;
     device_tree.validate_destination(
         firmware,
         next_stage_entry,

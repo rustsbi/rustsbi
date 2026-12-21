@@ -8,7 +8,10 @@ use fdt_patch::{Reservation, format};
 use super::{DeviceTreeView, decode_be_u64, decode_raw_reg_range, map_fdt_error};
 use crate::{
     Error, Result,
-    memory::{LinkedImage, PhysAddr, PhysAddrRange, read_external_byte, write_external_byte},
+    memory::{
+        LinkedImage, MemoryReservation, PhysAddr, PhysAddrRange, PhysicalMemoryMap,
+        ReservationKind, read_external_byte, write_external_byte,
+    },
 };
 
 const RUSTSBI_FDT_PADDING: usize = 1024;
@@ -77,6 +80,10 @@ impl BootDeviceTree {
         self.source_range
     }
 
+    pub(crate) fn buffers(&self) -> [PhysAddrRange; 2] {
+        [self.source_range, self.destination]
+    }
+
     /// Borrows a read-only view of the validated boot device tree.
     pub(crate) fn view(&self) -> DeviceTreeView<'_> {
         DeviceTreeView::new(
@@ -106,8 +113,8 @@ impl BootDeviceTree {
         Ok(())
     }
 
-    /// Extracts enabled RAM banks and reserved memory ranges from the FDT.
-    pub(crate) fn memory_ranges(&self) -> Result<(Vec<PhysAddrRange>, Vec<PhysAddrRange>)> {
+    /// Classifies boot memory once for stack placement, device acquisition and handoff.
+    pub(crate) fn memory_map(&self, firmware: PhysAddrRange) -> Result<PhysicalMemoryMap> {
         let view = self.view();
         let mut ram = Vec::new();
         for node in view.root().children().filter(|node| {
@@ -119,15 +126,22 @@ impl BootDeviceTree {
             return Err(Error::Failed);
         }
 
-        let mut reserved = Vec::new();
+        let mut ranges = Vec::new();
         for entry in format::Layout::parse(&self.source)
             .map_err(map_fdt_error)?
             .reservations
             .chunks_exact(format::RESERVATION_ENTRY_SIZE)
         {
             let (address, size) = entry.split_at(size_of::<u64>());
-            record_nonempty_range(&mut reserved, decode_be_u64(address)?, decode_be_u64(size)?)?;
+            record_nonempty_range(&mut ranges, decode_be_u64(address)?, decode_be_u64(size)?)?;
         }
+        let mut reserved: Vec<_> = ranges
+            .drain(..)
+            .map(|range| MemoryReservation {
+                range,
+                kind: ReservationKind::Header,
+            })
+            .collect();
         if let Some(node) = view.find_enabled_node("/reserved-memory") {
             for child in node
                 .children()
@@ -136,45 +150,40 @@ impl BootDeviceTree {
                 if child.property("reg").is_none() {
                     continue;
                 }
-                record_memory_node(&mut reserved, child)?;
+                let kind = ReservationKind::ReservedMemory {
+                    no_map: child.property("no-map").is_some(),
+                };
+                record_memory_node(&mut ranges, child)?;
+                reserved.extend(
+                    ranges
+                        .drain(..)
+                        .map(|range| MemoryReservation { range, kind }),
+                );
             }
         }
-        Ok((ram, reserved))
+        PhysicalMemoryMap::new(firmware, ram, reserved, self.mapped_rom()?)
     }
 
     /// Reports whether the next-stage DTB needs a `no-map` reservation for `firmware`.
     ///
     /// Returns [`Error::InvalidParam`] if an existing `/reserved-memory` node overlaps
     /// `firmware` without `no-map`, which would leave firmware mapped or create an overlap.
-    fn needs_firmware_reservation(&self, firmware: PhysAddrRange) -> Result<bool> {
-        let view = self.view();
-        let Some(node) = view.find_enabled_node("/reserved-memory") else {
-            return Ok(true);
-        };
-        let mut ranges = Vec::new();
+    fn needs_firmware_reservation(memory: &PhysicalMemoryMap) -> Result<bool> {
+        let firmware = memory.firmware_range();
         let mut covered = false;
-        for child in node
-            .children()
-            .filter(|child| DeviceTreeView::node_is_enabled(*child))
-        {
-            if child.property("reg").is_none() {
-                continue;
-            }
-            ranges.clear();
-            record_memory_node(&mut ranges, child)?;
-            let has_no_map = child.property("no-map").is_some();
-            for range in ranges.iter().copied() {
-                if !has_no_map && range.overlaps(firmware) {
+        for reservation in memory.reservations() {
+            if let ReservationKind::ReservedMemory { no_map } = reservation.kind {
+                if !no_map && reservation.range.overlaps(firmware) {
                     return Err(Error::InvalidParam);
                 }
-                covered |= has_no_map && range.contains(firmware);
+                covered |= no_map && reservation.range.contains(firmware);
             }
         }
         Ok(!covered)
     }
 
     /// Discovers memory-mapped ROM/flash regions reachable at CPU physical addresses.
-    pub(crate) fn mapped_rom(&self) -> Result<Vec<PhysAddrRange>> {
+    fn mapped_rom(&self) -> Result<Vec<PhysAddrRange>> {
         let view = self.view();
         let mut ranges = Vec::new();
         let mut physical_depth = 1;
@@ -208,15 +217,14 @@ impl BootDeviceTree {
     /// Writes the patched device tree into the handoff destination.
     pub(crate) fn write_next_stage_fdt(
         self,
-        firmware: PhysAddrRange,
+        memory: &PhysicalMemoryMap,
         hidden_node_paths: &[&str],
     ) -> Result<PhysAddr> {
-        let reservation = self
-            .needs_firmware_reservation(firmware)?
-            .then_some(Reservation::new(
-                firmware.start().as_u64(),
-                firmware.size() as u64,
-            ));
+        let firmware = memory.firmware_range();
+        let reservation = Self::needs_firmware_reservation(memory)?.then_some(Reservation::new(
+            firmware.start().as_u64(),
+            firmware.size() as u64,
+        ));
         let Self {
             source_range: _,
             source,

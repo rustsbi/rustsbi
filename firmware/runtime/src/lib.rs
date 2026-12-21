@@ -1,7 +1,7 @@
 //! Runtime support for RustSBI firmware.
 //!
 //! Runtime encapsulates M-mode privilege transitions, PMP, FDT validation,
-//! non-overlapping MMIO allocation, and per-hart hardware capabilities so
+//! non-overlapping device claims, and per-hart hardware capabilities so
 //! policy firmware crates stay in safe Rust.
 
 #![no_std]

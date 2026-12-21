@@ -1,10 +1,7 @@
-//! Bounded access to memory-mapped I/O (MMIO) device registers and coldboot range allocation.
+//! Bounded access to memory-mapped I/O (MMIO) device registers.
 
-use alloc::vec::Vec;
-use core::mem::{align_of, size_of};
-
-use super::{PhysAddr, PhysAddrRange, RegRange};
-use crate::{Error, Result, sync::SpinLock};
+use super::{DeviceMemoryAllocator, PhysAddrRange, RegRange};
+use crate::Result;
 
 mod sealed {
     pub trait Sealed {}
@@ -32,75 +29,9 @@ impl_mmio_value!(u8, u16, u32);
 #[cfg(target_pointer_width = "64")]
 impl_mmio_value!(u64);
 
-/// Coldboot allocator handing out disjoint [`MmioRegion`] windows outside RAM,
-/// firmware memory, and platform reservations.
-pub(crate) struct MmioAllocator {
-    free: Vec<PhysAddrRange>,
-}
-
-static MMIO_ALLOCATOR: SpinLock<Option<MmioAllocator>> = SpinLock::new(None);
-
-impl MmioAllocator {
-    /// Creates an allocator over physical ranges disjoint from RAM, firmware,
-    /// and platform reservations.
-    ///
-    /// # Safety
-    ///
-    /// Every range in `ranges` must lie outside physical RAM, firmware memory,
-    /// and reserved regions so volatile device accesses cannot alias Rust
-    /// memory or corrupt Runtime state.
-    unsafe fn new(ranges: Vec<PhysAddrRange>) -> Self {
-        Self { free: ranges }
-    }
-
-    /// Opens the global coldboot MMIO allocator over validated non-RAM ranges.
-    ///
-    /// # Safety
-    ///
-    /// Every range in `ranges` must lie outside physical RAM, firmware memory,
-    /// and reserved regions.
-    pub(crate) unsafe fn open(ranges: Vec<PhysAddrRange>) {
-        // SAFETY: Caller verified `ranges` exclude all RAM, firmware, and reservations.
-        *MMIO_ALLOCATOR.lock() = Some(unsafe { Self::new(ranges) });
-    }
-
-    /// Closes the global coldboot MMIO allocator and frees its range list.
-    pub(crate) fn close() {
-        let _ = MMIO_ALLOCATOR.lock().take();
-    }
-
-    fn acquire(&mut self, target: PhysAddrRange) -> Result<MmioRegion> {
-        let Some(index) = self
-            .free
-            .iter()
-            .position(|candidate| candidate.contains(target))
-        else {
-            return Err(Error::Denied);
-        };
-        let containing = self.free.remove(index);
-        let mut insert_at = index;
-        if containing.start() < target.start() {
-            self.free.insert(
-                insert_at,
-                PhysAddrRange::new(containing.start(), target.start())?,
-            );
-            insert_at += 1;
-        }
-        if target.end() < containing.end() {
-            self.free.insert(
-                insert_at,
-                PhysAddrRange::new(target.end(), containing.end())?,
-            );
-        }
-        // SAFETY: `MmioAllocator::new` guarantees `target` is outside RAM,
-        // firmware, and reserved memory, and removal above grants it once.
-        Ok(unsafe { MmioRegion::new(target) })
-    }
-}
-
 /// A bounded MMIO register window outside physical RAM, firmware, and reservations.
 ///
-/// Coldboot acquisition enforces non-overlapping allocation across drivers for
+/// Coldboot acquisition enforces non-overlapping claims across drivers for
 /// the lifetime of the firmware; handles may be cloned or sliced to share
 /// access to the same register block once acquired. Raw volatile MMIO accesses
 /// are confined to this type while policy and driver crates forbid `unsafe`.
@@ -127,16 +58,16 @@ impl MmioRegion {
     /// Acquires a non-overlapping MMIO register window from a Runtime-validated
     /// [`RegRange`] during coldboot.
     ///
-    /// Returns [`Error::InvalidState`] before coldboot opens the allocator or after
-    /// coldboot finalization closes it, and [`Error::Denied`] if `range`
-    /// overlaps RAM, ROM, reserved memory, boot buffers, or an already-acquired
-    /// MMIO window.
+    /// Returns [`crate::Error::InvalidState`] outside the coldboot callback and
+    /// [`crate::Error::Denied`] if `range` overlaps system RAM, ROM, reserved memory,
+    /// boot buffers, or a prior MMIO or shared-memory claim.
     pub fn acquire(range: RegRange) -> Result<Self> {
-        MMIO_ALLOCATOR
-            .lock()
-            .as_mut()
-            .ok_or(Error::InvalidState)?
-            .acquire(range.as_range())
+        let range = range.as_range();
+        DeviceMemoryAllocator::allocate_mmio(range)?;
+        // SAFETY: The allocator excludes RAM, reservations, ROM and boot buffers
+        // and grants this window once. The boot FDT or SoC descriptor supplying
+        // the RegRange identifies accessible device registers.
+        Ok(unsafe { Self::new(range) })
     }
 
     /// Returns the physical-address range covered by this MMIO window.
@@ -152,20 +83,10 @@ impl MmioRegion {
         Ok(unsafe { Self::new(sub) })
     }
 
-    #[inline(always)]
-    fn checked_address<T: MmioValue>(&self, offset: usize) -> Result<PhysAddr> {
-        let access = self.range.subrange(offset, size_of::<T>())?;
-        let address = access.start();
-        if !address.is_aligned_to(align_of::<T>()) {
-            return Err(Error::InvalidParam);
-        }
-        Ok(address)
-    }
-
     /// Reads a value at byte offset `offset`.
     #[inline(always)]
     pub fn read<T: MmioValue>(&self, offset: usize) -> Result<T> {
-        let address = self.checked_address::<T>(offset)?;
+        let address = self.range.checked_address::<T>(offset)?;
         // SAFETY: `MmioValue` is sealed to integers, `checked_address` verified
         // bounds and alignment, and `Self::new` guarantees the platform window
         // lies outside Rust allocations, does not modify Rust allocations, and
@@ -176,7 +97,7 @@ impl MmioRegion {
     /// Writes a value at byte offset `offset`.
     #[inline(always)]
     pub fn write<T: MmioValue>(&self, offset: usize, value: T) -> Result<()> {
-        let address = self.checked_address::<T>(offset)?;
+        let address = self.range.checked_address::<T>(offset)?;
         // SAFETY: `MmioValue` is sealed to integers, `checked_address` verified
         // bounds and alignment, and `Self::new` guarantees the platform window
         // lies outside Rust allocations, does not modify Rust allocations, and

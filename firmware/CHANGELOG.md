@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Track MMIO and device shared-memory claims together during coldboot, allowing bounded shared memory in eligible `no-map` reservations.
 - Add Runtime `HartSet` and snapshot active RFENCE targets per hart in Prototyper so validation and rotated dispatch share one target set.
 - Start SpacemiT K3 X100 and A100 harts through the cluster reset vectors and target-hart power controls.
 - Implement SBI DBTR trigger installation, updates, removal, enable and disable in Prototyper, with hardware access in Runtime.
