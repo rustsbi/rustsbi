@@ -9,7 +9,11 @@ use runtime::{
     rustsbi::{self, RustSBI},
 };
 
-use crate::{board::VendorDevices, console as platform_console, driver::reset::ResetDevice};
+use crate::{
+    board::VendorDevices,
+    console as platform_console,
+    driver::{cppc::CppcBackend, reset::ResetDevice},
+};
 
 mod console;
 mod cppc;
@@ -52,7 +56,7 @@ struct SbiDispatcher {
     #[rustsbi(console)]
     console: Option<SbiConsole>,
     #[rustsbi(cppc)]
-    cppc: SbiCppc,
+    cppc: Option<SbiCppc>,
     #[rustsbi(dbtr)]
     dbtr: SbiDbtr,
     #[rustsbi(fwft)]
@@ -86,6 +90,7 @@ pub(crate) fn init(
     fdt: &DeviceTreeView<'_>,
     reset: Option<Box<dyn ResetDevice>>,
     vendor_devices: Option<VendorDevices>,
+    cppc: Option<Box<dyn CppcBackend>>,
 ) -> Result<()> {
     let pmu = SbiPmu::init(fdt)?;
     let console = platform_console::get().map(SbiConsole::new);
@@ -104,7 +109,7 @@ pub(crate) fn init(
     };
     SbiDispatcher {
         console,
-        cppc: SbiCppc,
+        cppc: cppc.map(SbiCppc::new),
         dbtr: SbiDbtr::new(),
         fwft: SbiFwft,
         ipi,

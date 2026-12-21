@@ -77,6 +77,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Publish SBI CPPC only when a platform register backend is available.
 - Use the upstream `rpmi` crate for firmware protocol definitions instead of the in-tree copy.
 - Coalesce pending remote `FENCE.I` requests per inbox word in Runtime's remote fence service while preserving per-request observer notifications.
 - Update mbench to 1db1b50 to enable all 16 L3 cache ways on EIC7700 boards before benchmarking.
