@@ -37,6 +37,12 @@ The default target is `riscv64gc-unknown-none-elf`.
 
 Each basename has `.elf` and `.bin` outputs.
 
+`cargo prototyper build`, `test` and `bench` share generated inputs under
+`target/prototyper/` across all targets, profiles and modes. Each command holds
+an exclusive lock for its entire run, including packaging and QEMU when requested.
+If another command holds the lock, the new command exits before changing any inputs.
+Use separate `CARGO_TARGET_DIR` values to run commands in parallel.
+
 #### Build Options
 
 - `-f, --features <FEATURES>`
@@ -136,6 +142,7 @@ tlb_flush_limit = 16384      # 16 KiB (page_size * 4)
 - `log_level`: Logging level (`TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`).
 - `link_start_address`: Address where the firmware itself is linked and loaded.
 - `payload_address`: Address where payload-mode firmware loads and jumps to the payload.
+  The complete firmware image, including heap and BSS reservations, must end at or below this address.
 - `jump_address`: Target address for jump mode.
 - `fdt_handoff_address`, `fdt_handoff_capacity`: Optional paired DTB destination
   address (nonzero, 8-byte aligned) and writable capacity in bytes.

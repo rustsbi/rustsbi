@@ -76,11 +76,12 @@ fn configured_boot_topology_builds_and_rejects_invalid_bounds() {
     let firmware: PathBuf = target_dir
         .path()
         .join("riscv64gc-unknown-none-elf/debug/rustsbi-prototyper-payload-test.bin");
-    assert!(
-        firmware.exists(),
-        "missing artifact: {}",
-        firmware.display()
-    );
+    // After switching from dynamic to payload mode, check the actual image
+    // at the default payload offset (0x80200000 - 0x80000000).
+    let image = fs::read(&firmware).unwrap();
+    let payload = fs::read(target_dir.path().join("mbench/test-0x80200000/mbench.bin")).unwrap();
+    assert!(!payload.is_empty());
+    assert!(image[0x20_0000..].starts_with(&payload));
     let default_elf = target_dir
         .path()
         .join("riscv64gc-unknown-none-elf/debug/rustsbi-prototyper-payload-test.elf");
@@ -171,6 +172,60 @@ fn configured_boot_topology_builds_and_rejects_invalid_bounds() {
             String::from_utf8_lossy(&result.get_output().stderr).contains(error),
             "expected {error:?} in stderr: {}",
             String::from_utf8_lossy(&result.get_output().stderr)
+        );
+    }
+}
+
+#[test]
+fn busy_target_dir_rejects_commands_before_overwriting_inputs() {
+    let target = TempDir::new().unwrap();
+    let inputs = target.path().join("prototyper");
+    fs::create_dir(&inputs).unwrap();
+    let config = inputs.join("config.toml");
+    fs::write(&config, "in use").unwrap();
+    fs::write(target.path().join("kernel.bin"), b"payload").unwrap();
+    let guard = fs::File::create(target.path().join(".prototyper.lock")).unwrap();
+    guard.lock().unwrap();
+
+    for args in [
+        &["build", "dynamic"][..],
+        &["build", "payload", "kernel.bin"],
+        &["build", "--debug", "jump"],
+        &["build", "--target", "riscv64imac-unknown-none-elf"],
+        &["test", "--no-run"],
+        &["bench", "--no-run"],
+    ] {
+        let result = xtask()
+            .current_dir(target.path())
+            .arg("prototyper")
+            .args(args)
+            .env("CARGO_TARGET_DIR", target.path())
+            .timeout(std::time::Duration::from_secs(10))
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(stderr.contains("another Prototyper command"), "{stderr}");
+        assert!(stderr.contains("CARGO_TARGET_DIR"), "{stderr}");
+        assert_eq!(fs::read_to_string(&config).unwrap(), "in use");
+    }
+}
+
+#[test]
+fn failed_generation_releases_the_target_dir_lock() {
+    let target = TempDir::new().unwrap();
+    let inputs = target.path().join("prototyper");
+    // Fail after copying config.toml, before invoking the cross compiler.
+    fs::create_dir_all(inputs.join("generated_config.rs")).unwrap();
+    for mode in ["dynamic", "jump"] {
+        let result = xtask()
+            .args(["prototyper", "build", mode])
+            .env("CARGO_TARGET_DIR", target.path())
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(
+            stderr.contains("failed to write generated file"),
+            "{stderr}"
         );
     }
 }
