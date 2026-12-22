@@ -76,6 +76,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Modified
 - Coalesce pending remote `FENCE.I` requests per inbox word in Runtime's remote fence service while preserving per-request observer notifications.
+- Keep the startup-only PMP slot writer out of its callers to reduce Runtime code size.
 - Update mbench to 1db1b50 to enable all 16 L3 cache ways on EIC7700 boards before benchmarking.
 - Replace Prototyper's fixed-depth spin-lock RFENCE queue with a lock-free remote fence service in Runtime (`fence::flush_remote`, `fence::set_observer`), so concurrent RFENCE calls no longer wait for queue locks or free slots.
 - Skip menvcfg.DTE reads on harts without supervisor double-trap support when forwarding exceptions.
@@ -180,6 +181,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Preserve locked read-only NAPOT windows outside RAM and denied regions during PMP setup on boards such as K230.
 - Count RFENCE firmware PMU events only for requests sent to or received from another hart.
 - Count only remote supervisor IPIs in the firmware PMU and account for each destination in a broadcast.
 - Keep harts eligible for IPIs while resuming from non-retentive suspend.
