@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// A 4-byte-aligned half-open physical region `[start, end)` representable in PMP.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct PmpRegion {
     start: u64,
     end: u64,
@@ -42,6 +42,7 @@ pub(crate) struct PmpLayout {
     rodata_start: PhysAddr,
     firmware_end: PhysAddr,
     denied: Vec<PmpRegion>,
+    locked: Vec<PmpRegion>,
 }
 
 static PMP_LAYOUT: Once<PmpLayout> = Once::new();
@@ -92,8 +93,25 @@ impl PmpLayout {
             native_denied.push(range);
         }
 
+        // Earlier locked entries override every rule we install.
+        let protected = memory
+            .ram_ranges()
+            .iter()
+            .copied()
+            .map(PmpRegion::from_range)
+            .chain(denied.iter().copied());
+        let mut locked = Vec::new();
+        // SAFETY: Coldboot has installed machine-mode CSR trap recovery.
+        while let Some(window) = unsafe { hw::locked_window(locked.len() as u8)? } {
+            if protected.clone().any(|region| window.overlaps(region)) {
+                return Err(Error::NotSupported);
+            }
+            locked.push(window);
+        }
+
         Ok((
             Self {
+                locked,
                 firmware_start,
                 rodata_start,
                 firmware_end,
@@ -136,9 +154,9 @@ impl PmpLayout {
     /// # Safety
     ///
     /// Run in M-mode with trap recovery installed, `MPRV` clear and local IRQs
-    /// masked. Own the leading entries needed by this layout and any dependent
+    /// masked. Own the writable entries needed by this layout and any dependent
     /// TOR boundary. Live firmware accesses must not rely on intermediate PMP
-    /// settings. Probing overwrites the prefix; on failure stop this hart
+    /// settings. Probing overwrites those entries; on failure stop this hart
     /// without entering a lower privilege mode.
     pub(crate) unsafe fn apply_current_hart(&self, irq: &DisabledLocalIrqGuard) -> Result<()> {
         use PmpPermission::{None as Deny, R, Rwx};
@@ -148,9 +166,9 @@ impl PmpLayout {
             // quiescent. Validate all bounds and reserve exactly the entries
             // used below before installing any permissions.
             unsafe {
-                let caps = hw::PmpCapabilities::probe()?;
+                let caps = hw::PmpCapabilities::probe(&self.locked)?;
                 let slots = self.validate_for_hart(&caps)?;
-                let mut writer = hw::PmpWriter::new(caps, slots)?;
+                let mut writer = hw::PmpWriter::new(caps, self.locked.len() as u8, slots)?;
                 writer.set_tor_base(self.firmware_start)?;
                 writer.push_tor(self.rodata_start, R)?;
                 writer.push_tor(self.firmware_end, Deny)?;

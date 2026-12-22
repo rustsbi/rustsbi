@@ -17,7 +17,34 @@ pub(super) const MAX_PMP_ADDR: u64 = if usize::BITS == 32 { 1 << 34 } else { 1 <
 const PMP_ADDR_MASK: usize = ((MAX_PMP_ADDR - 1) >> 2) as usize;
 const MAX_SLOTS: u8 = 64;
 
-/// Limits derived from this hart's OFF and NAPOT `pmpaddr0` readbacks.
+/// Read a locked, read-only NAPOT window under startup trap recovery.
+pub(super) unsafe fn locked_window(index: u8) -> Result<Option<PmpRegion>> {
+    if index >= MAX_SLOTS {
+        return Err(Error::NotSupported);
+    }
+    // SAFETY: The caller runs in M-mode with CSR recovery installed.
+    let entry = unsafe { read_cfg(index)? };
+    if !entry.locked {
+        return Ok(None);
+    }
+    if entry.range != PmpRange::Napot || entry.permission != PmpPermission::R {
+        return Err(Error::NotSupported);
+    }
+    // SAFETY: This entry is locked and its address is immutable.
+    let addr = unsafe { read_addr(index)? } as u64;
+    // NAPOT encodes size / 8 - 1 in the low bits of the shifted base.
+    if addr >= MAX_PMP_ADDR >> 2 {
+        return Err(Error::InvalidAddress);
+    }
+    let start = (addr & (addr + 1)) << 2;
+    let end = start + (8 << addr.trailing_ones());
+    if end > MAX_PMP_ADDR {
+        return Err(Error::InvalidAddress);
+    }
+    Ok(Some(PmpRegion { start, end }))
+}
+
+/// Limits derived from this hart's first writable PMP address register.
 pub(super) struct PmpCapabilities {
     grain_bytes: u64,
     addr_mask: usize,
@@ -25,13 +52,13 @@ pub(super) struct PmpCapabilities {
 }
 
 impl PmpCapabilities {
-    /// Takes over entry zero to determine address width, grain, and NAPOT readback mask.
+    /// Takes over the first writable entry to determine address width, grain, and NAPOT readback mask.
     ///
     /// # Safety
     ///
     /// Uphold [`super::PmpLayout::apply_current_hart`]'s startup contract through
     /// programming and the final translation synchronization, even on error.
-    pub(super) unsafe fn probe() -> Result<Self> {
+    pub(super) unsafe fn probe(locked: &[PmpRegion]) -> Result<Self> {
         // SAFETY: Startup installed machine trap recovery. An absent mseccfg
         // traps; MML and MMWP would invalidate our base-PMP access assumptions.
         if unsafe { machine::Mseccfg::try_read() }
@@ -40,12 +67,20 @@ impl PmpCapabilities {
             return Err(Error::NotSupported);
         }
 
-        // SAFETY: Entry zero is always part of the firmware's leading TOR pair.
-        let off_mask = unsafe { probe_slot(0)? };
+        // SAFETY: Startup owns this hart. Its immutable prefix must match
+        // the windows checked against the memory map during coldboot.
+        let first = locked.len() as u8;
+        for (index, &window) in locked.iter().enumerate() {
+            if unsafe { locked_window(index as u8)? } != Some(window) {
+                return Err(Error::NotSupported);
+            }
+        }
+        // SAFETY: probe_slot checks both the lock and a locked TOR successor.
+        let off_mask = unsafe { probe_slot(first)? };
         let (off_g, addr_mask) = Self::addr_mask_from_off(off_mask)?;
-        // SAFETY: Slot 0 is owned and unlocked; MML/MMWP/MPRV are clear so a
+        // SAFETY: The first writable slot is owned and unlocked; MML/MMWP/MPRV are clear so a
         // temporary unlocked NAPOT entry does not restrict M-mode accesses.
-        let napot_mask = unsafe { probe_napot_slot0(addr_mask)? };
+        let napot_mask = unsafe { probe_napot_slot(first, addr_mask)? };
         Self::from_probe_masks(off_g, addr_mask, napot_mask)
     }
 
@@ -149,16 +184,17 @@ impl PmpWriter {
     ///
     /// Continue the same startup operation as [`PmpCapabilities::probe`] on
     /// this hart. Runtime must own the requested prefix and its TOR dependencies.
-    pub(super) unsafe fn new(caps: PmpCapabilities, slots: u8) -> Result<Self> {
+    pub(super) unsafe fn new(caps: PmpCapabilities, first: u8, slots: u8) -> Result<Self> {
+        let slots = first.checked_add(slots).ok_or(Error::Failed)?;
         if slots > MAX_SLOTS {
             return Err(Error::Failed);
         }
-        for index in 1..slots {
-            // SAFETY: Startup owns this prefix; entry zero was probed already.
+        for index in first + 1..slots {
+            // SAFETY: Startup already probed the first writable entry.
             unsafe { probe_slot(index)? };
         }
         Ok(Self {
-            next: 0,
+            next: first,
             slots,
             caps,
         })
@@ -259,22 +295,22 @@ impl PmpWriter {
     }
 }
 
-/// Probes slot 0's NAPOT `pmpaddr` readback mask and leaves the slot OFF on success.
+/// Probes the selected slot's NAPOT `pmpaddr` readback mask and leaves the slot OFF on success.
 ///
 /// # Safety
 ///
-/// Same startup invariants as [`probe_slot`]; slot 0 must already be unlocked and OFF.
-unsafe fn probe_napot_slot0(addr_mask: usize) -> Result<usize> {
+/// Same startup invariants as [`probe_slot`]; the slot must already be unlocked and OFF.
+unsafe fn probe_napot_slot(index: u8, addr_mask: usize) -> Result<usize> {
     let napot = PmpEntry {
         range: PmpRange::Napot,
         permission: PmpPermission::None,
         locked: false,
     };
-    // SAFETY: Unlocked slot 0 does not affect M-mode while MML/MMWP/MPRV are clear.
+    // SAFETY: The unlocked slot does not affect M-mode while MML/MMWP/MPRV are clear.
     unsafe {
-        write_addr(0, addr_mask)?;
-        let mask = set_cfg(0, napot).and_then(|()| read_addr(0));
-        set_cfg(0, PmpEntry::from_bits_truncate(0))?;
+        write_addr(index, addr_mask)?;
+        let mask = set_cfg(index, napot).and_then(|()| read_addr(index));
+        set_cfg(index, PmpEntry::from_bits_truncate(0))?;
         mask
     }
 }

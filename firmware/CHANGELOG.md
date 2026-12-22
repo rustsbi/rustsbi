@@ -180,6 +180,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Preserve locked read-only NAPOT windows outside RAM and denied regions during PMP setup on boards such as K230.
 - Count RFENCE firmware PMU events only for requests sent to or received from another hart.
 - Count only remote supervisor IPIs in the firmware PMU and account for each destination in a broadcast.
 - Keep harts eligible for IPIs while resuming from non-retentive suspend.
