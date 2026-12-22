@@ -263,6 +263,7 @@ impl PmpWriter {
     /// # Safety
     ///
     /// Retain exclusive startup ownership and supply the next validated entry.
+    #[cold]
     unsafe fn write_slot(
         &mut self,
         range: PmpRange,
