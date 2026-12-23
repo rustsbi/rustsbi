@@ -2,6 +2,38 @@
 
 RustSBI Prototyper is RISC-V firmware that provides the Supervisor Binary Interface (SBI).
 Runtime provides trap entry and hart services; Prototyper supplies platform drivers and SBI policy.
+The firmware uses the external `rpmi` crate for RPMI protocol definitions.
+
+## RPMI platform contract
+
+An enabled firmware client uses one `mboxes = <&controller group_id>`
+specifier. The trusted platform assigns that transport to M-mode, including
+all its queues and the optional A2P doorbell. The platform must isolate any
+other private channels. An unreferenced controller is not claimed merely
+because it appears in the boot FDT.
+
+On first use, firmware registers the controller's exact register ranges for
+PMP denial and hides the controller and its linked clients from the next
+stage before probing BASE. BASE verifies the expected M-mode context.
+A timeout leaves the restrictions in place. Invalid bindings or failure to
+install the required isolation stop handoff; firmware does not widen windows
+to match PMP granularity.
+
+Queue memory must be coherent, non-cacheable and accessible by both peers.
+Queues in system RAM require a `no-map` reservation; the controller's `reg`
+entries identify the actual queue windows.
+
+### CPPC
+
+One enabled `riscv,rpmi-cppc` client may reference the firmware controller
+using `mboxes = <&rpmi 0x0006>`. The backend manages the intersection of
+the controller's hart list and the enabled firmware topology.
+
+Only message-based CPPC is supported. Firmware publishes CPPC only if
+`CPPC_GET_FAST_CHANNEL_REGION` explicitly returns `RPMI_ERR_NOT_SUPPORTED`.
+If the controller advertises a fast-channel or discovery fails, firmware
+does not substitute ordinary register writes. The platform remains responsible
+for isolating any unused fast-channel resources.
 
 ## Usage
 

@@ -1,6 +1,7 @@
 //! Non-empty physical-address ranges.
 
 use alloc::vec::Vec;
+use core::mem::{align_of, size_of};
 
 use super::PhysAddr;
 use crate::{Error, Result};
@@ -101,6 +102,16 @@ impl PhysAddrRange {
         result
     }
 
+    /// Checks that a naturally aligned access of type `T` fits in this range.
+    #[inline(always)]
+    pub(super) fn checked_address<T>(self, offset: usize) -> Result<PhysAddr> {
+        let address = self.subrange(offset, size_of::<T>())?.start();
+        if !address.is_aligned_to(align_of::<T>()) {
+            return Err(Error::InvalidParam);
+        }
+        Ok(address)
+    }
+
     /// Returns the non-empty subrange beginning `offset` bytes from `start`.
     ///
     /// Returns [`Error::InvalidParam`] when the requested bytes extend beyond
@@ -127,7 +138,8 @@ impl PhysAddrRange {
 ///
 /// External crates cannot construct a `RegRange` from arbitrary physical
 /// addresses; they may only inspect its bounds or narrow it with
-/// [`Self::subrange`] before calling [`super::MmioRegion::acquire`].
+/// [`Self::subrange`] before calling [`super::MmioRegion::acquire`] or
+/// [`super::ShmemRegion::acquire`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RegRange(PhysAddrRange);
 

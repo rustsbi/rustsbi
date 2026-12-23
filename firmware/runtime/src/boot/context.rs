@@ -146,8 +146,7 @@ impl BootInfo {
         // stop coldboot.
         unsafe { layout.publish(irq)? };
 
-        let mapped_rom = self.device_tree.mapped_rom()?;
-        let supervisor_map = self.memory.supervisor_map(mapped_rom, &extra_denied)?;
+        let supervisor_map = self.memory.supervisor_map(&extra_denied)?;
         supervisor_map.publish()?;
 
         let hidden_paths: Vec<&str> = handoff
@@ -157,7 +156,7 @@ impl BootInfo {
             .collect();
         let next_stage_fdt_address = self
             .device_tree
-            .write_next_stage_fdt(self.memory.firmware_range(), &hidden_paths)?;
+            .write_next_stage_fdt(&self.memory, &hidden_paths)?;
 
         // SAFETY: `BootInfo` is `!Send + !Sync` and holds the validated target
         // on the elected coldboot hart before initial handoff.

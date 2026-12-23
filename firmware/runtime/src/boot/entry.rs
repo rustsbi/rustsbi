@@ -14,7 +14,7 @@ use crate::{
     hart::{self, IsaExtensions, fence, pmu},
     instruction, ipi,
     irq::DisabledLocalIrqGuard,
-    memory::{MmioAllocator, PhysAddr, PhysAddrRange, PhysicalMemoryMap},
+    memory::{DeviceMemoryAllocator, PhysAddr, PhysAddrRange, PhysicalMemoryMap},
     pmp::PmpLayout,
     sync::{Once, SpinLock},
     timer, trap,
@@ -160,24 +160,21 @@ unsafe fn run_coldboot(cold_boot: ColdbootFn, warm_boot: WarmbootFn, irq: &Disab
         .lock()
         .take()
         .expect("coldboot inputs consumed once");
-    // SAFETY: Coldboot owns this hart's trap state and MMIO allocator.
-    unsafe {
-        install_trap_and_isa(irq);
-        let mut mmio_excluded = inputs
-            .device_tree
-            .mapped_rom()
-            .expect("failed to read mapped ROM ranges from boot FDT");
-        mmio_excluded.push(inputs.device_tree.source_range());
-        if let Some(dynamic_range) = inputs.dynamic_record_range {
-            mmio_excluded.push(dynamic_range);
-        }
-        MmioAllocator::open(inputs.memory.available_mmio_space(&mmio_excluded));
-    }
+    // SAFETY: Coldboot owns this hart's trap state.
+    unsafe { install_trap_and_isa(irq) };
+    let buffers = inputs
+        .device_tree
+        .buffers()
+        .into_iter()
+        .chain(inputs.dynamic_record_range);
+    // SAFETY: The elected hart opens acquisition once, after stack placement,
+    // excluding both FDT buffers and the optional dynamic handoff record.
+    unsafe { inputs.memory.device_memory_allocator(buffers).open() };
     pmu::init_current(irq).expect("coldboot PMU initialization failed");
 
     let boot_info = BootInfo::new(inputs.device_tree, inputs.memory, inputs.next_stage);
     let handoff = cold_boot(&boot_info);
-    MmioAllocator::close();
+    DeviceMemoryAllocator::close();
 
     boot_info
         .finalize(&handoff, irq)
