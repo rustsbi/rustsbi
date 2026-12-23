@@ -149,20 +149,22 @@ impl Events {
 
     fn highest(&self, hart: HartId, ready: impl Fn(&Event) -> bool) -> Option<(u32, u32, Kind)> {
         let local = self.harts.get(hart);
-        [
-            (Kind::Local, &local.local),
-            (Kind::Global, &self.global),
-            (Kind::DoubleTrap, &local.double_trap),
-            (Kind::PmuOverflow, &local.pmu_overflow),
-        ]
-        .into_iter()
-        .filter_map(|(kind, event)| {
-            if matches!(kind, Kind::Global) && self.global_hart != Some(hart) {
-                return None;
+        let mut best = None;
+        let mut consider = |kind: Kind, event: &Event| {
+            if ready(event) {
+                let key = (event.priority, kind.id());
+                if best.is_none_or(|(priority, id, _)| key < (priority, id)) {
+                    best = Some((key.0, key.1, kind));
+                }
             }
-            ready(event).then_some((event.priority, kind.id(), kind))
-        })
-        .min_by_key(|&(priority, id, _)| (priority, id))
+        };
+        consider(Kind::Local, &local.local);
+        if self.global_hart == Some(hart) {
+            consider(Kind::Global, &self.global);
+        }
+        consider(Kind::DoubleTrap, &local.double_trap);
+        consider(Kind::PmuOverflow, &local.pmu_overflow);
+        best
     }
 
     fn runnable(&mut self, hart: HartId) -> Option<Kind> {
