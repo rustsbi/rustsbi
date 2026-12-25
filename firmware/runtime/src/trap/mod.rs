@@ -1,5 +1,7 @@
 //! Machine trap entry, dispatch, instruction emulation, and S/HS/VS forwarding.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use csr::{
     Read,
     standard::isa::privileged::machine::{Mcause, Mepc, Mtval},
@@ -30,10 +32,20 @@ pub(crate) use vector::install_erratum_vector;
 pub(crate) use vector::{delegate_supervisor_traps, install_for_startup};
 
 static EXCEPTION_OBSERVER: Once<fn(Exception)> = Once::new();
+static OBSERVE_SBI_CALLS: AtomicBool = AtomicBool::new(false);
 
 /// Registers a single observer invoked on lower-mode synchronous exceptions
 /// handled or forwarded by Runtime (used for SBI PMU firmware event counters).
 pub fn set_exception_observer(observer: fn(Exception)) -> Result<()> {
+    EXCEPTION_OBSERVER.try_init_with(|| {
+        OBSERVE_SBI_CALLS.store(true, Ordering::Relaxed);
+        Ok(observer)
+    })?;
+    Ok(())
+}
+
+/// Same slot as [`set_exception_observer`], excluding SBI calls handled by Runtime.
+pub fn set_exception_observer_without_sbi_calls(observer: fn(Exception)) -> Result<()> {
     EXCEPTION_OBSERVER.init(observer).map(|_| ())
 }
 

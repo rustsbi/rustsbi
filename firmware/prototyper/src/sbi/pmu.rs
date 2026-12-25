@@ -90,7 +90,7 @@ impl SbiPmu {
             hardware: HardwarePmu::new(event_map),
             firmware: FirmwarePmu::new(),
         })?;
-        trap::set_exception_observer(record_trap_exception)?;
+        trap::set_exception_observer_without_sbi_calls(record_trap_exception)?;
         Ok(Self { service })
     }
 
