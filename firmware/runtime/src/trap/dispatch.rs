@@ -39,7 +39,9 @@ pub(super) unsafe extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
         && !frame.is_virtualized()
         && let Some(xlen) = frame.xlen(Privilege::Supervisor)
     {
-        observe_exception(Exception::SupervisorEcall);
+        if super::OBSERVE_SBI_CALLS.load(core::sync::atomic::Ordering::Relaxed) {
+            observe_exception(Exception::SupervisorEcall);
+        }
         ecall::handle(frame, xlen, &irq);
         sse::deliver(frame, &irq);
         return;
