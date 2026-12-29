@@ -28,9 +28,12 @@ type WarmbootFn = fn() -> IsaExtensions;
 pub struct BootArgs {
     /// Current hart hardware identifier (`mhartid`).
     pub hart_id: usize,
-    /// Incoming device-tree physical address (`a1`).
+    /// Incoming 8-byte-aligned FDT (`a1`) in stable, readable RAM outside
+    /// Rust allocations. With an embedded FDT, only the header is read for
+    /// buffer reuse, and an explicit destination makes `a1` unused.
     pub fdt_address: usize,
-    /// Incoming OpenSBI `fw_dynamic` pointer (`a2`).
+    /// For dynamic boot, a stable, word-aligned `fw_dynamic` record (`a2`)
+    /// in readable RAM outside Rust allocations (five words for v1, six for v2).
     pub dynamic_info_address: usize,
 }
 
@@ -48,15 +51,23 @@ static WARMBOOT: Once<WarmbootFn> = Once::new();
 ///
 /// # Safety
 ///
-/// Called only by Runtime's `#[entry]` startup sequence under `BOOT_LOCK`,
-/// with `tp == 0` and exclusive ownership of `boot_stack`.
+/// Called only by Runtime's `#[entry]` startup sequence under `BOOT_LOCK`
+/// after relocation and BSS initialization, in M-mode with interrupts
+/// masked, `MPRV` clear, `tp == 0` and an exclusive `boot_stack` with its
+/// top 16 bytes reserved for the hart header. The loader must supply
+/// [`BootArgs`] for the selected mode, one `SIZE`-byte stack after the linked
+/// image per secondary hart and an authorized next-stage entry and mode.
+/// The requested FDT destination (or incoming FDT plus 1024 bytes) must be
+/// exclusive writable RAM outside firmware, live objects and the next stage.
+/// The selected FDT must describe actual memory and devices, including
+/// reservations for addressable aliases and non-trapping MMIO mappings.
 pub unsafe fn bootstrap_boot_hart<const SIZE: usize>(
     boot_stack: &'static BootStack<SIZE>,
     capacity: usize,
     args: BootArgs,
     config: BootConfig,
 ) -> Result<bool> {
-    (config.init_heap)();
+    crate::heap::ensure_registered(config.init_heap)?;
 
     let dynamic_info = match config.next_stage {
         // SAFETY: Entry contract supplies a stable, version-sized fw_dynamic record.

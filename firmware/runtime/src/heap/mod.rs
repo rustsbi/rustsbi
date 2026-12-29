@@ -9,6 +9,7 @@ mod dispatch;
 mod firmware;
 mod memory;
 
+pub(crate) use firmware::ensure_registered;
 pub use firmware::{register_global_heap_allocator, take_heap};
 pub use memory::{HeapSlot, HeapSlotList};
 
