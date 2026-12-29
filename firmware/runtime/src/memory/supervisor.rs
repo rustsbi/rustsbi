@@ -62,16 +62,15 @@ impl SupervisorMap {
 
 static SUPERVISOR_MAP: Once<SupervisorMap> = Once::new();
 
-/// Reads one byte from ordinary RAM outside firmware-owned Rust allocations.
+/// Reads one byte from ordinary RAM.
 ///
 /// # Safety
 ///
-/// `address` must refer to readable physical RAM outside live Rust allocations.
+/// `address` must be readable RAM with no conflicting Rust accesses by firmware.
 #[inline(always)]
 pub(crate) unsafe fn read_external_byte(address: usize) -> u8 {
     let byte: u8;
-    // SAFETY: Inline `lbu` bypasses Rust's non-atomic memory-model assumptions
-    // for external RAM shared with S-mode or concurrent harts.
+    // SAFETY: The caller excludes conflicting Rust accesses.
     unsafe {
         core::arch::asm!(
             "lbu {byte}, 0({addr})",
@@ -83,15 +82,14 @@ pub(crate) unsafe fn read_external_byte(address: usize) -> u8 {
     byte
 }
 
-/// Writes one byte to ordinary RAM outside firmware-owned Rust allocations.
+/// Writes one byte to ordinary RAM.
 ///
 /// # Safety
 ///
-/// `address` must refer to writable physical RAM outside live Rust allocations.
+/// `address` must be writable RAM with no conflicting Rust accesses by firmware.
 #[inline(always)]
 pub(crate) unsafe fn write_external_byte(address: usize, byte: u8) {
-    // SAFETY: Inline `sb` bypasses Rust's non-atomic memory-model assumptions
-    // for external RAM outside firmware-owned allocations.
+    // SAFETY: The caller excludes conflicting Rust accesses.
     unsafe {
         core::arch::asm!(
             "sb {byte}, 0({addr})",
@@ -106,9 +104,9 @@ pub(crate) unsafe fn write_external_byte(address: usize, byte: u8) {
 ///
 /// Every instance covers a physical range confined to one unreserved supervisor
 /// RAM bank (excluding firmware, platform reservations, firmware alias, and
-/// PMP-denied ranges). Transfers use byte-wise assembly loads/stores so
-/// external RAM is never referenced as a Rust slice and multiple harts can
-/// access supervisor memory without global lock contention.
+/// PMP-denied ranges). Firmware retains no byte references to a handed-off
+/// `.payload`. On coherent RAM, [RVWMO](https://docs.riscv.org/reference/isa/v20260120/unpriv/mm-eplan.html)
+/// provides relaxed byte accesses. Callers must synchronize multi-byte snapshots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SupervisorRam {
     range: PhysAddrRange,
@@ -159,7 +157,7 @@ impl SupervisorRam {
         let base = start.as_usize();
         for (index, byte) in output.iter_mut().enumerate() {
             // SAFETY: `SupervisorRam::validate` confined `self.range` to registered
-            // supervisor RAM outside firmware-owned Rust allocations.
+            // supervisor RAM.
             *byte = unsafe { read_external_byte(base + index) };
         }
         Ok(())
@@ -174,7 +172,7 @@ impl SupervisorRam {
         let base = start.as_usize();
         for (index, byte) in input.iter().copied().enumerate() {
             // SAFETY: `SupervisorRam::validate` confined `self.range` to registered
-            // supervisor RAM outside firmware-owned Rust allocations.
+            // supervisor RAM.
             unsafe { write_external_byte(base + index, byte) };
         }
         Ok(())
@@ -188,7 +186,7 @@ impl SupervisorRam {
         let base = start.as_usize();
         for index in 0..len {
             // SAFETY: `SupervisorRam::validate` confined `self.range` to registered
-            // supervisor RAM outside firmware-owned Rust allocations.
+            // supervisor RAM.
             unsafe { write_external_byte(base + index, 0) };
         }
         Ok(())
