@@ -31,12 +31,15 @@ impl BootDeviceTree {
     /// range must be exclusive writable RAM outside live Rust allocations.
     pub(crate) unsafe fn from_boot_args(
         incoming_fdt: PhysAddr,
-        embedded_fdt: Option<PhysAddr>,
+        embedded_fdt: Option<&'static [u8]>,
         output_range: Option<PhysAddrRange>,
     ) -> Result<Self> {
         let (source_address, bytes) = match embedded_fdt {
-            // SAFETY: `embedded_fdt` points to an immutable embedded FDT in the linked image.
-            Some(address) => (address, unsafe { read_linked_fdt(address)? }),
+            Some(image) => {
+                let size = fdt_total_size(image)?;
+                let bytes = image.get(..size).ok_or(Error::InvalidParam)?;
+                (PhysAddr::new(bytes.as_ptr().addr()), bytes.to_vec())
+            }
             // SAFETY: Entry supplies a readable immutable external FDT at `incoming_fdt`.
             None => (incoming_fdt, unsafe { read_external_fdt(incoming_fdt)? }),
         };
@@ -61,6 +64,9 @@ impl BootDeviceTree {
         u32::try_from(destination.size()).map_err(|_| Error::InvalidAddress)?;
 
         let source_range = PhysAddrRange::from_start_len(source_address, bytes.len())?;
+        if embedded_fdt.is_some() && !LinkedImage::current()?.range().contains(source_range) {
+            return Err(Error::Denied);
+        }
         let source = fdt_patch::parser_copy_if_needed(&bytes)
             .map_err(map_fdt_error)?
             .unwrap_or(bytes);
@@ -275,28 +281,6 @@ unsafe fn read_external_fdt(address: PhysAddr) -> Result<Vec<u8>> {
         bytes.push(unsafe { read_external_byte(base + offset) });
     }
     Ok(bytes)
-}
-
-unsafe fn read_linked_fdt(address: PhysAddr) -> Result<Vec<u8>> {
-    let firmware = LinkedImage::current()?.range();
-    let header = PhysAddrRange::from_start_len(address, format::HEADER_SIZE)?;
-    if !firmware.contains(header) {
-        return Err(Error::Denied);
-    }
-    // SAFETY: Caller supplies an immutable embedded FDT static inside `firmware`.
-    let header_bytes = unsafe {
-        core::slice::from_raw_parts(address.as_usize() as *const u8, format::HEADER_SIZE)
-    };
-    let total_size = fdt_total_size(header_bytes)?;
-    let complete_fdt = PhysAddrRange::from_start_len(address, total_size)?;
-    if !firmware.contains(complete_fdt) {
-        return Err(Error::Denied);
-    }
-    // SAFETY: `complete_fdt` is bounded within `firmware` and immutable for the boot lifetime.
-    Ok(
-        unsafe { core::slice::from_raw_parts(address.as_usize() as *const u8, total_size) }
-            .to_vec(),
-    )
 }
 
 unsafe fn write_destination(destination: PhysAddrRange, bytes: &[u8]) {

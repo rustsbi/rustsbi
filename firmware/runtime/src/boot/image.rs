@@ -1,4 +1,4 @@
-//! Embedded next-stage binary container for `.payload` and `.fdt` sections.
+//! Embedded next-stage binary container for the `.payload` section.
 
 use core::cell::UnsafeCell;
 
