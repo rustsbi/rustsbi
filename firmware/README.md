@@ -151,8 +151,9 @@ tlb_flush_limit = 16384      # 16 KiB (page_size * 4)
   This also applies when `--fdt` selects an embedded source.
   The capacity is a loader precondition; RustSBI does not measure it.
 
-  The destination must be exclusively writable and outside firmware and other live objects.
-  It must remain valid until the next stage finishes using it.
+  The entire destination, including padding, must be unreserved supervisor RAM
+  outside the next-stage image and other live objects. Keep it exclusively
+  writable until handoff and valid until the next stage finishes using it.
   Configuring a range does not allocate it.
 - `tlb_flush_limit`: TLB flush limit, in bytes.
 

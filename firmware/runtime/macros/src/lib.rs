@@ -60,7 +60,8 @@ pub fn sbi_policy(
     crate::sbi_policy::expand(attribute.into(), item.into()).into()
 }
 
-/// Declares a static `runtime::boot::EmbeddedImage` placed in `.payload` or `.fdt`.
+/// Declares a writable `runtime::boot::EmbeddedImage` in `.payload` or an immutable
+/// byte array in `.fdt`.
 #[proc_macro]
 pub fn embed_image(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     crate::embed::expand(input.into()).into()

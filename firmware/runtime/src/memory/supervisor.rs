@@ -89,7 +89,7 @@ pub(crate) unsafe fn read_external_byte(address: usize) -> u8 {
 ///
 /// `address` must refer to writable physical RAM outside live Rust allocations.
 #[inline(always)]
-pub(crate) unsafe fn write_external_byte(address: usize, byte: u8) {
+unsafe fn write_external_byte(address: usize, byte: u8) {
     // SAFETY: Inline `sb` bypasses Rust's non-atomic memory-model assumptions
     // for external RAM outside firmware-owned allocations.
     unsafe {

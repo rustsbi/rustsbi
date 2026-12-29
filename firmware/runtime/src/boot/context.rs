@@ -39,8 +39,8 @@ pub enum NextStageSource {
 pub struct BootConfig {
     /// Idempotent callback that takes the linker heap and registers the global allocator.
     pub init_heap: fn(),
-    /// Embedded FDT address overriding incoming `a1`, if built with one.
-    pub embedded_fdt: Option<PhysAddr>,
+    /// Embedded FDT bytes overriding incoming `a1`, if built with one.
+    pub embedded_fdt: Option<&'static [u8]>,
     /// Explicit destination buffer for the next-stage FDT; if `None`, reuses
     /// incoming FDT storage with Runtime's padding contract.
     pub next_stage_fdt: Option<PhysAddrRange>,

@@ -49,6 +49,12 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let section = &parsed.section;
     let path = &parsed.path;
     let size = &parsed.size;
+    if section_value == ".fdt" {
+        return quote! {
+            #[unsafe(link_section = #section)]
+            pub static #ident: [u8; #size] = *::core::include_bytes!(#path);
+        };
+    }
     quote! {
         #[unsafe(link_section = #section)]
         pub static #ident: ::runtime::boot::EmbeddedImage<#size> =

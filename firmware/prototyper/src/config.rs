@@ -39,7 +39,7 @@ pub(crate) fn boot_config() -> BootConfig {
     let embedded_fdt = {
         #[cfg(feature = "fdt")]
         {
-            Some(generated::EMBEDDED_FDT.address())
+            Some(&generated::EMBEDDED_FDT[..])
         }
         #[cfg(not(feature = "fdt"))]
         {

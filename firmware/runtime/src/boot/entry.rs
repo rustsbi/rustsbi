@@ -85,7 +85,7 @@ pub unsafe fn bootstrap_boot_hart<const SIZE: usize>(
         return Ok(false);
     }
 
-    // SAFETY: Entry contract guarantees readable immutable FDT and exclusive destination.
+    // SAFETY: Entry supplies stable, readable external FDT data when used.
     let device_tree = unsafe {
         BootDeviceTree::from_boot_args(
             PhysAddr::new(args.fdt_address),
