@@ -5,7 +5,7 @@ use riscv_csr_spec::standard::isa::values::status::Privilege;
 
 use crate::{
     Error, Result,
-    boot::DeviceTreeView,
+    boot::{DeviceTreeView, EmbeddedPayload},
     device_tree::BootDeviceTree,
     hart::{self, IsaExtensions},
     irq::DisabledLocalIrqGuard,
@@ -30,11 +30,14 @@ pub enum NextStageSource {
         /// Policy check approving the decoded privilege mode and entry address.
         validate: fn(NextStageTarget) -> bool,
     },
-    /// Fixed target for `fw_payload` or `fw_jump` builds.
-    Static(NextStageTarget),
+    /// Supervisor entry supplied by the board configuration.
+    Jump(PhysAddr),
+    /// Supervisor payload, including its complete image extent.
+    Payload(EmbeddedPayload),
 }
 
 /// Static startup configuration supplied to Runtime's [`entry`](crate::entry) macro.
+/// Runtime verifies heap registration and confines FDT output to unreserved supervisor RAM.
 #[derive(Clone, Copy)]
 pub struct BootConfig {
     /// Idempotent callback that takes the linker heap and registers the global allocator.

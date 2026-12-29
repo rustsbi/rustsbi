@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![feature(array_try_from_fn)]
 #![feature(never_type)]
 #![no_std]

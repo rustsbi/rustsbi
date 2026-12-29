@@ -1,6 +1,9 @@
 //! Per-hart boot orchestration: early bootstrap, coldboot/warmboot setup, and reset entry.
 
-use csr::{Read, standard::isa::privileged::machine::Misa};
+use csr::{
+    Read,
+    standard::isa::{privileged::machine::Misa, values::status::Privilege},
+};
 
 use super::{
     BootConfig, BootInfo, ColdbootHandoff, NextStageSource, NextStageTarget,
@@ -74,7 +77,7 @@ pub unsafe fn bootstrap_boot_hart<const SIZE: usize>(
         NextStageSource::Dynamic { .. } => {
             Some(unsafe { DynamicInfo::read(PhysAddr::new(args.dynamic_info_address)) })
         }
-        NextStageSource::Static(_) => None,
+        NextStageSource::Jump(_) | NextStageSource::Payload(_) => None,
     };
 
     let designated_hart = dynamic_info
@@ -110,6 +113,13 @@ pub unsafe fn bootstrap_boot_hart<const SIZE: usize>(
         )?
     };
 
+    if let NextStageSource::Payload(image) = config.next_stage
+        && (image.range.overlaps(memory.firmware_range())
+            || image.range.overlaps(device_tree.destination()))
+    {
+        return Err(Error::Denied);
+    }
+
     *COLDBOOT_INPUTS.lock() = Some(ColdbootInputs {
         device_tree,
         memory,
@@ -132,17 +142,25 @@ fn resolve_next_stage(
     source: NextStageSource,
     dynamic_info: Option<Result<DynamicInfo>>,
 ) -> Result<(NextStageTarget, Option<PhysAddrRange>)> {
-    match source {
-        NextStageSource::Static(target) => Ok((target, None)),
+    let entry = match source {
+        NextStageSource::Jump(entry) => entry,
+        NextStageSource::Payload(image) => image.range.start(),
         NextStageSource::Dynamic { validate } => {
             let info = dynamic_info.expect("dynamic info read ran")?;
             let target = info.next_stage()?;
             if !validate(target) {
                 return Err(Error::InvalidParam);
             }
-            Ok((target, Some(info.record_range())))
+            return Ok((target, Some(info.record_range())));
         }
-    }
+    };
+    Ok((
+        NextStageTarget {
+            mode: Privilege::Supervisor,
+            entry,
+        },
+        None,
+    ))
 }
 
 /// Runs Runtime's coldboot or loader warmboot sequence on the current hart,

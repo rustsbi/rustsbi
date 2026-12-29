@@ -85,6 +85,10 @@ impl BootDeviceTree {
         self.source_range
     }
 
+    pub(crate) fn destination(&self) -> PhysAddrRange {
+        self.destination
+    }
+
     /// Borrows a read-only view of the validated boot device tree.
     pub(crate) fn view(&self) -> DeviceTreeView<'_> {
         DeviceTreeView::new(

@@ -2,7 +2,16 @@
 
 use core::cell::UnsafeCell;
 
-use crate::memory::PhysAddr;
+use crate::{
+    Result,
+    memory::{PhysAddr, PhysAddrRange},
+};
+
+/// The relocated extent of a statically embedded payload.
+#[derive(Clone, Copy)]
+pub struct EmbeddedPayload {
+    pub(super) range: PhysAddrRange,
+}
 
 /// An embedded image that firmware passes to the next stage.
 ///
@@ -20,6 +29,13 @@ impl<const N: usize> EmbeddedImage<N> {
         Self {
             bytes: UnsafeCell::new(bytes),
         }
+    }
+
+    /// Binds the handoff to the complete image without exposing its bytes.
+    pub fn payload(&'static self) -> Result<EmbeddedPayload> {
+        Ok(EmbeddedPayload {
+            range: PhysAddrRange::from_start_len(self.address(), N)?,
+        })
     }
 
     /// Returns the size of the embedded image in bytes.
