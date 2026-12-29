@@ -31,8 +31,10 @@ pub(crate) use vector::{delegate_supervisor_traps, install_for_startup};
 
 static EXCEPTION_OBSERVER: Once<fn(Exception)> = Once::new();
 
-/// Registers a single observer invoked on lower-mode synchronous exceptions
-/// handled or forwarded by Runtime (used for SBI PMU firmware event counters).
+/// Registers a single observer for lower-mode synchronous exceptions before
+/// Runtime attempts emulation or forwarding.
+///
+/// Supervisor ecalls dispatched as SBI calls bypass the observer.
 pub fn set_exception_observer(observer: fn(Exception)) -> Result<()> {
     EXCEPTION_OBSERVER.init(observer).map(|_| ())
 }
