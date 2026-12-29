@@ -89,12 +89,13 @@ pub(crate) unsafe fn publish(mut entries: Box<[HartEntry]>) {
     let len = entries.len();
     let (base, stride) = local::init(len);
     for (index, entry) in entries.iter_mut().enumerate() {
-        let hart_local = base + index * stride;
-        entry.hart_local = hart_local;
-        // SAFETY: `publish` owns every newly initialized replica before publication.
+        // SAFETY: `publish` owns every newly initialized clone before publication.
         unsafe {
-            CURRENT_HART.init_replica(
-                hart_local,
+            let clone_base = base.add(index * stride);
+            let hart_local = clone_base as usize;
+            entry.hart_local = hart_local;
+            CURRENT_HART.init_clone(
+                clone_base,
                 HartId {
                     raw: entry.raw_id,
                     index,
