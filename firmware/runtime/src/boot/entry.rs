@@ -209,6 +209,7 @@ unsafe fn run_coldboot(cold_boot: ColdbootFn, warm_boot: WarmbootFn, irq: &Disab
     let boot_info = BootInfo::new(inputs.device_tree, inputs.memory, inputs.next_stage);
     let handoff = cold_boot(&boot_info);
     MmioAllocator::close();
+    hart::apply_declared_isa(handoff.isa_extensions);
 
     boot_info
         .finalize(&handoff, irq)
@@ -229,6 +230,7 @@ unsafe fn run_warmboot(irq: &DisabledLocalIrqGuard) {
         core::hint::spin_loop();
     };
     let isa_extensions = warm_boot();
+    hart::apply_declared_isa(isa_extensions);
     // SAFETY: Startup trap recovery is installed and IRQs remain masked. This
     // hart owns its PMP prefix and TOR bounds, stays in M-mode with MPRV clear,
     // and stops if PMP programming fails.

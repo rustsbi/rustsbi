@@ -16,8 +16,8 @@ pub mod wakeup;
 
 pub use crate::instruction::wait_for_interrupt;
 pub use csr::standard::isa::values::xlen::Xlen;
-pub(crate) use isa::init_current as init_current_isa;
 pub use isa::{HartIsa, IsaExtensions};
+pub(crate) use isa::{apply_declared_isa, init_current as init_current_isa};
 pub(crate) use local::hart_local;
 pub use set::HartSet;
 pub use state::{HartState, stop, suspend_non_retentive, suspend_retentive};

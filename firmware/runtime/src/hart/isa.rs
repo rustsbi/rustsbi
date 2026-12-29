@@ -11,6 +11,7 @@ use super::{HartId, Xlen, hart_local};
 const SXL_MASK: u8 = 0b11;
 const HAS_HYPERVISOR: u8 = 1 << 2;
 const INITIALIZED: u8 = 1 << 3;
+const HAS_COMPRESSED: u8 = 1 << 4;
 
 bitflags! {
     /// Per-hart ISA extensions declared in the boot device tree.
@@ -124,8 +125,13 @@ impl IsaState {
         Self(AtomicU8::new(0))
     }
 
-    fn store(&self, isa: HartIsa) {
-        self.0.store(isa.encode(), Ordering::Release);
+    fn store(&self, isa: Misa<ReadMode>) {
+        let compressed = isa.has_extension('C');
+        let mut bits = HartIsa::from_misa(isa).encode();
+        if compressed {
+            bits |= HAS_COMPRESSED;
+        }
+        self.0.store(bits, Ordering::Release);
     }
 
     #[inline]
@@ -177,8 +183,26 @@ impl HartId {
     pub fn has_hypervisor(self) -> bool {
         self.isa().is_some_and(HartIsa::has_hypervisor)
     }
+
+    /// Before a hart leaves reset, only the firmware's minimum ISA is known.
+    pub(crate) fn instruction_alignment(self) -> usize {
+        let bits = ISA.get(self).0.load(Ordering::Acquire);
+        let compressed = if bits & INITIALIZED == 0 {
+            cfg!(any(target_feature = "c", target_feature = "zca"))
+        } else {
+            bits & HAS_COMPRESSED != 0
+        };
+        if compressed { 2 } else { 4 }
+    }
 }
 
 pub(crate) fn init_current(isa: Misa<ReadMode>) {
-    ISA.current().store(HartIsa::from_misa(isa));
+    ISA.current().store(isa);
+}
+
+/// A hart can implement Zca without reporting the full C extension in `misa`.
+pub(crate) fn apply_declared_isa(extensions: IsaExtensions) {
+    if extensions.supports_compressed() {
+        ISA.current().0.fetch_or(HAS_COMPRESSED, Ordering::Release);
+    }
 }

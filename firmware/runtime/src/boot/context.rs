@@ -146,13 +146,20 @@ impl BootInfo {
             &handoff.pmp_deny,
             handoff.firmware_alias_offset,
         )?;
+        let mapped_rom = self.device_tree.mapped_rom()?;
+        let supervisor_map = self.memory.supervisor_map(mapped_rom, &extra_denied)?;
+        let alignment = hart::HartId::current().instruction_alignment();
+        if self.next_stage.mode == Privilege::Machine {
+            if !self.next_stage.entry.is_aligned_to(alignment) {
+                return Err(Error::InvalidAddress);
+            }
+        } else {
+            supervisor_map.validate_entry(self.next_stage.entry, alignment, &layout)?;
+        }
         // SAFETY: Coldboot owns the PMP prefix and TOR bounds. Startup trap
         // recovery is installed, IRQs are masked, MPRV is clear, and errors
         // stop coldboot.
         unsafe { layout.publish(irq)? };
-
-        let mapped_rom = self.device_tree.mapped_rom()?;
-        let supervisor_map = self.memory.supervisor_map(mapped_rom, &extra_denied)?;
         supervisor_map.publish()?;
 
         let hidden_paths: Vec<&str> = handoff
