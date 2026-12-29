@@ -171,6 +171,8 @@ unsafe fn run_coldboot(cold_boot: ColdbootFn, warm_boot: WarmbootFn, irq: &Disab
         if let Some(dynamic_range) = inputs.dynamic_record_range {
             mmio_excluded.push(dynamic_range);
         }
+        // SAFETY: RAM covers firmware, stacks and the outgoing FDT. The entry
+        // contract supplies the device mappings and reserves reachable aliases.
         MmioAllocator::open(inputs.memory.available_mmio_space(&mmio_excluded));
     }
     pmu::init_current(irq).expect("coldboot PMU initialization failed");

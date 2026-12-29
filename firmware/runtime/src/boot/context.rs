@@ -79,6 +79,8 @@ impl ColdbootHandoff {
     }
 
     /// Protects an additional physical alias of the firmware image at `offset`.
+    /// PMP is programmed after device discovery. The platform must already
+    /// exclude the addressable part of the alias from MMIO in the boot FDT.
     pub fn protect_firmware_alias(&mut self, offset: u64) {
         self.firmware_alias_offset = Some(offset);
     }

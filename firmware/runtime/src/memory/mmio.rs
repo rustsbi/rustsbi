@@ -41,27 +41,16 @@ pub(crate) struct MmioAllocator {
 static MMIO_ALLOCATOR: SpinLock<Option<MmioAllocator>> = SpinLock::new(None);
 
 impl MmioAllocator {
-    /// Creates an allocator over physical ranges disjoint from RAM, firmware,
-    /// and platform reservations.
+    /// Opens the global coldboot MMIO allocator over candidate address ranges.
     ///
     /// # Safety
     ///
-    /// Every range in `ranges` must lie outside physical RAM, firmware memory,
-    /// and reserved regions so volatile device accesses cannot alias Rust
-    /// memory or corrupt Runtime state.
-    unsafe fn new(ranges: Vec<PhysAddrRange>) -> Self {
-        Self { free: ranges }
-    }
-
-    /// Opens the global coldboot MMIO allocator over validated non-RAM ranges.
-    ///
-    /// # Safety
-    ///
-    /// Every range in `ranges` must lie outside physical RAM, firmware memory,
-    /// and reserved regions.
+    /// Exclude RAM, ROM, reservations, firmware, handoff buffers and their
+    /// addressable aliases. Each `RegRange` admitted from the FDT or SoC must
+    /// map to device registers where aligned volatile accesses cannot trap,
+    /// alias or modify live Rust allocations, including through side effects.
     pub(crate) unsafe fn open(ranges: Vec<PhysAddrRange>) {
-        // SAFETY: Caller verified `ranges` exclude all RAM, firmware, and reservations.
-        *MMIO_ALLOCATOR.lock() = Some(unsafe { Self::new(ranges) });
+        *MMIO_ALLOCATOR.lock() = Some(Self { free: ranges });
     }
 
     /// Closes the global coldboot MMIO allocator and frees its range list.
@@ -69,7 +58,8 @@ impl MmioAllocator {
         let _ = MMIO_ALLOCATOR.lock().take();
     }
 
-    fn acquire(&mut self, target: PhysAddrRange) -> Result<MmioRegion> {
+    fn acquire(&mut self, range: RegRange) -> Result<MmioRegion> {
+        let target = range.as_range();
         let Some(index) = self
             .free
             .iter()
@@ -92,8 +82,8 @@ impl MmioAllocator {
                 PhysAddrRange::new(target.end(), containing.end())?,
             );
         }
-        // SAFETY: `MmioAllocator::new` guarantees `target` is outside RAM,
-        // firmware, and reserved memory, and removal above grants it once.
+        // SAFETY: `open` guarantees the device mapping for admitted register
+        // windows. Removing `target` above grants it only once.
         Ok(unsafe { MmioRegion::new(target) })
     }
 }
@@ -136,7 +126,7 @@ impl MmioRegion {
             .lock()
             .as_mut()
             .ok_or(Error::InvalidState)?
-            .acquire(range.as_range())
+            .acquire(range)
     }
 
     /// Returns the physical-address range covered by this MMIO window.
