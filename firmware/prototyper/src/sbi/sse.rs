@@ -60,17 +60,19 @@ impl Sse for SbiSse {
             Ok(buffer) => buffer,
             Err(error) => return error,
         };
-        let len = indices.len() * width;
         let attrs = match self.events.read_attrs(id) {
             Ok(attrs) => attrs,
             Err(error) => return SbiRet::from(error),
         };
-        let mut bytes = [0; ATTR_COUNT * size_of::<u64>()];
-        for (output, &value) in bytes.chunks_exact_mut(width).zip(&attrs[indices]) {
-            output.copy_from_slice(&(value as u64).to_le_bytes()[..width]);
-        }
-        ram.write_bytes(0, &bytes[..len])
-            .map_or_else(|_| SbiRet::invalid_address(), |()| SbiRet::success(0))
+        let start = indices.start * width;
+        let len = ram.range().size();
+        let write = |bytes: &[u8]| ram.write_bytes(0, &bytes[start..start + len]);
+        let result = if width == size_of::<u64>() {
+            write(attrs.map(|word| (word as u64).to_le_bytes()).as_flattened())
+        } else {
+            write(attrs.map(|word| (word as u32).to_le_bytes()).as_flattened())
+        };
+        result.map_or_else(|_| SbiRet::invalid_address(), |()| SbiRet::success(0))
     }
 
     fn write_attrs(&self, id: u32, base: u32, count: u32, ptr: SharedPtr<u8>) -> SbiRet {
