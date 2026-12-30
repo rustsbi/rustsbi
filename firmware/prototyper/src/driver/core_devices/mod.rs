@@ -95,13 +95,13 @@ enum MachineAplic {
 #[derive(Default)]
 struct TimerCandidates {
     plmt: Option<plmt::Desc>,
-    aclint: Vec<mtimer::Desc>,
+    aclint: Vec<(Option<mtimer::Desc>, String)>,
 }
 
 #[derive(Default)]
 struct IpiCandidates {
     plicsw: Option<RegRange>,
-    aclint: Option<mswi::Desc>,
+    aclint: Option<(mswi::Desc, String)>,
     imsic: Option<(imsic::Desc, String)>,
 }
 
@@ -148,12 +148,16 @@ impl CoreDevices {
                 aclint::MTIMER_COMPATIBLE => {
                     let description =
                         aclint::describe_mtimer(fdt, node, intc_map, mtimer::MmioAccess::Native)?;
-                    self.timer.aclint.push(description);
+                    self.timer
+                        .aclint
+                        .push((Some(description), absolute_path(source_path)));
                 }
                 aclint::THEAD_MTIMER_COMPATIBLE => {
                     let description =
                         aclint::describe_mtimer(fdt, node, intc_map, mtimer::MmioAccess::Word32)?;
-                    self.timer.aclint.push(description);
+                    self.timer
+                        .aclint
+                        .push((Some(description), absolute_path(source_path)));
                 }
                 plicsw::COMPATIBLE => {
                     let registers = fdt.reg(node)?;
@@ -161,7 +165,10 @@ impl CoreDevices {
                 }
                 value if aclint::MSWI_COMPATIBLES.contains(&value) => {
                     let description = aclint::describe_mswi(fdt, node, intc_map)?;
-                    set_unique(&mut self.ipi.aclint, description)?;
+                    set_unique(
+                        &mut self.ipi.aclint,
+                        (description, absolute_path(source_path)),
+                    )?;
                 }
                 imsic::COMPATIBLE => {
                     // A supervisor-only IMSIC still consumes this match.
@@ -213,7 +220,12 @@ impl CoreDevices {
             Some(Box::new(Plmt::init(desc)?))
         } else if !self.timer.aclint.is_empty() {
             self.allow_plicsw = true;
-            let descriptions = core::mem::take(&mut self.timer.aclint);
+            let descriptions = self
+                .timer
+                .aclint
+                .iter_mut()
+                .filter_map(|(desc, _)| desc.take())
+                .collect();
             Some(Mtimer::init_group(descriptions)?)
         } else if let Some((clint, _)) = &mut self.clint
             && let Some(description) = clint.timer.take()
@@ -233,10 +245,16 @@ impl CoreDevices {
                 Ok(device) => {
                     ipi::init_external(Box::new(device))?;
 
-                    // Hide M-mode interrupt nodes only after IMSIC becomes active,
-                    // so software fallback leaves them visible to the next stage.
+                    // Hide M-mode interrupt and timer nodes only after IMSIC becomes
+                    // active, so software fallback leaves them visible to the next stage.
                     if let Some((_, clint_path)) = self.clint.take() {
                         handoff.hide_fdt_node(clint_path);
+                    }
+                    if let Some((_, mswi_path)) = self.ipi.aclint.take() {
+                        handoff.hide_fdt_node(mswi_path);
+                    }
+                    for (_, mtimer_path) in self.timer.aclint.drain(..) {
+                        handoff.hide_fdt_node(mtimer_path);
                     }
                     handoff.hide_fdt_node(imsic_path);
                     if let Some(MachineAplic::Delegated(aplic_path)) =
@@ -252,7 +270,7 @@ impl CoreDevices {
         }
 
         let plicsw = self.ipi.plicsw.take().filter(|_| self.allow_plicsw);
-        let aclint_ipi = self.ipi.aclint.take();
+        let aclint_ipi = self.ipi.aclint.take().map(|(mswi, _)| mswi);
         let clint_ipi = self.clint.take().map(|(clint, _)| clint.ipi);
         let ipi_device: Option<Box<dyn IpiDevice<Software>>> = match (plicsw, aclint_ipi, clint_ipi)
         {
