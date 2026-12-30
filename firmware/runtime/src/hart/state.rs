@@ -174,9 +174,12 @@ impl HartId {
     }
 
     /// Requests that a stopped hart enter S-mode with its hart ID and `opaque` in `a0`/`a1`.
+    ///
+    /// Returns [`Error::InvalidAddress`] if `start_addr` is not aligned for the target hart.
+    /// Before its ISA is known, Runtime assumes only the firmware's minimum ISA.
     pub fn start(self, start_addr: PhysAddr, opaque: usize) -> Result<()> {
         let pmp = PmpLayout::get().ok_or(Error::InvalidState)?;
-        SupervisorMap::get()?.validate_entry(start_addr, pmp)?;
+        SupervisorMap::get()?.validate_entry(start_addr, self.instruction_alignment(), pmp)?;
         let entry = StageEntry::supervisor(start_addr, opaque);
         let slot = HART_STATE.get(self);
         slot.stage_start(entry)?;
@@ -257,6 +260,8 @@ pub fn suspend_retentive() -> Result<()> {
 
 /// Stages a validated S-mode resume target, waits for wakeup, runs `on_resume`,
 /// and enters S-mode directly via `mret`.
+///
+/// Returns [`Error::InvalidAddress`] if `resume_addr` is not aligned for the current hart.
 pub fn suspend_non_retentive(resume_addr: PhysAddr, opaque: usize, on_resume: fn()) -> Result<!> {
     let irq = irq::disable_local();
     let slot = HART_STATE.current();
@@ -264,7 +269,8 @@ pub fn suspend_non_retentive(resume_addr: PhysAddr, opaque: usize, on_resume: fn
         return Err(Error::InvalidState);
     }
     let pmp = PmpLayout::get().ok_or(Error::InvalidState)?;
-    SupervisorMap::get()?.validate_entry(resume_addr, pmp)?;
+    let hart = HartId::current();
+    SupervisorMap::get()?.validate_entry(resume_addr, hart.instruction_alignment(), pmp)?;
     prepare_suspend(&irq)?;
 
     slot.set_lifecycle(Lifecycle::Suspended);
@@ -278,11 +284,10 @@ pub fn suspend_non_retentive(resume_addr: PhysAddr, opaque: usize, on_resume: fn
     unsafe { stage.prepare_return(&irq) };
     slot.set_lifecycle(Lifecycle::StartedSupervisor);
 
-    let raw_id = HartId::current().raw();
     // SAFETY: Return CSRs are staged and local interrupts remain masked until `mret`.
     unsafe {
         irq::reset_nesting();
-        stage.mret(raw_id)
+        stage.mret(hart.raw())
     }
 }
 

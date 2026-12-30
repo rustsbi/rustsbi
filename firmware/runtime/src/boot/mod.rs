@@ -12,4 +12,4 @@ mod supervisor;
 
 pub use context::{BootConfig, BootInfo, ColdbootHandoff, NextStageSource, NextStageTarget};
 pub(crate) use entry::reset_hart_entry;
-pub use image::EmbeddedImage;
+pub use image::{EmbeddedImage, EmbeddedPayload};

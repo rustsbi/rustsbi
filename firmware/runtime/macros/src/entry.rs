@@ -108,18 +108,21 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
                 fdt_address: usize,
                 dynamic_info_address: usize,
             ) -> usize {
-                // SAFETY: BOOT_LOCK serializes candidates. The loader supplies the
-                // device tree, reserved memory, and an authorized next-stage target.
+                let capacity = #hart_capacity;
+                let config = CONFIG_FN();
+                // SAFETY: BOOT_LOCK serializes candidates on BOOT_STACK with tp zero.
+                // The entry contract supplies stable boot records, secondary stacks
+                // and an authorized target matching the platform's BootConfig.
                 let elected = unsafe {
                     ::runtime::__private::bootstrap_boot_hart(
                         &BOOT_STACK,
-                        #hart_capacity,
+                        capacity,
                         ::runtime::__private::BootArgs {
                             hart_id,
                             fdt_address,
                             dynamic_info_address,
                         },
-                        CONFIG_FN(),
+                        config,
                     )
                 }
                 .expect("firmware entry rejected the platform description");

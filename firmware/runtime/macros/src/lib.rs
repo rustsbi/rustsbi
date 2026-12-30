@@ -24,6 +24,22 @@ mod sbi_policy;
 /// takes no arguments and returns `runtime::hart::IsaExtensions`. A
 /// `Privilege::Machine` target in `NextStageTarget` is permitted only for the
 /// trusted initial boot handoff and is never an S/VS-selectable return mode.
+///
+/// # Loader contract
+///
+/// Enter in M-mode with interrupts masked and `MPRV` clear. Provide exclusive
+/// RAM after the linked image for one `stack_size` stack per secondary hart.
+/// Supply an 8-byte-aligned FDT in `a1` when used and a word-aligned
+/// `fw_dynamic` record in `a2` for dynamic boot. Both records must stay
+/// readable and stable in RAM outside Rust allocations during discovery.
+/// The FDT must describe the actual memory map, reserve accessible aliases
+/// and identify device registers whose aligned accesses cannot trap or affect
+/// live Rust allocations. Authorize the target address and privilege mode.
+///
+/// Reserve the requested FDT destination, or the incoming FDT plus 1024 bytes,
+/// as exclusive writable supervisor RAM outside live objects and the next stage.
+/// The `config` and heap callbacks must not allocate before heap registration.
+/// Coldboot and warmboot must report the current hart's actual ISA extensions.
 #[proc_macro_attribute]
 pub fn entry(
     attribute: proc_macro::TokenStream,
@@ -44,7 +60,8 @@ pub fn sbi_policy(
     crate::sbi_policy::expand(attribute.into(), item.into()).into()
 }
 
-/// Declares a static `runtime::boot::EmbeddedImage` placed in `.payload` or `.fdt`.
+/// Declares a writable `runtime::boot::EmbeddedImage` in `.payload` or an immutable
+/// byte array in `.fdt`.
 #[proc_macro]
 pub fn embed_image(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     crate::embed::expand(input.into()).into()

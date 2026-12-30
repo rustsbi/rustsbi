@@ -5,7 +5,7 @@ use riscv_csr_spec::standard::isa::values::status::Privilege;
 
 use crate::{
     Error, Result,
-    boot::DeviceTreeView,
+    boot::{DeviceTreeView, EmbeddedPayload},
     device_tree::BootDeviceTree,
     hart::{self, IsaExtensions},
     irq::DisabledLocalIrqGuard,
@@ -30,17 +30,20 @@ pub enum NextStageSource {
         /// Policy check approving the decoded privilege mode and entry address.
         validate: fn(NextStageTarget) -> bool,
     },
-    /// Fixed target for `fw_payload` or `fw_jump` builds.
-    Static(NextStageTarget),
+    /// Supervisor entry supplied by the board configuration.
+    Jump(PhysAddr),
+    /// Supervisor payload, including its complete image extent.
+    Payload(EmbeddedPayload),
 }
 
 /// Static startup configuration supplied to Runtime's [`entry`](crate::entry) macro.
+/// Runtime verifies heap registration and confines FDT output to unreserved supervisor RAM.
 #[derive(Clone, Copy)]
 pub struct BootConfig {
     /// Idempotent callback that takes the linker heap and registers the global allocator.
     pub init_heap: fn(),
-    /// Embedded FDT address overriding incoming `a1`, if built with one.
-    pub embedded_fdt: Option<PhysAddr>,
+    /// Embedded FDT bytes overriding incoming `a1`, if built with one.
+    pub embedded_fdt: Option<&'static [u8]>,
     /// Explicit destination buffer for the next-stage FDT; if `None`, reuses
     /// incoming FDT storage with Runtime's padding contract.
     pub next_stage_fdt: Option<PhysAddrRange>,
@@ -79,6 +82,8 @@ impl ColdbootHandoff {
     }
 
     /// Protects an additional physical alias of the firmware image at `offset`.
+    /// PMP is programmed after device discovery. The platform must already
+    /// exclude the addressable part of the alias from MMIO in the boot FDT.
     pub fn protect_firmware_alias(&mut self, offset: u64) {
         self.firmware_alias_offset = Some(offset);
     }
@@ -141,13 +146,20 @@ impl BootInfo {
             &handoff.pmp_deny,
             handoff.firmware_alias_offset,
         )?;
+        let mapped_rom = self.device_tree.mapped_rom()?;
+        let supervisor_map = self.memory.supervisor_map(mapped_rom, &extra_denied)?;
+        let alignment = hart::HartId::current().instruction_alignment();
+        if self.next_stage.mode == Privilege::Machine {
+            if !self.next_stage.entry.is_aligned_to(alignment) {
+                return Err(Error::InvalidAddress);
+            }
+        } else {
+            supervisor_map.validate_entry(self.next_stage.entry, alignment, &layout)?;
+        }
         // SAFETY: Coldboot owns the PMP prefix and TOR bounds. Startup trap
         // recovery is installed, IRQs are masked, MPRV is clear, and errors
         // stop coldboot.
         unsafe { layout.publish(irq)? };
-
-        let mapped_rom = self.device_tree.mapped_rom()?;
-        let supervisor_map = self.memory.supervisor_map(mapped_rom, &extra_denied)?;
         supervisor_map.publish()?;
 
         let hidden_paths: Vec<&str> = handoff

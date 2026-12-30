@@ -59,6 +59,17 @@ pub fn register_global_heap_allocator(
     }
 }
 
+/// Boot candidates hold BOOT_LOCK until the allocator is ready.
+pub(crate) fn ensure_registered(init: fn()) -> crate::Result<()> {
+    if GLOBAL_HEAP_ALLOCATOR.get().is_none() {
+        init();
+    }
+    GLOBAL_HEAP_ALLOCATOR
+        .get()
+        .map(|_| ())
+        .ok_or(crate::Error::InvalidState)
+}
+
 struct AllocDispatch;
 
 #[global_allocator]

@@ -1,6 +1,9 @@
 //! Per-hart boot orchestration: early bootstrap, coldboot/warmboot setup, and reset entry.
 
-use csr::{Read, standard::isa::privileged::machine::Misa};
+use csr::{
+    Read,
+    standard::isa::{privileged::machine::Misa, values::status::Privilege},
+};
 
 use super::{
     BootConfig, BootInfo, ColdbootHandoff, NextStageSource, NextStageTarget,
@@ -28,9 +31,12 @@ type WarmbootFn = fn() -> IsaExtensions;
 pub struct BootArgs {
     /// Current hart hardware identifier (`mhartid`).
     pub hart_id: usize,
-    /// Incoming device-tree physical address (`a1`).
+    /// Incoming 8-byte-aligned FDT (`a1`) in stable, readable RAM outside
+    /// Rust allocations. With an embedded FDT, only the header is read for
+    /// buffer reuse, and an explicit destination makes `a1` unused.
     pub fdt_address: usize,
-    /// Incoming OpenSBI `fw_dynamic` pointer (`a2`).
+    /// For dynamic boot, a stable, word-aligned `fw_dynamic` record (`a2`)
+    /// in readable RAM outside Rust allocations (five words for v1, six for v2).
     pub dynamic_info_address: usize,
 }
 
@@ -48,22 +54,30 @@ static WARMBOOT: Once<WarmbootFn> = Once::new();
 ///
 /// # Safety
 ///
-/// Called only by Runtime's `#[entry]` startup sequence under `BOOT_LOCK`,
-/// with `tp == 0` and exclusive ownership of `boot_stack`.
+/// Called only by Runtime's `#[entry]` startup sequence under `BOOT_LOCK`
+/// after relocation and BSS initialization, in M-mode with interrupts
+/// masked, `MPRV` clear, `tp == 0` and an exclusive `boot_stack` with its
+/// top 16 bytes reserved for the hart header. The loader must supply
+/// [`BootArgs`] for the selected mode, one `SIZE`-byte stack after the linked
+/// image per secondary hart and an authorized next-stage entry and mode.
+/// The requested FDT destination (or incoming FDT plus 1024 bytes) must be
+/// exclusive writable RAM outside firmware, live objects and the next stage.
+/// The selected FDT must describe actual memory and devices, including
+/// reservations for addressable aliases and non-trapping MMIO mappings.
 pub unsafe fn bootstrap_boot_hart<const SIZE: usize>(
     boot_stack: &'static BootStack<SIZE>,
     capacity: usize,
     args: BootArgs,
     config: BootConfig,
 ) -> Result<bool> {
-    (config.init_heap)();
+    crate::heap::ensure_registered(config.init_heap)?;
 
     let dynamic_info = match config.next_stage {
         // SAFETY: Entry contract supplies a stable, version-sized fw_dynamic record.
         NextStageSource::Dynamic { .. } => {
             Some(unsafe { DynamicInfo::read(PhysAddr::new(args.dynamic_info_address)) })
         }
-        NextStageSource::Static(_) => None,
+        NextStageSource::Jump(_) | NextStageSource::Payload(_) => None,
     };
 
     let designated_hart = dynamic_info
@@ -74,7 +88,7 @@ pub unsafe fn bootstrap_boot_hart<const SIZE: usize>(
         return Ok(false);
     }
 
-    // SAFETY: Entry contract guarantees readable immutable FDT and exclusive destination.
+    // SAFETY: Entry supplies stable, readable external FDT data when used.
     let device_tree = unsafe {
         BootDeviceTree::from_boot_args(
             PhysAddr::new(args.fdt_address),
@@ -99,6 +113,13 @@ pub unsafe fn bootstrap_boot_hart<const SIZE: usize>(
         )?
     };
 
+    if let NextStageSource::Payload(image) = config.next_stage
+        && (image.range.overlaps(memory.firmware_range())
+            || image.range.overlaps(device_tree.destination()))
+    {
+        return Err(Error::Denied);
+    }
+
     *COLDBOOT_INPUTS.lock() = Some(ColdbootInputs {
         device_tree,
         memory,
@@ -121,17 +142,25 @@ fn resolve_next_stage(
     source: NextStageSource,
     dynamic_info: Option<Result<DynamicInfo>>,
 ) -> Result<(NextStageTarget, Option<PhysAddrRange>)> {
-    match source {
-        NextStageSource::Static(target) => Ok((target, None)),
+    let entry = match source {
+        NextStageSource::Jump(entry) => entry,
+        NextStageSource::Payload(image) => image.range.start(),
         NextStageSource::Dynamic { validate } => {
             let info = dynamic_info.expect("dynamic info read ran")?;
             let target = info.next_stage()?;
             if !validate(target) {
                 return Err(Error::InvalidParam);
             }
-            Ok((target, Some(info.record_range())))
+            return Ok((target, Some(info.record_range())));
         }
-    }
+    };
+    Ok((
+        NextStageTarget {
+            mode: Privilege::Supervisor,
+            entry,
+        },
+        None,
+    ))
 }
 
 /// Runs Runtime's coldboot or loader warmboot sequence on the current hart,
@@ -171,6 +200,8 @@ unsafe fn run_coldboot(cold_boot: ColdbootFn, warm_boot: WarmbootFn, irq: &Disab
         if let Some(dynamic_range) = inputs.dynamic_record_range {
             mmio_excluded.push(dynamic_range);
         }
+        // SAFETY: RAM covers firmware, stacks and the outgoing FDT. The entry
+        // contract supplies the device mappings and reserves reachable aliases.
         MmioAllocator::open(inputs.memory.available_mmio_space(&mmio_excluded));
     }
     pmu::init_current(irq).expect("coldboot PMU initialization failed");
@@ -178,6 +209,7 @@ unsafe fn run_coldboot(cold_boot: ColdbootFn, warm_boot: WarmbootFn, irq: &Disab
     let boot_info = BootInfo::new(inputs.device_tree, inputs.memory, inputs.next_stage);
     let handoff = cold_boot(&boot_info);
     MmioAllocator::close();
+    hart::apply_declared_isa(handoff.isa_extensions);
 
     boot_info
         .finalize(&handoff, irq)
@@ -198,6 +230,7 @@ unsafe fn run_warmboot(irq: &DisabledLocalIrqGuard) {
         core::hint::spin_loop();
     };
     let isa_extensions = warm_boot();
+    hart::apply_declared_isa(isa_extensions);
     // SAFETY: Startup trap recovery is installed and IRQs remain masked. This
     // hart owns its PMP prefix and TOR bounds, stays in M-mode with MPRV clear,
     // and stops if PMP programming fails.

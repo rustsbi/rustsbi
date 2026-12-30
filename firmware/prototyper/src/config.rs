@@ -15,10 +15,10 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated_fdt.rs"));
 }
 
-#[cfg(any(feature = "payload", feature = "jump"))]
-use riscv_csr_spec::standard::isa::values::status::Privilege;
+#[cfg(not(any(feature = "payload", feature = "jump")))]
+use runtime::boot::NextStageTarget;
 use runtime::{
-    boot::{BootConfig, NextStageSource, NextStageTarget},
+    boot::{BootConfig, NextStageSource},
     memory::{PhysAddr, PhysAddrRange},
 };
 
@@ -28,9 +28,6 @@ pub(crate) const SBI_LINK_START_ADDRESS: usize = CONFIG.link_start_address as us
 pub(crate) const PAGE_SIZE: usize = CONFIG.page_size as usize;
 /// Default log filter string.
 pub(crate) const LOG_LEVEL: &str = CONFIG.log_level;
-/// Fixed next-stage entry address for `jump` builds.
-#[cfg(feature = "jump")]
-pub(crate) const JUMP_ADDRESS: usize = CONFIG.jump_address as usize;
 /// Maximum byte range for page-by-page TLB flushes before falling back to a full flush.
 pub(crate) const TLB_FLUSH_LIMIT: usize = CONFIG.tlb_flush_limit as usize;
 
@@ -39,7 +36,7 @@ pub(crate) fn boot_config() -> BootConfig {
     let embedded_fdt = {
         #[cfg(feature = "fdt")]
         {
-            Some(generated::EMBEDDED_FDT.address())
+            Some(&generated::EMBEDDED_FDT[..])
         }
         #[cfg(not(feature = "fdt"))]
         {
@@ -54,14 +51,14 @@ pub(crate) fn boot_config() -> BootConfig {
     });
 
     let next_stage = cfg_select! {
-        feature = "payload" => NextStageSource::Static(NextStageTarget {
-            mode: Privilege::Supervisor,
-            entry: generated::PAYLOAD_IMAGE.address(),
-        }),
-        feature = "jump" => NextStageSource::Static(NextStageTarget {
-            mode: Privilege::Supervisor,
-            entry: PhysAddr::new(JUMP_ADDRESS),
-        }),
+        feature = "payload" => NextStageSource::Payload(
+            generated::PAYLOAD_IMAGE
+                .payload()
+                .expect("embedded payload must be nonempty"),
+        ),
+        feature = "jump" => NextStageSource::Jump(
+            PhysAddr::try_from(CONFIG.jump_address as u64).expect("jump address fits XLEN"),
+        ),
         _ => NextStageSource::Dynamic {
             validate: validate_dynamic_target,
         },

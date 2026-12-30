@@ -8,7 +8,7 @@ use fdt_patch::{Reservation, format};
 use super::{DeviceTreeView, decode_be_u64, decode_raw_reg_range, map_fdt_error};
 use crate::{
     Error, Result,
-    memory::{LinkedImage, PhysAddr, PhysAddrRange, read_external_byte, write_external_byte},
+    memory::{LinkedImage, PhysAddr, PhysAddrRange, SupervisorRam, read_external_byte},
 };
 
 const RUSTSBI_FDT_PADDING: usize = 1024;
@@ -27,16 +27,18 @@ impl BootDeviceTree {
     ///
     /// Must be called only during pre-trap coldboot after heap initialization.
     /// The selected FDT must remain readable and unchanged during this call,
-    /// its memory/device ranges must match the hardware, and the destination
-    /// range must be exclusive writable RAM outside live Rust allocations.
+    /// and its memory and device ranges must match the hardware.
     pub(crate) unsafe fn from_boot_args(
         incoming_fdt: PhysAddr,
-        embedded_fdt: Option<PhysAddr>,
+        embedded_fdt: Option<&'static [u8]>,
         output_range: Option<PhysAddrRange>,
     ) -> Result<Self> {
         let (source_address, bytes) = match embedded_fdt {
-            // SAFETY: `embedded_fdt` points to an immutable embedded FDT in the linked image.
-            Some(address) => (address, unsafe { read_linked_fdt(address)? }),
+            Some(image) => {
+                let size = fdt_total_size(image)?;
+                let bytes = image.get(..size).ok_or(Error::InvalidParam)?;
+                (PhysAddr::new(bytes.as_ptr().addr()), bytes.to_vec())
+            }
             // SAFETY: Entry supplies a readable immutable external FDT at `incoming_fdt`.
             None => (incoming_fdt, unsafe { read_external_fdt(incoming_fdt)? }),
         };
@@ -55,12 +57,18 @@ impl BootDeviceTree {
                 PhysAddrRange::from_start_len(incoming_fdt, capacity)?
             }
         };
-        if destination.start().as_usize() == 0 || destination.size() < format::HEADER_SIZE {
+        if destination.start().as_usize() == 0
+            || !destination.start().is_aligned_to(8)
+            || destination.size() < format::HEADER_SIZE
+        {
             return Err(Error::InvalidParam);
         }
         u32::try_from(destination.size()).map_err(|_| Error::InvalidAddress)?;
 
         let source_range = PhysAddrRange::from_start_len(source_address, bytes.len())?;
+        if embedded_fdt.is_some() && !LinkedImage::current()?.range().contains(source_range) {
+            return Err(Error::Denied);
+        }
         let source = fdt_patch::parser_copy_if_needed(&bytes)
             .map_err(map_fdt_error)?
             .unwrap_or(bytes);
@@ -75,6 +83,10 @@ impl BootDeviceTree {
 
     pub(crate) fn source_range(&self) -> PhysAddrRange {
         self.source_range
+    }
+
+    pub(crate) fn destination(&self) -> PhysAddrRange {
+        self.destination
     }
 
     /// Borrows a read-only view of the validated boot device tree.
@@ -211,6 +223,7 @@ impl BootDeviceTree {
         firmware: PhysAddrRange,
         hidden_node_paths: &[&str],
     ) -> Result<PhysAddr> {
+        let output = SupervisorRam::validate(self.destination)?;
         let reservation = self
             .needs_firmware_reservation(firmware)?
             .then_some(Reservation::new(
@@ -229,8 +242,8 @@ impl BootDeviceTree {
             return Err(Error::Failed);
         }
         fdt_patch::set_total_size(&mut rewritten, capacity).map_err(map_fdt_error)?;
-        // SAFETY: Construction guarantees exclusive writable RAM covering `destination`.
-        unsafe { write_destination(destination, &rewritten) };
+        output.write_bytes(0, &rewritten)?;
+        output.fill_zeros(rewritten.len(), capacity - rewritten.len())?;
         Ok(destination.start())
     }
 }
@@ -252,7 +265,7 @@ fn fdt_total_size(header_bytes: &[u8]) -> Result<usize> {
 
 unsafe fn read_external_fdt_size(address: PhysAddr) -> Result<usize> {
     let base = address.as_usize();
-    if base == 0 {
+    if base == 0 || !address.is_aligned_to(8) {
         return Err(Error::InvalidParam);
     }
     PhysAddrRange::from_start_len(address, format::HEADER_SIZE)?;
@@ -275,42 +288,6 @@ unsafe fn read_external_fdt(address: PhysAddr) -> Result<Vec<u8>> {
         bytes.push(unsafe { read_external_byte(base + offset) });
     }
     Ok(bytes)
-}
-
-unsafe fn read_linked_fdt(address: PhysAddr) -> Result<Vec<u8>> {
-    let firmware = LinkedImage::current()?.range();
-    let header = PhysAddrRange::from_start_len(address, format::HEADER_SIZE)?;
-    if !firmware.contains(header) {
-        return Err(Error::Denied);
-    }
-    // SAFETY: Caller supplies an immutable embedded FDT static inside `firmware`.
-    let header_bytes = unsafe {
-        core::slice::from_raw_parts(address.as_usize() as *const u8, format::HEADER_SIZE)
-    };
-    let total_size = fdt_total_size(header_bytes)?;
-    let complete_fdt = PhysAddrRange::from_start_len(address, total_size)?;
-    if !firmware.contains(complete_fdt) {
-        return Err(Error::Denied);
-    }
-    // SAFETY: `complete_fdt` is bounded within `firmware` and immutable for the boot lifetime.
-    Ok(
-        unsafe { core::slice::from_raw_parts(address.as_usize() as *const u8, total_size) }
-            .to_vec(),
-    )
-}
-
-unsafe fn write_destination(destination: PhysAddrRange, bytes: &[u8]) {
-    let capacity = destination.size();
-    debug_assert!(bytes.len() <= capacity);
-    let base = destination.start().as_usize();
-    for (offset, byte) in bytes.iter().copied().enumerate() {
-        // SAFETY: Caller guarantees exclusive writable RAM covering `destination`.
-        unsafe { write_external_byte(base + offset, byte) };
-    }
-    for offset in bytes.len()..capacity {
-        // SAFETY: Same exclusive writable destination range for zero padding.
-        unsafe { write_external_byte(base + offset, 0) };
-    }
 }
 
 fn record_memory_node(ranges: &mut Vec<PhysAddrRange>, node: FdtNode<'_, '_>) -> Result<()> {

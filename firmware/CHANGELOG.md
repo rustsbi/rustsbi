@@ -76,7 +76,9 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Pass embedded FDT bytes to `BootConfig::embedded_fdt` as a static slice so malformed sizes cannot read beyond the embedded file.
 - Runtime no longer notifies the observer registered with `trap::set_exception_observer` of supervisor ecalls dispatched as SBI calls.
+- Validate supervisor boot entries and FDT destinations against the supervisor memory map. Only a loader-supplied dynamic record can request a machine-mode handoff.
 - Coalesce pending remote `FENCE.I` requests per inbox word in Runtime's remote fence service while preserving per-request observer notifications.
 - Update mbench to 1db1b50 to enable all 16 L3 cache ways on EIC7700 boards before benchmarking.
 - Replace Prototyper's fixed-depth spin-lock RFENCE queue with a lock-free remote fence service in Runtime (`fence::flush_remote`, `fence::set_observer`), so concurrent RFENCE calls no longer wait for queue locks or free slots.
@@ -185,6 +187,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Fixed
 
+- Validate hart start and non-retentive resume addresses against the destination hart's instruction alignment.
 - Ignore inverted `riscv,event-to-mhpmcounters` ranges and ranges that reach the raw event space in RustSBI Prototyper; a malformed row can no longer shadow a valid counter mapping.
 - Count RFENCE firmware PMU events only for requests sent to or received from another hart.
 - Count only remote supervisor IPIs in the firmware PMU and account for each destination in a broadcast.

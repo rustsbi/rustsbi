@@ -43,17 +43,19 @@ impl SupervisorMap {
 
     /// Validates that `address` is a permitted S-mode instruction-fetch entry point.
     ///
-    /// Checks architectural 2-byte minimum alignment, containment in published
+    /// Checks the target hart's instruction alignment, containment in published
     /// supervisor RAM or CPU-mapped ROM, and PMP execute permission.
     pub(crate) fn validate_entry(
         &self,
         address: PhysAddr,
+        alignment: usize,
         pmp: &crate::pmp::PmpLayout,
     ) -> Result<()> {
-        if !address.is_aligned_to(2) {
+        if !address.is_aligned_to(alignment) {
             return Err(Error::InvalidAddress);
         }
-        let range = PhysAddrRange::from_start_len(address, 2).map_err(|_| Error::InvalidAddress)?;
+        let range =
+            PhysAddrRange::from_start_len(address, alignment).map_err(|_| Error::InvalidAddress)?;
         (self.contains_executable(range) && pmp.permits_instruction_fetch(address))
             .then_some(())
             .ok_or(Error::InvalidAddress)
@@ -89,7 +91,7 @@ pub(crate) unsafe fn read_external_byte(address: usize) -> u8 {
 ///
 /// `address` must refer to writable physical RAM outside live Rust allocations.
 #[inline(always)]
-pub(crate) unsafe fn write_external_byte(address: usize, byte: u8) {
+unsafe fn write_external_byte(address: usize, byte: u8) {
     // SAFETY: Inline `sb` bypasses Rust's non-atomic memory-model assumptions
     // for external RAM outside firmware-owned allocations.
     unsafe {
