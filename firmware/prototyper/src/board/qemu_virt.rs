@@ -15,12 +15,11 @@ use core::mem::size_of;
 use runtime::{
     Error, Result,
     boot::{ColdbootHandoff, DeviceTreeView},
-    ipi,
     memory::{MmioRegion, PhysAddr, PhysAddrRange, RegRange},
 };
 
-use super::{Board, VendorDevices};
-use crate::driver::core_devices::{self, AiaTopology, ImsicLayout};
+use super::Board;
+use crate::driver::core_devices::{AiaTopology, ImsicLayout};
 
 const MODEL: &str = "riscv-virtio,qemu";
 
@@ -50,44 +49,55 @@ pub(super) fn detect(fdt: &DeviceTreeView<'_>) -> bool {
 pub(super) struct QemuVirt;
 
 impl Board for QemuVirt {
-    fn init(
-        &self,
-        fdt: &DeviceTreeView<'_>,
-        handoff: &mut ColdbootHandoff,
-    ) -> Result<Option<VendorDevices>> {
-        if !ipi::uses_imsic() {
-            return Ok(None);
-        }
-        let topology = core_devices::aia_topology(fdt)?;
+    fn init_aia(&self, topology: AiaTopology, handoff: &mut ColdbootHandoff) -> Result<()> {
         for range in configure_aia(topology)? {
             handoff.deny_pmp(range);
         }
-        Ok(None)
+        Ok(())
     }
 }
 
 /// Configures QEMU `virt`'s M-level APLIC and returns the CLINT, APLIC, and
 /// machine IMSIC physical windows that must be denied to S/U-mode in PMP.
 fn configure_aia(topology: AiaTopology) -> Result<[PhysAddrRange; 3]> {
-    let aplic = topology.machine_aplic.ok_or(Error::InvalidParam)?;
+    let aplic = topology.machine_aplic?.ok_or(Error::InvalidParam)?;
     let imsic = topology.imsic_files.ok_or(Error::InvalidParam)?;
     let clint = match topology.clint {
         Some(range) => range,
         None => PhysAddrRange::from_start_len(CLINT_BASE, CLINT_SIZE)?,
     };
-    let supervisor_layout = topology.supervisor_imsic.unwrap_or(ImsicLayout {
+    let supervisor_layout = topology.supervisor_imsic?.unwrap_or(ImsicLayout {
         base: SUPERVISOR_IMSIC_BASE,
         guest_index_bits: 0,
         ..topology.machine_imsic
     });
-    let machine_msi = EncodedMsiAddress::machine(topology.machine_imsic)?;
-    let supervisor_msi = EncodedMsiAddress::supervisor(supervisor_layout, topology.machine_imsic)?;
+    delegate_aplic(
+        aplic,
+        topology.machine_imsic,
+        supervisor_layout,
+        INTERRUPT_SOURCE_COUNT,
+    )?;
+    Ok([clint, aplic.as_range(), imsic])
+}
+
+/// Route all sources of a single-child APLIC to its supervisor domain.
+pub(super) fn delegate_aplic(
+    aplic: RegRange,
+    machine: ImsicLayout,
+    supervisor: ImsicLayout,
+    sources: usize,
+) -> Result<()> {
+    if !(1..=1023).contains(&sources) {
+        return Err(Error::InvalidParam);
+    }
+    let machine_msi = EncodedMsiAddress::machine(machine)?;
+    let supervisor_msi = EncodedMsiAddress::supervisor(supervisor, machine)?;
 
     let registers = AplicRegisters::acquire(aplic)?;
-    if registers.configure_and_delegate_sources(machine_msi, supervisor_msi)? {
+    if registers.configure_and_delegate_sources(machine_msi, supervisor_msi, sources)? {
         warn!("AIA: M-level APLIC MSI configuration is locked");
     }
-    Ok([clint, aplic.as_range(), imsic])
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -212,6 +222,7 @@ impl AplicRegisters {
         &self,
         machine_msi: EncodedMsiAddress,
         supervisor_msi: EncodedMsiAddress,
+        sources: usize,
     ) -> Result<bool> {
         let msi_configuration_locked = MsiAddressConfigHigh::from_bits_retain(
             self.read(Register::MachineMsiAddressConfigHigh)?,
@@ -235,11 +246,11 @@ impl AplicRegisters {
         // remain clear.
         self.write(Register::DomainConfig, 0)?;
 
-        let enable_words = (INTERRUPT_SOURCE_COUNT + 1).div_ceil(u32::BITS as usize);
+        let enable_words = (sources + 1).div_ceil(u32::BITS as usize);
         for word in 0..enable_words {
             self.write_array(RegisterArray::ClearInterruptEnable, word, u32::MAX)?;
         }
-        for index in 0..INTERRUPT_SOURCE_COUNT {
+        for index in 0..sources {
             self.write_array(
                 RegisterArray::SourceConfig,
                 index,

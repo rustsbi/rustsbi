@@ -4,7 +4,7 @@
 //! and [HSM driver](https://github.com/riscv-software-src/opensbi/blob/157b2a429811111a83b1c9c38bd5a0355c38fceb/lib/utils/hsm/fdt_hsm_spacemit.c).
 
 use super::{Board, BootStage, VendorDevices};
-use crate::driver::cci::Cci550;
+use crate::driver::{cci::Cci550, core_devices::AiaTopology};
 use alloc::boxed::Box;
 use runtime::{
     Error, Result,
@@ -37,6 +37,18 @@ impl Board for SpacemitK3 {
     fn early_init(&self, stage: BootStage) -> Result<()> {
         if stage == BootStage::Cold {
             self.0.init_hart();
+        }
+        Ok(())
+    }
+
+    fn init_aia(&self, topology: AiaTopology, handoff: &mut ColdbootHandoff) -> Result<()> {
+        if let (Some(aplic), Some(supervisor), Some(count)) = (
+            topology.machine_aplic?,
+            topology.supervisor_imsic?,
+            topology.delegated_sources,
+        ) {
+            super::qemu_virt::delegate_aplic(aplic, topology.machine_imsic, supervisor, count)?;
+            handoff.deny_pmp(aplic.as_range());
         }
         Ok(())
     }
