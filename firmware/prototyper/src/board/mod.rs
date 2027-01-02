@@ -42,6 +42,15 @@ pub(crate) trait Board: Send + Sync {
         Ok(())
     }
 
+    /// Configures board-specific interrupt routing after machine IMSIC activation.
+    fn init_aia(
+        &self,
+        _topology: crate::driver::core_devices::AiaTopology,
+        _handoff: &mut ColdbootHandoff,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Runs once on coldboot after core devices are ready and before SBI publication.
     fn init(
         &self,

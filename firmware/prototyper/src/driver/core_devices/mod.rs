@@ -19,7 +19,7 @@ use runtime::{
     timer::{self, TimerDevice},
 };
 
-use crate::devicetree::{CpuIntcMap, is_compatible};
+use crate::devicetree::CpuIntcMap;
 pub(crate) use imsic::AddressLayout as ImsicLayout;
 use imsic::ImsicIpi;
 use mswi::Mswi;
@@ -29,12 +29,14 @@ use plmt::Plmt;
 
 /// Discovers and initializes the platform's core irqchip, timer, and IPI devices,
 /// recording any hidden M-mode FDT nodes on `handoff`.
-pub(crate) fn init(fdt: &DeviceTreeView<'_>, handoff: &mut ColdbootHandoff) -> Result<()> {
+pub(crate) fn init(
+    fdt: &DeviceTreeView<'_>,
+    handoff: &mut ColdbootHandoff,
+) -> Result<Option<AiaTopology>> {
     let mut devices = CoreDevices::describe(fdt)?;
     devices.init_irqchip()?;
     devices.init_timer()?;
-    devices.init_ipi(handoff)?;
-    Ok(())
+    devices.init_ipi(handoff)
 }
 
 /// Collects the physical register ranges of enabled ACLINT MSWI and MTIMER nodes
@@ -45,14 +47,15 @@ pub(crate) fn aclint_ranges(
     aclint::collect_ranges(fdt)
 }
 
-/// Machine-level AIA and CLINT resources discovered for board-level APLIC delegation.
+/// Resources for board-level APLIC delegation. Defer errors in board-only
+/// properties until a board uses them with an active machine IMSIC.
 pub(crate) struct AiaTopology {
-    pub(crate) machine_aplic: Option<RegRange>,
+    pub(crate) machine_aplic: Result<Option<RegRange>>,
     pub(crate) delegated_sources: Option<usize>,
     pub(crate) clint: Option<PhysAddrRange>,
     pub(crate) imsic_files: Option<PhysAddrRange>,
     pub(crate) machine_imsic: ImsicLayout,
-    pub(crate) supervisor_imsic: Option<ImsicLayout>,
+    pub(crate) supervisor_imsic: Result<Option<ImsicLayout>>,
 }
 
 /// Recognize delegation of the entire source range to the only child.
@@ -70,42 +73,6 @@ fn full_delegation(node: FdtNode<'_, '_>) -> Option<usize> {
         && range[4..8] == 1u32.to_be_bytes()
         && range[8..] == count.to_be_bytes())
     .then_some(count as usize)
-}
-
-/// Scans `fdt` once for machine APLIC, CLINT, and IMSIC windows.
-pub(crate) fn aia_topology(fdt: &DeviceTreeView<'_>) -> Result<AiaTopology> {
-    let intc_map = CpuIntcMap::from_fdt(fdt)?;
-    let mut machine_aplic = None;
-    let mut delegated_sources = None;
-    let mut clint = None;
-    let mut imsic_desc = None;
-    let mut supervisor_imsic = None;
-
-    fdt.try_for_each_enabled_node(|node, _, _| {
-        if is_compatible(node, &["riscv,aplic"]) && node.property("riscv,children").is_some() {
-            set_unique(&mut machine_aplic, fdt.reg(node)?)?;
-            delegated_sources = full_delegation(node);
-        } else if is_compatible(node, &clint::COMPATIBLES) {
-            set_unique(&mut clint, fdt.reg(node)?.as_range())?;
-        } else if is_compatible(node, &[imsic::COMPATIBLE]) {
-            if let Some(desc) = imsic::describe(fdt, node, &intc_map)? {
-                set_unique(&mut imsic_desc, desc)?;
-            } else if let Some(layout) = imsic::supervisor_layout(fdt, node, &intc_map)? {
-                set_unique(&mut supervisor_imsic, layout)?;
-            }
-        }
-        Ok(())
-    })?;
-
-    let imsic_desc = imsic_desc.ok_or(Error::InvalidParam)?;
-    Ok(AiaTopology {
-        machine_aplic,
-        delegated_sources,
-        clint,
-        imsic_files: imsic_desc.machine_files_range(),
-        machine_imsic: imsic_desc.layout,
-        supervisor_imsic,
-    })
 }
 
 enum MachineAplic {
@@ -129,6 +96,10 @@ struct IpiCandidates {
 #[derive(Default)]
 struct IrqchipCandidates {
     machine_aplic: Option<MachineAplic>,
+    aplic_registers: Option<Result<RegRange>>,
+    delegated_sources: Option<usize>,
+    supervisor_imsic: Option<Result<ImsicLayout>>,
+    clint_range: Option<PhysAddrRange>,
     thead_plic: Option<RegRange>,
 }
 
@@ -198,13 +169,24 @@ impl CoreDevices {
                             &mut self.ipi.imsic,
                             (description, absolute_path(source_path)),
                         )?;
+                    } else if let Some(layout) =
+                        imsic::supervisor_layout(fdt, node, intc_map).transpose()
+                    {
+                        let slot = &mut self.irqchip.supervisor_imsic;
+                        *slot = Some(match slot {
+                            None => layout,
+                            Some(_) => Err(Error::InvalidParam),
+                        });
                     }
                 }
                 value if clint::COMPATIBLES.contains(&value) => {
                     let clint = clint::describe(fdt, node, value)?;
+                    self.irqchip.clint_range = Some(fdt.reg(node)?.as_range());
                     set_unique(&mut self.clint, (clint, absolute_path(source_path)))?;
                 }
                 "riscv,aplic" if node.property("riscv,children").is_some() => {
+                    self.irqchip.aplic_registers = Some(fdt.reg(node));
+                    self.irqchip.delegated_sources = full_delegation(node);
                     let delegated = node.property("riscv,delegate").is_some()
                         || node.property("riscv,delegation").is_some();
                     let aplic = if delegated {
@@ -260,8 +242,10 @@ impl CoreDevices {
         timer::init(timer_device)
     }
 
-    fn init_ipi(&mut self, handoff: &mut ColdbootHandoff) -> Result<()> {
+    fn init_ipi(&mut self, handoff: &mut ColdbootHandoff) -> Result<Option<AiaTopology>> {
         if let Some((imsic, imsic_path)) = self.ipi.imsic.take() {
+            let machine_imsic = imsic.layout;
+            let imsic_files = imsic.machine_files_range();
             match ImsicIpi::init(imsic) {
                 Ok(device) => {
                     ipi::init_external(Box::new(device))?;
@@ -283,7 +267,14 @@ impl CoreDevices {
                     {
                         handoff.hide_fdt_node(aplic_path);
                     }
-                    return Ok(());
+                    return Ok(Some(AiaTopology {
+                        machine_aplic: self.irqchip.aplic_registers.take().transpose(),
+                        delegated_sources: self.irqchip.delegated_sources,
+                        clint: self.irqchip.clint_range,
+                        imsic_files,
+                        machine_imsic,
+                        supervisor_imsic: self.irqchip.supervisor_imsic.take().transpose(),
+                    }));
                 }
                 Err(Error::NotSupported) => {}
                 Err(error) => return Err(error),
@@ -303,7 +294,7 @@ impl CoreDevices {
         if let Some(device) = ipi_device {
             ipi::init_software(device)?;
         }
-        Ok(())
+        Ok(None)
     }
 }
 

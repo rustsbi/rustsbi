@@ -25,8 +25,11 @@ pub(crate) fn cold_boot(boot: &BootInfo) -> Result<ColdbootHandoff> {
     log_boot_banner(&fdt);
 
     let mut handoff = ColdbootHandoff::new(harts::extensions(HartId::current()));
-    driver::core_devices::init(&fdt, &mut handoff)?;
+    let aia = driver::core_devices::init(&fdt, &mut handoff)?;
     let reset = driver::reset::init(&fdt)?;
+    if let Some(topology) = aia {
+        board.init_aia(topology, &mut handoff)?;
+    }
     let vendor = board.init(&fdt, &mut handoff)?;
     sbi::init(&fdt, reset, vendor)?;
 

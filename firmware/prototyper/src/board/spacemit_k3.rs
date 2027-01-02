@@ -4,7 +4,7 @@
 //! and [HSM driver](https://github.com/riscv-software-src/opensbi/blob/157b2a429811111a83b1c9c38bd5a0355c38fceb/lib/utils/hsm/fdt_hsm_spacemit.c).
 
 use super::{Board, BootStage, VendorDevices};
-use crate::driver::cci::Cci550;
+use crate::driver::{cci::Cci550, core_devices::AiaTopology};
 use alloc::boxed::Box;
 use runtime::{
     Error, Result,
@@ -41,22 +41,23 @@ impl Board for SpacemitK3 {
         Ok(())
     }
 
+    fn init_aia(&self, topology: AiaTopology, handoff: &mut ColdbootHandoff) -> Result<()> {
+        if let (Some(aplic), Some(supervisor), Some(count)) = (
+            topology.machine_aplic?,
+            topology.supervisor_imsic?,
+            topology.delegated_sources,
+        ) {
+            super::qemu_virt::delegate_aplic(aplic, topology.machine_imsic, supervisor, count)?;
+            handoff.deny_pmp(aplic.as_range());
+        }
+        Ok(())
+    }
+
     fn init(
         &self,
-        fdt: &DeviceTreeView<'_>,
-        handoff: &mut ColdbootHandoff,
+        _fdt: &DeviceTreeView<'_>,
+        _handoff: &mut ColdbootHandoff,
     ) -> Result<Option<VendorDevices>> {
-        if runtime::ipi::uses_imsic() {
-            let topology = crate::driver::core_devices::aia_topology(fdt)?;
-            if let (Some(aplic), Some(supervisor), Some(count)) = (
-                topology.machine_aplic,
-                topology.supervisor_imsic,
-                topology.delegated_sources,
-            ) {
-                super::qemu_virt::delegate_aplic(aplic, topology.machine_imsic, supervisor, count)?;
-                handoff.deny_pmp(aplic.as_range());
-            }
-        }
         let wake = HartWakeup(MmioRegion::acquire(self.0.apmu()?)?);
         let ciu = MmioRegion::acquire(self.0.ciu()?)?;
         let cci = Cci550::init(self.0.cci()?, [0, 1, 2, 3, 4, 5, 6])?;
