@@ -51,6 +51,10 @@ SECTIONS {
         sbi_data_start = .;
         *(.data .data.*)
         *(.sdata .sdata.*)
+        . = ALIGN(8);
+        __hart_local_init_start = .;
+        KEEP(*(.hart_local.init))
+        __hart_local_init_end = .;
         . = ALIGN(128);
         __hart_local_start = .;
         *(.hart_local)

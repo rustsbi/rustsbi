@@ -1,8 +1,7 @@
 //! Statically declared per-hart storage backed by `.hart_local` and cached in `tp`.
 //!
-//! During topology publication, Runtime copies `__hart_local_start..__hart_local_end`
-//! once per enabled hart into a contiguous, 128-byte-aligned region and loads
-//! each hart's replica base into `tp` (`x4`) so current-hart lookups are O(1).
+//! The linker collects one initializer per variable. Each hart gets a
+//! 128-byte-aligned clone addressed through `tp` (`x4`).
 
 use alloc::alloc::{Layout, alloc, handle_alloc_error};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -10,8 +9,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use super::HartId;
 use crate::irq::DisabledLocalIrqGuard;
 
-/// Per-hart replica alignment and stride granularity (isolates cache lines across harts).
+/// Per-hart clone alignment and stride granularity (isolates cache lines across harts).
 pub(crate) const HART_LOCAL_ALIGN: usize = 128;
+
+pub(crate) type Initializer = unsafe fn(*mut u8);
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static STRIDE: AtomicUsize = AtomicUsize::new(0);
@@ -19,6 +20,8 @@ static STRIDE: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "C" {
     static __hart_local_start: u8;
     static __hart_local_end: u8;
+    static __hart_local_init_start: u8;
+    static __hart_local_init_end: u8;
 }
 
 /// Reads the current hart's `.hart_local` base from `tp` (`0` before `locate_stack`).
@@ -42,9 +45,9 @@ pub(crate) fn is_ready() -> bool {
     current_base() != 0
 }
 
-/// Allocates and initializes one `.hart_local` replica per enabled hart,
+/// Allocates and initializes one `.hart_local` clone per enabled hart,
 /// returning `(base, stride)`.
-pub(super) fn init(hart_count: usize) -> (usize, usize) {
+pub(super) fn init(hart_count: usize) -> (*mut u8, usize) {
     assert!(hart_count > 0, "hart_local requires at least one hart");
     assert_eq!(
         BASE.load(Ordering::Relaxed),
@@ -76,27 +79,42 @@ pub(super) fn init(hart_count: usize) -> (usize, usize) {
         handle_alloc_error(layout);
     }
 
-    let template = start as *const u8;
-    for index in 0..hart_count {
-        // SAFETY: `template..template + template_len` is the immutable linked `.hart_local`
-        // template, and `base + index * stride` is a disjoint freshly allocated region.
+    let init_start = &raw const __hart_local_init_start as usize;
+    let init_end = &raw const __hart_local_init_end as usize;
+    for addr in (init_start..init_end).step_by(size_of::<Initializer>()) {
+        let initialize: Initializer;
+        // SAFETY: Each entry is a separately allocated, relocated function
+        // pointer. Its initializer owns one slot in each unpublished clone.
         unsafe {
-            core::ptr::copy_nonoverlapping(template, base.add(index * stride), template_len);
+            core::arch::asm!(
+                ".if {xlen} == 64",
+                "ld {init}, 0({addr})",
+                ".else",
+                "lw {init}, 0({addr})",
+                ".endif",
+                xlen = const usize::BITS,
+                addr = in(reg) addr,
+                init = out(reg) initialize,
+                options(readonly, nostack, preserves_flags),
+            );
+            for index in 0..hart_count {
+                initialize(base.add(index * stride));
+            }
         }
     }
 
     STRIDE.store(stride, Ordering::Relaxed);
     BASE.store(base as usize, Ordering::Release);
-    (base as usize, stride)
+    (base, stride)
 }
 
 /// A per-hart static variable instantiated once per enabled hart in `.hart_local`.
 #[repr(transparent)]
 pub(crate) struct HartLocal<T: Send + 'static>(T);
 
-// SAFETY: The `.hart_local` template is byte-copied once during single-hart
+// SAFETY: Each clone is initialized during single-hart
 // coldboot `init` before any access. Cross-hart reads (`get`/`current`) require
-// `T: Sync`, while `get_with` borrows only the current hart's replica with
+// `T: Sync`, while `get_with` borrows only the current hart's clone with
 // local interrupts disabled (`&DisabledLocalIrqGuard`).
 unsafe impl<T: Send + 'static> Sync for HartLocal<T> {}
 
@@ -140,16 +158,14 @@ impl<T: Send + 'static> HartLocal<T> {
         slot as *const T
     }
 
-    /// Initializes the replica at `replica_base` during single-hart topology publication.
+    /// Initializes the clone at `clone_base` during single-hart topology publication.
     ///
     /// # Safety
     ///
-    /// Must be called only once per replica inside `topology::publish` before
-    /// `HART_TABLE` is published to other harts.
-    pub(super) unsafe fn init_replica(&self, replica_base: usize, value: T) {
-        let slot = self.ptr_for_base(replica_base) as *mut T;
-        // SAFETY: Caller has exclusive access to the newly copied replica.
-        unsafe { slot.write(value) };
+    /// The caller must own the unpublished clone at `clone_base`.
+    pub(crate) unsafe fn init_clone(&self, clone_base: *mut u8, value: T) {
+        // SAFETY: The clone has the section's alignment and covers this slot.
+        unsafe { clone_base.add(self.offset()).cast::<T>().write(value) };
     }
 
     /// Borrows this variable's instance for `hart`.
@@ -162,7 +178,7 @@ impl<T: Send + 'static> HartLocal<T> {
         debug_assert_ne!(base, 0, "hart_local used before topology publication");
         let stride = STRIDE.load(Ordering::Relaxed);
         // SAFETY: Holding `HartId` guarantees `hart.index() < hart_count` and
-        // `base + index * stride + offset` points to an initialized `'static` replica.
+        // `base + index * stride + offset` points to an initialized `'static` clone.
         unsafe { &*self.ptr_for_base(base + hart.index() * stride) }
     }
 
@@ -190,11 +206,11 @@ impl<T: Send + 'static> HartLocal<T> {
             base, 0,
             "hart_local::get_with called before tp initialization"
         );
-        // SAFETY: `tp` holds this hart's replica and `_irq` masks local interrupts for `'a`.
+        // SAFETY: `tp` holds this hart's clone and `_irq` masks local interrupts for `'a`.
         unsafe { &*self.ptr_for_base(base) }
     }
 
-    /// Borrows the current hart's replica assuming `tp` is initialized and local IRQs are masked.
+    /// Borrows the current hart's clone assuming `tp` is initialized and local IRQs are masked.
     ///
     /// # Safety
     ///
@@ -215,6 +231,13 @@ macro_rules! hart_local {
             #[unsafe(link_section = ".hart_local")]
             $(#[$attr])*
             $vis static $name: $crate::hart::local::HartLocal<$t> = {
+                #[used]
+                #[unsafe(link_section = ".hart_local.init")]
+                static __INIT: $crate::hart::local::Initializer = |clone_base| {
+                    // SAFETY: Coldboot passes an exclusive, unpublished clone.
+                    unsafe { $name.init_clone(clone_base, const { $init }) }
+                };
+
                 let value: $t = $init;
                 // SAFETY: Placed in `.hart_local` and replicated per hart before use.
                 unsafe { $crate::hart::local::HartLocal::__new_static(value) }

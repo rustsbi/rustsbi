@@ -76,6 +76,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Pass embedded FDT bytes to `BootConfig::embedded_fdt` as a static slice so malformed sizes cannot read beyond the embedded file.
 - Runtime no longer notifies the observer registered with `trap::set_exception_observer` of supervisor ecalls dispatched as SBI calls.
 - Coalesce pending remote `FENCE.I` requests per inbox word in Runtime's remote fence service while preserving per-request observer notifications.
 - Update mbench to 1db1b50 to enable all 16 L3 cache ways on EIC7700 boards before benchmarking.
@@ -186,6 +187,7 @@ All notable changes to this project will be documented in this file. See [conven
 ### Fixed
 
 - Hide machine-level ACLINT MTIMER and MSWI FDT nodes from the next stage when Prototyper uses IMSIC for IPIs, matching CLINT hiding.
+- Initialize hart-local variables individually without copying across static allocations.
 - Ignore inverted `riscv,event-to-mhpmcounters` ranges and ranges that reach the raw event space in RustSBI Prototyper; a malformed row can no longer shadow a valid counter mapping.
 - Count RFENCE firmware PMU events only for requests sent to or received from another hart.
 - Count only remote supervisor IPIs in the firmware PMU and account for each destination in a broadcast.
@@ -198,6 +200,7 @@ All notable changes to this project will be documented in this file. See [conven
 - Gate `mstatus`/`vsstatus` `SDT` on `menvcfg.DTE`/`henvcfg.DTE` and `SPELP`/`MPELP` on `Zicfilp` (`FWFT` `LANDING_PAD`) support during Runtime trap redirection, avoiding false double traps and `mstatus[24:23]` (`VS`) corruption on cores without `Ssdbltrp`/`Zicfilp` such as T-Head C9xx (RVV 0.7.1).
 - Emit `\r\n` in Prototyper M-mode `println!` so serial terminals without LF-to-CRLF mapping render line breaks cleanly.
 - Align `BOOT_LOCK` and `BOOT_READY` to separate 64-byte cache lines and use a test-and-test-and-set pre-check in startup assembly to avoid false sharing and atomic contention on high-core-count SMP boots.
+- Save each hart's `tp` in its stack header in assembly when selecting its stack.
 - Raise the default `stack_size_per_hart` to 32 KiB: debug builds walk the device tree with frames that exceed the previous 16 KiB boot stack and silently corrupt adjacent memory.
 - Keep machine software, timer, and external interrupts undelegated in `mideleg` when configuring the next stage, and reject platforms that hold those bits set.
 - Return `SBI_ERR_NO_SHMEM` or `SBI_ERR_NOT_SUPPORTED` from MPXY channel stubs (FID #3–#7) instead of `SBI_ERR_FAILED`, matching SBI v3.0 while no channels are implemented.

@@ -70,8 +70,7 @@ pub(super) fn published_entries() -> &'static [HartEntry] {
     entries().expect("hart topology not published")
 }
 
-/// Publishes the validated hart table, initializes per-hart `.hart_local`
-/// storage, and writes each hart's `.hart_local` base into its stack header.
+/// Publishes the validated hart table and initializes per-hart `.hart_local` storage.
 ///
 /// # Safety
 ///
@@ -89,19 +88,18 @@ pub(crate) unsafe fn publish(mut entries: Box<[HartEntry]>) {
     let len = entries.len();
     let (base, stride) = local::init(len);
     for (index, entry) in entries.iter_mut().enumerate() {
-        let hart_local = base + index * stride;
-        entry.hart_local = hart_local;
-        // SAFETY: `publish` owns every newly initialized replica before publication.
+        // SAFETY: `publish` owns every newly initialized clone before publication.
         unsafe {
-            CURRENT_HART.init_replica(
-                hart_local,
+            let clone_base = base.add(index * stride);
+            let hart_local = clone_base as usize;
+            entry.hart_local = hart_local;
+            CURRENT_HART.init_clone(
+                clone_base,
                 HartId {
                     raw: entry.raw_id,
                     index,
                 },
             );
-            // SAFETY: Caller guarantees `stack_top` holds an exclusive writable header slot.
-            (entry.stack_top as *mut usize).write(hart_local);
         }
     }
     let ptr = Box::leak(entries).as_mut_ptr();
@@ -146,9 +144,11 @@ pub unsafe extern "C" fn locate_stack() {
         ".if {xlen} == 64",
         "ld sp, 8(t2)",
         "ld tp, 16(t2)",
+        "sd tp, 0(sp)",
         ".else",
         "lw sp, 4(t2)",
         "lw tp, 8(t2)",
+        "sw tp, 0(sp)",
         ".endif",
         "ret",
         xlen = const usize::BITS,
