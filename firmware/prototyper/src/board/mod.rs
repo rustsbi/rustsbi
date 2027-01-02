@@ -2,6 +2,7 @@
 
 pub(crate) mod allwinner_v821;
 mod allwinner_v861;
+mod qemu_server_ref;
 mod qemu_virt;
 mod sophgo_sg2042;
 mod spacemit_k1;
@@ -88,6 +89,9 @@ fn select(fdt: &DeviceTreeView<'_>) -> Result<Box<dyn Board>> {
     }
     if qemu_virt::detect(fdt) {
         return Ok(Box::new(qemu_virt::QemuVirt));
+    }
+    if qemu_server_ref::detect(fdt) {
+        return Ok(Box::new(qemu_server_ref::QemuServerRef));
     }
     Ok(Box::new(Generic))
 }

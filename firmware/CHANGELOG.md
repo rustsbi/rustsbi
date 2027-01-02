@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 ### Added
 
+- Add QEMU `riscv-server-ref` board support in RustSBI Prototyper with FDT-driven M-level APLIC delegation and coalesced ACLINT/AIA PMP deny windows.
 - Add SBI PMU event info query support to RustSBI Prototyper.
 - Add Runtime `HartSet` and snapshot active RFENCE targets per hart in Prototyper so validation and rotated dispatch share one target set.
 - Start SpacemiT K3 X100 and A100 harts through the cluster reset vectors and target-hart power controls.
