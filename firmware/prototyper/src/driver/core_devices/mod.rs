@@ -61,7 +61,10 @@ fn full_delegation(node: FdtNode<'_, '_>) -> Option<usize> {
     use crate::devicetree::u32_property;
     let child = u32_property(node, "riscv,children")?;
     let count = u32_property(node, "riscv,num-sources")?;
-    let range = node.property("riscv,delegate")?.value;
+    let range = node
+        .property("riscv,delegation")
+        .or_else(|| node.property("riscv,delegate"))?
+        .value;
     (range.len() == 12
         && range[..4] == child.to_be_bytes()
         && range[4..8] == 1u32.to_be_bytes()
